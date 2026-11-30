@@ -1,0 +1,110 @@
+import pandas as pd
+import pytest
+
+from quant.db import connect, migrate
+from quant.defense import analyze_failures, evaluate_defense_mode, floor_tw_tick
+from quant.etf_allocator import compute_etf_plan
+from quant.exit_machine import ClosedTrade
+from quant.forward_account import step_forward_account
+from quant.mock import make_backtest_universe, make_index
+
+
+def test_tw_tick_rounding_prevents_invalid_orders():
+    assert floor_tw_tick(142.06) == 142.0   # 100~500 tick = 0.5
+    assert floor_tw_tick(139.88) == 139.5
+    assert floor_tw_tick(48.37) == 48.35    # 10~50 tick = 0.05
+    assert floor_tw_tick(85.99) == 85.9     # 50~100 tick = 0.1
+    assert floor_tw_tick(625.7) == 625.0    # 500~1000 tick = 1.0
+
+
+def test_etf_allocator_bull_overheat_and_bear_regimes(cfg):
+    # 1. Normal bull index
+    idx_bull = make_index(n=120, drift=0.0005)
+    plan_bull = compute_etf_plan(
+        idx_bull, price_006208=110.0, price_00631l=220.0, cfg=cfg,
+        existing_cash_budget=100_000, monthly_budget=10_000,
+        held_006208_shares=100, held_00631l_shares=50,
+    )
+    assert plan_bull.etf_006208.monthly_buy_shares > 0
+    assert plan_bull.monthly_to_swing_ntd > 0
+
+    # 2. Overheated spike (> +12% above MA60) -> 00631L recommends SELL_HIGH_LOCK (< 0 delta)
+    idx_hot = idx_bull.copy()
+    for k in range(-8, 0):
+        idx_hot.iloc[k, idx_hot.columns.get_loc("close")] *= 1.15
+        idx_hot.iloc[k, idx_hot.columns.get_loc("high")] *= 1.16
+    plan_hot = compute_etf_plan(
+        idx_hot, price_006208=125.0, price_00631l=280.0, cfg=cfg,
+        existing_cash_budget=50_000, monthly_budget=10_000,
+        held_006208_shares=200, held_00631l_shares=120,
+    )
+    assert plan_hot.etf_00631l.signal == "SELL_HIGH_LOCK"
+    assert plan_hot.etf_00631l.rebalance_delta_shares < 0
+
+    # 3. Bear protection (< MA60 & MA60 falling) -> BEAR_REDUCE on 00631L
+    closes = [20000.0] * 60 + [20000.0 - 80 * i for i in range(1, 40)]
+    idx_bear = pd.DataFrame({
+        "open": closes, "high": closes, "low": closes, "close": closes,
+    })
+    plan_bear = compute_etf_plan(
+        idx_bear, price_006208=95.0, price_00631l=160.0, cfg=cfg,
+        existing_cash_budget=80_000, monthly_budget=10_000,
+        held_006208_shares=100, held_00631l_shares=100,
+    )
+    assert plan_bear.is_bear_protection
+    assert plan_bear.etf_00631l.signal == "BEAR_REDUCE"
+    assert plan_bear.etf_00631l.monthly_buy_shares == 0
+
+
+def test_defense_three_tiers_and_failure_attribution(cfg):
+    loss_fb = ClosedTrade("A", "d1", "d2", 100, 95, 100, -500, 20, 20, 29, -569, -1.1, 1, "STOP_LOSS")
+    # Normal with 1 loss
+    d_norm = evaluate_defense_mode([loss_fb], 0.02, cfg)
+    assert d_norm.mode == "NORMAL" and d_norm.risk_scale == 1.0
+
+    # 3 consecutive losses -> DEFENSIVE_HALF (0.75% risk, max 2 positions)
+    d_half = evaluate_defense_mode([loss_fb, loss_fb, loss_fb], 0.04, cfg)
+    assert d_half.mode == "DEFENSIVE_HALF"
+    assert d_half.effective_risk_pct == pytest.approx(0.0075)
+    assert d_half.max_positions == 2
+
+    # 15% drawdown -> CIRCUIT_BREAKER (0 positions)
+    d_cb = evaluate_defense_mode([loss_fb], 0.16, cfg)
+    assert d_cb.mode == "CIRCUIT_BREAKER" and d_cb.max_positions == 0
+
+    attr = analyze_failures([loss_fb, loss_fb])
+    assert attr.false_breakout_count == 2
+    assert "假突破" in attr.dominant_issue
+
+
+def test_forward_account_starts_clean_and_executes_next_day_without_past_leakage(cfg):
+    u_full = make_backtest_universe(n=160)
+    # Day 1 (inception): slice to n-1 (bar 158), queue a BUY order
+    u_day1 = make_backtest_universe(n=160)
+    u_day1.index = u_full.index.iloc[:-1]
+    u_day1.prices = {k: v.iloc[:-1] for k, v in u_full.prices.items()}
+
+    conn = connect()
+    migrate(conn)
+    d1_str = str(u_day1.index.index[-1].date())
+
+    cand_day1 = [{
+        "code": "3000", "name": "晶創光電", "industry": "半導體",
+        "close": float(u_day1.prices["3000"]["close"].iloc[-1]),
+        "atr14": 1.2,
+        "stop_price": float(u_day1.prices["3000"]["close"].iloc[-1]) - 2.5,
+    }]
+    fwd1 = step_forward_account(conn, d1_str, u_day1, cand_day1, True, cfg, default_budget=50_000)
+    # Crucially: 0 past trades imported! Win rate starts clean at 0/0!
+    assert fwd1["stats"]["total_trades"] == 0
+    assert fwd1["active_positions"] == []
+    assert len(fwd1["orders"]) == 1 and fwd1["orders"][0]["status"] == "PENDING"
+
+    # Day 2 (next trading day): open fills PENDING order if open <= limit_price
+    d2_str = str(u_full.index.index[-1].date())
+    # Set day 2 open equal to day 1 close so it fills cleanly
+    u_full.prices["3000"].iloc[-1, u_full.prices["3000"].columns.get_loc("open")] = cand_day1[0]["close"]
+    fwd2 = step_forward_account(conn, d2_str, u_full, [], True, cfg, default_budget=50_000)
+    assert fwd2["orders"][0]["status"] == "FILLED"
+    assert len(fwd2["active_positions"]) == 1
+    assert fwd2["cash"] < 50_000

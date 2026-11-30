@@ -1,0 +1,305 @@
+export type Verdict = "BUY" | "WATCH" | "REJECT";
+export type Light = "GREEN" | "YELLOW" | "RED" | "GRAY";
+
+export interface ChartBar {
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  ma5: number | null;
+  ma10: number | null;
+  ma20: number | null;
+  ma60: number | null;
+}
+
+export interface Candidate {
+  code: string;
+  name: string;
+  industry: string;
+  close: number;
+  atr14: number;
+  stop_price: number;
+  limit_buy_price: number;
+  stop_trigger_price: number;
+  suggested_shares: number;
+  position_cost: number;
+  risk_amount: number;
+  plan_approved: boolean;
+  plan_reason: string;
+  ex_div_flag: boolean;
+  verdict: Verdict;
+  is_disposition: boolean;
+  revenue_inflation_risk: boolean;
+  one_off_gain_risk: boolean;
+  bearish_event_risk: boolean;
+  ai_summary: string;
+  metrics: Record<string, number>;
+}
+
+export interface NearMiss {
+  code: string;
+  name: string;
+  industry: string;
+  close: number;
+  failed_checks: string[];
+  ex_div_flag: boolean;
+}
+
+export interface TradeRecord {
+  code: string;
+  name?: string;
+  entry_date: string;
+  exit_date: string;
+  entry_price: number;
+  exit_price: number;
+  shares: number;
+  gross_pnl: number;
+  buy_fee: number;
+  sell_fee: number;
+  tax: number;
+  net_pnl: number;
+  r_multiple: number | null;
+  hold_days: number;
+  exit_reason: string;
+  note?: string;
+}
+
+export interface TradeStats {
+  total_trades: number;
+  wins: number;
+  losses: number;
+  win_rate: number;
+  gross_profit: number;
+  gross_loss: number;
+  profit_factor: number;
+  avg_win: number;
+  avg_loss: number;
+  payoff_ratio: number;
+  expectancy_ntd: number;
+  avg_r: number;
+  total_net_pnl: number;
+  total_fees_and_tax: number;
+  recent_win_rate: number;
+}
+
+export interface ETFAdvice {
+  code: string;
+  name: string;
+  price: number;
+  signal: string;
+  signal_label: string;
+  target_weight: number;
+  current_shares: number;
+  current_value: number;
+  current_weight: number;
+  rebalance_delta_shares: number;
+  monthly_buy_shares: number;
+  monthly_alloc_ntd: number;
+  reason: string;
+}
+
+export interface ETFPlan {
+  total_capital: number;
+  monthly_budget: number;
+  swing_pool_target_ntd: number;
+  etf_pool_target_ntd: number;
+  monthly_to_swing_ntd: number;
+  taiex_close: number;
+  taiex_ma20: number;
+  taiex_ma60: number;
+  bias_ma60: number;
+  rsi14: number;
+  drawdown_60d: number;
+  is_bear_protection: boolean;
+  regime_summary: string;
+  etf_006208: ETFAdvice;
+  etf_00631l: ETFAdvice;
+}
+
+export interface DefenseStatus {
+  mode: "NORMAL" | "DEFENSIVE_HALF" | "CIRCUIT_BREAKER";
+  label: string;
+  risk_scale: number;
+  effective_risk_pct: number;
+  max_positions: number;
+  consecutive_losses: number;
+  current_drawdown: number;
+  reason: string;
+}
+
+export interface FailureAttribution {
+  total_losses: number;
+  false_breakout_count: number;
+  time_stop_count: number;
+  wave_reversal_count: number;
+  dominant_issue: string;
+  adjustment_advice: string[];
+}
+
+export interface ForwardOrder {
+  id: number;
+  signal_date: string;
+  code: string;
+  name: string;
+  industry: string;
+  ref_close: number;
+  limit_price: number;
+  stop_price: number;
+  planned_shares: number;
+  status: string;
+  exec_date: string | null;
+  exec_price: number | null;
+  detail: string;
+}
+
+export interface ForwardLive {
+  inception_date: string;
+  allocated_budget: number;
+  cash: number;
+  market_value: number;
+  equity: number;
+  total_return: number;
+  drawdown: number;
+  defense: DefenseStatus;
+  failure_attribution: FailureAttribution;
+  stats: TradeStats;
+  active_positions: {
+    id: number;
+    code: string;
+    name: string;
+    industry: string;
+    entry_date: string;
+    entry_price: number;
+    current_price: number;
+    shares: number;
+    current_stop: number;
+    unrealized_pnl: number;
+    unrealized_pct: number;
+  }[];
+  orders: ForwardOrder[];
+  closed_trades: TradeRecord[];
+  equity_curve: {
+    trade_date: string;
+    equity: number;
+    cash: number;
+    market_value: number;
+    drawdown: number;
+  }[];
+}
+
+export interface Snapshot {
+  meta: {
+    generated_at: string;
+    trade_date: string;
+    capital: number;
+    disclaimer: string;
+    mode?: string;
+    stage?: string;
+  };
+  dashboard: {
+    market: {
+      bear: boolean;
+      close: number;
+      ma60: number;
+      ma60_falling: boolean;
+      ret20: number;
+      allow_new_entries: boolean;
+    };
+    global_market: {
+      score: number;
+      regime: "BULLISH" | "NEUTRAL" | "CAUTION" | "INCOMPLETE";
+      warnings: string[];
+      data_complete: boolean;
+      snapshot: {
+        sp500_chg: number | null;
+        nasdaq_chg: number | null;
+        sox_chg: number | null;
+        tsm_chg: number | null;
+        vix_close: number | null;
+        usdtwd_chg: number | null;
+      };
+    };
+    funnel: { stage: string; count: number }[];
+    candidates: Candidate[];
+    rejected_candidates: Candidate[];
+    near_misses: NearMiss[];
+  };
+  etf: ETFPlan;
+  forward_live: ForwardLive;
+  evaluation: {
+    is_historical_backtest: boolean;
+    note: string;
+    curve_stats: {
+      initial_capital: number;
+      final_equity: number;
+      total_return: number;
+      cagr: number;
+      max_drawdown: number;
+      sharpe: number;
+      sortino: number;
+      trading_days: number;
+    };
+    trade_stats: TradeStats;
+    monte_carlo: {
+      simulations: number;
+      horizon_trades: number;
+      equity_p05: number;
+      equity_p50: number;
+      equity_p95: number;
+      mdd_p50: number;
+      mdd_p95: number;
+      prob_profit: number;
+      sample_paths: number[][];
+    };
+    health: {
+      overall: Light;
+      lights: {
+        key: string;
+        label: string;
+        light: Light;
+        value: number;
+        detail: string;
+      }[];
+    };
+    failure_attribution: FailureAttribution;
+    equity_curve: {
+      date: string;
+      equity: number;
+      cash: number;
+      market_value: number;
+      drawdown: number;
+      open_positions: number;
+    }[];
+    system_trades: TradeRecord[];
+  };
+  charts: Record<string, ChartBar[]>;
+}
+
+export interface LocalPaperPosition {
+  id: string;
+  code: string;
+  name: string;
+  industry: string;
+  entry_date: string;
+  entry_price: number;
+  shares: number;
+  initial_shares: number;
+  initial_stop: number;
+  current_stop: number;
+  highest_price: number;
+  partial_exit_done: boolean;
+  breakeven_done: boolean;
+  note: string;
+}
+
+export interface UserBudgetSettings {
+  existingCashBudget: number;
+  monthlyNewBudget: number;
+  allocatedForwardBudget: number;
+  held006208Shares: number;
+  avgCost006208: number;
+  held00631LShares: number;
+  avgCost00631L: number;
+}

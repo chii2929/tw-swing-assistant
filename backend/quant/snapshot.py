@@ -1,0 +1,274 @@
+"""Unified JSON snapshot builder for both GitHub Pages iPhone PWA & FastAPI."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pandas as pd
+
+from .backtest import run_backtest
+from .config import Config, load_config
+from .defense import analyze_failures, floor_tw_tick
+from .etf_allocator import compute_etf_plan
+from .exit_machine import ClosedTrade, load_active_positions
+from .forward_account import step_forward_account
+from .health import evaluate_health
+from .indicators import sma
+from .montecarlo import run_monte_carlo
+from .pipeline import DailyJobOutput, run_daily_job
+from .stats import compute_curve_stats, compute_trade_stats
+
+DISCLAIMER = "本系統僅供個人量化研究與決策輔助，不構成任何投資建議，亦不自動執行券商下單。"
+
+
+def _df_chart_bars(df: pd.DataFrame, tail: int = 60) -> list[dict]:
+    ma5 = sma(df["close"], 5)
+    ma10 = sma(df["close"], 10)
+    ma20 = sma(df["close"], 20)
+    ma60 = sma(df["close"], 60)
+    sub = df.iloc[-tail:]
+    bars: list[dict] = []
+    for dt, row in sub.iterrows():
+        d_str = str(dt.date()) if hasattr(dt, "date") else str(dt)
+        bars.append({
+            "time": d_str,
+            "open": round(float(row["open"]), 2),
+            "high": round(float(row["high"]), 2),
+            "low": round(float(row["low"]), 2),
+            "close": round(float(row["close"]), 2),
+            "volume": int(row["volume"]),
+            "ma5": None if pd.isna(ma5.loc[dt]) else round(float(ma5.loc[dt]), 2),
+            "ma10": None if pd.isna(ma10.loc[dt]) else round(float(ma10.loc[dt]), 2),
+            "ma20": None if pd.isna(ma20.loc[dt]) else round(float(ma20.loc[dt]), 2),
+            "ma60": None if pd.isna(ma60.loc[dt]) else round(float(ma60.loc[dt]), 2),
+        })
+    return bars
+
+
+def load_db_closed_trades(conn: sqlite3.Connection) -> list[ClosedTrade]:
+    rows = conn.execute("SELECT * FROM closed_trades_history ORDER BY id DESC").fetchall()
+    return [
+        ClosedTrade(
+            code=r["code"], entry_date=r["entry_date"], exit_date=r["exit_date"],
+            entry_price=r["entry_price"], exit_price=r["exit_price"], shares=r["shares"],
+            gross_pnl=r["gross_pnl"], buy_fee=r["buy_fee"], sell_fee=r["sell_fee"],
+            tax=r["tax"], net_pnl=r["net_pnl"], r_multiple=r["r_multiple"],
+            hold_days=r["hold_days"], exit_reason=r["exit_reason"],
+            is_simulated=bool(r["is_simulated"]),
+        )
+        for r in rows
+    ]
+
+
+def build_positions_payload(conn: sqlite3.Connection, u) -> dict:
+    masters = {
+        r["code"]: (r["name"], r["industry"])
+        for r in conn.execute("SELECT code, name, industry FROM stocks_master")
+    }
+    active_list: list[dict] = []
+    for p in load_active_positions(conn):
+        name, ind = masters.get(p.code, (p.code, "未分類"))
+        df = u.prices.get(p.code) if u is not None else None
+        cur_px = float(df["close"].iloc[-1]) if df is not None and not df.empty else p.entry_price
+        hold_days = int((df.index > pd.Timestamp(p.entry_date)).sum()) if df is not None else 0
+        unr_pnl = (cur_px - p.entry_price) * p.shares
+        unr_pct = cur_px / p.entry_price - 1.0 if p.entry_price > 0 else 0.0
+        active_list.append({
+            **asdict(p),
+            "name": name,
+            "industry": ind,
+            "current_price": round(cur_px, 2),
+            "unrealized_pnl": round(unr_pnl, 0),
+            "unrealized_pct": round(unr_pct, 4),
+            "hold_days": hold_days,
+        })
+
+    ev_rows = conn.execute(
+        "SELECT * FROM position_events_log ORDER BY id DESC LIMIT 100"
+    ).fetchall()
+    events = [dict(r) for r in ev_rows]
+    return {"active": active_list, "events": events}
+
+
+def build_paper_journal_payload(conn: sqlite3.Connection, cfg: Config) -> dict:
+    trades_desc = load_db_closed_trades(conn)
+    trades_chrono = list(reversed(trades_desc))
+    t_stats = compute_trade_stats(trades_chrono, cfg)
+    return {
+        "stats": asdict(t_stats),
+        "closed_trades": [asdict(t) for t in trades_desc],
+    }
+
+
+def build_snapshot(
+    conn: sqlite3.Connection,
+    u,
+    cfg: Config,
+    job: DailyJobOutput | None = None,
+) -> dict:
+    """Run (or reuse) daily job + ETF plan + Forward Live Account + Historical Backtest."""
+    daily = job or run_daily_job(conn, u, cfg)
+    bt = run_backtest(u, cfg)
+    c_stats = compute_curve_stats(bt.initial_capital, bt.equity_curve, cfg)
+    t_stats = compute_trade_stats(bt.closed_trades, cfg)
+    mc = run_monte_carlo(bt.closed_trades, cfg)
+    health = evaluate_health(c_stats, t_stats, mc, cfg)
+    bt_attr = analyze_failures(bt.closed_trades)
+
+    masters = {
+        r["code"]: dict(r)
+        for r in conn.execute("SELECT * FROM stocks_master")
+    }
+
+    actionable_items: list[dict] = []
+    rejected_items: list[dict] = []
+    chart_codes: set[str] = set()
+
+    for r, plan in daily.screen.candidates:
+        m_info = masters.get(r.code, {})
+        rev = daily.ai_reviews.get(r.code)
+        verdict = rev.verdict if rev else "WATCH"
+        raw_stop = plan.stop or r.metrics["low"]
+        limit_buy = floor_tw_tick(r.metrics["close"] + cfg.risk.gap_atr_multiple * r.metrics["atr14"])
+        stop_trig = floor_tw_tick(raw_stop)
+
+        item = {
+            "code": r.code,
+            "name": m_info.get("name", r.code),
+            "industry": m_info.get("industry", u.industry.get(r.code, "未分類")),
+            "close": round(r.metrics["close"], 2),
+            "atr14": round(r.metrics["atr14"], 2),
+            "stop_price": round(raw_stop, 2),
+            "limit_buy_price": limit_buy,
+            "stop_trigger_price": stop_trig,
+            "suggested_shares": plan.shares,
+            "position_cost": round(plan.cost, 0),
+            "risk_amount": round(plan.risk_amount, 0),
+            "plan_approved": plan.approved,
+            "plan_reason": plan.reason,
+            "ex_div_flag": r.ex_div_flag,
+            "verdict": verdict,
+            "is_disposition": rev.is_disposition if rev else False,
+            "revenue_inflation_risk": rev.revenue_inflation_risk if rev else False,
+            "one_off_gain_risk": rev.one_off_gain_risk if rev else False,
+            "bearish_event_risk": rev.bearish_event_risk if rev else False,
+            "ai_summary": rev.summary if rev else "",
+            "metrics": {k: round(float(v), 4) for k, v in r.metrics.items() if not pd.isna(v)},
+        }
+        if verdict == "REJECT" or item["is_disposition"]:
+            rejected_items.append(item)
+        else:
+            chart_codes.add(r.code)
+            actionable_items.append(item)
+
+    # Sort actionable: BUY first, then relative strength ret20 descending
+    actionable_items.sort(
+        key=lambda x: (0 if x["verdict"] == "BUY" else 1, -x["metrics"].get("ret20", 0.0))
+    )
+    buy_only = [x for x in actionable_items if x["verdict"] == "BUY"]
+
+    # ETF Core-Satellite Plan (006208 + 00631L)
+    etf_px = getattr(u, "etf_prices", None) or {"006208": 114.55, "00631L": 238.40}
+    etf_plan = compute_etf_plan(
+        u.index,
+        price_006208=float(etf_px.get("006208", 114.55)),
+        price_00631l=float(etf_px.get("00631L", 238.40)),
+        cfg=cfg,
+    )
+
+    # Post-inception Forward Auto-Managed Account (zero historical trade leakage)
+    forward_live = step_forward_account(
+        conn=conn,
+        trade_date=daily.trade_date,
+        u=u,
+        buy_candidates=buy_only,
+        market_allows_entry=daily.market.allow_new_entries,
+        cfg=cfg,
+    )
+    for fp in forward_live.get("active_positions", []):
+        chart_codes.add(fp["code"])
+
+    near_items = [
+        {
+            "code": r.code,
+            "name": masters.get(r.code, {}).get("name", r.code),
+            "industry": masters.get(r.code, {}).get("industry", u.industry.get(r.code, "未分類")),
+            "close": round(r.metrics["close"], 2),
+            "failed_checks": r.failed,
+            "ex_div_flag": r.ex_div_flag,
+        }
+        for r in daily.screen.near_misses
+    ]
+
+    pos_payload = build_positions_payload(conn, u)
+    for ap in pos_payload["active"]:
+        chart_codes.add(ap["code"])
+
+    charts = {"TAIEX": _df_chart_bars(u.index, tail=80)}
+    for code in sorted(chart_codes):
+        if code in u.prices:
+            charts[code] = _df_chart_bars(u.prices[code], tail=60)
+
+    return {
+        "meta": {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "trade_date": daily.trade_date,
+            "capital": cfg.capital,
+            "disclaimer": DISCLAIMER,
+        },
+        "dashboard": {
+            "market": {
+                **asdict(daily.market),
+                "allow_new_entries": daily.market.allow_new_entries,
+            },
+            "global_market": asdict(daily.global_market),
+            "funnel": [{"stage": k, "count": v} for k, v in daily.screen.funnel],
+            "candidates": actionable_items,
+            "rejected_candidates": rejected_items,
+            "near_misses": near_items,
+        },
+        "etf": asdict(etf_plan),
+        "forward_live": forward_live,
+        "positions": pos_payload,
+        "evaluation": {
+            "is_historical_backtest": True,
+            "note": "歷史回測僅供驗證策略邏輯期望值，不計入『AI 自動實操艙』的真實上線勝率。",
+            "curve_stats": asdict(c_stats),
+            "trade_stats": asdict(t_stats),
+            "monte_carlo": asdict(mc),
+            "health": asdict(health),
+            "failure_attribution": asdict(bt_attr),
+            "equity_curve": [asdict(pt) for pt in bt.equity_curve],
+            "system_trades": [asdict(t) for t in bt.closed_trades],
+            "skipped_gaps": bt.skipped_gaps,
+        },
+        "paper_journal": build_paper_journal_payload(conn, cfg),
+        "charts": charts,
+    }
+
+
+def export_snapshot_file(out_path: str | Path, conn: sqlite3.Connection, u, cfg: Config) -> Path:
+    data = build_snapshot(conn, u, cfg)
+    p = Path(out_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return p
+
+
+if __name__ == "__main__":
+    from .db import connect, migrate
+    from .mock import make_backtest_universe
+
+    cfg = load_config()
+    u = make_backtest_universe()
+    conn = connect()
+    migrate(conn)
+    snap = build_snapshot(conn, u, cfg)
+    print(
+        f"Snapshot ready | date={snap['meta']['trade_date']} | "
+        f"actionable={len(snap['dashboard']['candidates'])} rejected={len(snap['dashboard']['rejected_candidates'])} | "
+        f"forward_orders={len(snap['forward_live']['orders'])}"
+    )

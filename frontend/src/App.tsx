@@ -1,0 +1,1613 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  BarChart3,
+  BookOpen,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  PieChart,
+  PlusCircle,
+  ShieldAlert,
+  Sparkles,
+  TrendingUp,
+  Upload,
+} from "lucide-react";
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { KLineChart } from "./components/KLineChart";
+import { LedgerPanel } from "./components/LedgerPanel";
+import { LedgerEntry, replayLedger } from "./ledger";
+import {
+  buildClosedTrade,
+  computeLocalTradeStats,
+  DEFAULT_USER_SETTINGS,
+  evaluatePaperPosition,
+  loadPaperPortfolio,
+  PaperPortfolioData,
+  recomputeInteractiveETF,
+  savePaperPortfolio,
+  suggestShares,
+} from "./paperStore";
+import {
+  Candidate,
+  Light,
+  LocalPaperPosition,
+  Snapshot,
+  UserBudgetSettings,
+  Verdict,
+} from "./types";
+
+type TabKey = "decision" | "etf" | "forward" | "journal" | "eval";
+
+const STAGE_LABELS: Record<string, string> = {
+  universe: "全市場標的",
+  liquidity: "20日均量>=5千萬",
+  revenue: "月營收YoY>=15%",
+  trend: "多頭均線排列",
+  rel_strength: "強於大盤20日",
+  amplitude: "10日振幅<=12%",
+  chip_days: "法人5日買>=3日",
+  chip_ratio: "法人買超佔量>=3%",
+  breakout: "突破前20日高",
+  volume: "量>=5日均量1.5倍",
+  candle: "實體紅K收高>=90%",
+};
+
+function twColor(val: number): string {
+  if (val > 0) return "text-twUp";
+  if (val < 0) return "text-twDown";
+  return "text-slate-300";
+}
+
+function fmtPct(val: number | null | undefined, digits = 1): string {
+  if (val === null || val === undefined || Number.isNaN(val)) return "—";
+  const sign = val > 0 ? "+" : "";
+  return `${sign}${(val * 100).toFixed(digits)}%`;
+}
+
+function fmtNtd(val: number): string {
+  const sign = val > 0 ? "+" : "";
+  return `${sign}NT$${Math.round(val).toLocaleString()}`;
+}
+
+function VerdictBadge({ verdict }: { verdict: Verdict }) {
+  const styles: Record<Verdict, string> = {
+    BUY: "bg-red-500/20 text-red-400 border-red-500/40",
+    WATCH: "bg-amber-500/20 text-amber-300 border-amber-500/40",
+    REJECT: "bg-emerald-500/20 text-emerald-400 border-emerald-500/40",
+  };
+  const labels: Record<Verdict, string> = {
+    BUY: "🟢 推薦掛單 BUY",
+    WATCH: "🟡 觀察不追 WATCH",
+    REJECT: "已排雷剔除 REJECT",
+  };
+  return (
+    <span className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${styles[verdict]}`}>
+      {labels[verdict]}
+    </span>
+  );
+}
+
+function LightDot({ light }: { light: Light }) {
+  const map: Record<Light, string> = {
+    GREEN: "bg-emerald-400 shadow-[0_0_10px_#34d399]",
+    YELLOW: "bg-amber-400 shadow-[0_0_10px_#fbbf24]",
+    RED: "bg-red-500 shadow-[0_0_10px_#ef4444]",
+    GRAY: "bg-slate-500",
+  };
+  return <span className={`inline-block h-3 w-3 rounded-full ${map[light]}`} />;
+}
+
+export default function App() {
+  const [tab, setTab] = useState<TabKey>("decision");
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [paper, setPaper] = useState<PaperPortfolioData>({
+    positions: [],
+    closedTrades: [],
+    settings: DEFAULT_USER_SETTINGS,
+  });
+  const [expandedCode, setExpandedCode] = useState<string | null>("3000");
+  const [showTaiexChart, setShowTaiexChart] = useState(false);
+  const [showRejected, setShowRejected] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Manual close modal
+  const [closingPos, setClosingPos] = useState<LocalPaperPosition | null>(null);
+  const [closePrice, setClosePrice] = useState("");
+  const [closeNote, setCloseNote] = useState("");
+
+  // Custom manual entry form
+  const [mCode, setMCode] = useState("3000");
+  const [mName, setMName] = useState("晶創光電");
+  const [mIndustry, setMIndustry] = useState("半導體");
+  const [mEntry, setMEntry] = useState("141.52");
+  const [mStop, setMStop] = useState("139.36");
+  const [mShares, setMShares] = useState("");
+  const [mNote, setMNote] = useState("突破前高量增進場");
+
+  const settings: UserBudgetSettings = paper.settings ?? DEFAULT_USER_SETTINGS;
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast(null), 2800);
+  };
+
+  useEffect(() => {
+    loadPaperPortfolio().then((loaded) =>
+      setPaper({
+        positions: loaded.positions || [],
+        closedTrades: loaded.closedTrades || [],
+        settings: { ...DEFAULT_USER_SETTINGS, ...(loaded.settings || {}) },
+        ledger: loaded.ledger || [],
+      })
+    );
+    (async () => {
+      try {
+        let res = await fetch("./snapshot.json", { cache: "no-store" });
+        if (!res.ok) {
+          res = await fetch("/api/snapshot");
+        }
+        if (!res.ok) throw new Error("無法載入策略快照 snapshot.json");
+        const data: Snapshot = await res.json();
+        setSnap(data);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "載入失敗");
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, []);
+
+  const updatePaper = async (next: PaperPortfolioData) => {
+    setPaper(next);
+    await savePaperPortfolio(next);
+  };
+
+  const updateSettings = async (patch: Partial<UserBudgetSettings>) => {
+    const nextSettings = { ...settings, ...patch };
+    await updatePaper({ ...paper, settings: nextSettings });
+  };
+
+  const handleQuickSimBuy = async (c: Candidate, sizedShares: number) => {
+    if (c.is_disposition || c.verdict === "REJECT") {
+      notify("處置股或排雷標的禁止建立模擬倉");
+      return;
+    }
+    if (paper.positions.length >= 4) {
+      notify("總持倉已達 4 檔上限");
+      return;
+    }
+    if (paper.positions.some((p) => p.code === c.code)) {
+      notify(`${c.code} 已在手動模擬持倉中`);
+      setTab("journal");
+      return;
+    }
+    if (sizedShares <= 0) {
+      notify("股數不足，請檢查波段預算");
+      return;
+    }
+    const newPos: LocalPaperPosition = {
+      id: `${Date.now()}-${c.code}`,
+      code: c.code,
+      name: c.name,
+      industry: c.industry,
+      entry_date: snap?.meta.trade_date ?? "2026-11-30",
+      entry_price: c.close,
+      shares: sizedShares,
+      initial_shares: sizedShares,
+      initial_stop: c.stop_trigger_price,
+      current_stop: c.stop_trigger_price,
+      highest_price: c.close,
+      partial_exit_done: false,
+      breakeven_done: false,
+      note: `依委託單上限 ${c.limit_buy_price} 模擬建倉`,
+    };
+    await updatePaper({
+      ...paper,
+      positions: [newPos, ...paper.positions],
+    });
+    notify(`已加入手動追蹤：${c.code} ${c.name} ${sizedShares} 股`);
+    setTab("journal");
+  };
+
+  const handleApplyStopRaise = async (id: string, newStop: number) => {
+    const nextPos = paper.positions.map((p) =>
+      p.id === id && newStop > p.current_stop
+        ? { ...p, current_stop: newStop, breakeven_done: true }
+        : p
+    );
+    await updatePaper({ ...paper, positions: nextPos });
+    notify(`已上移停損至 ${newStop.toFixed(2)}（停損只升不降）`);
+  };
+
+  const handlePartialHalf = async (
+    pos: LocalPaperPosition,
+    curPrice: number,
+    holdDays: number
+  ) => {
+    const sellQty = Math.floor(pos.shares / 2);
+    if (sellQty <= 0) return;
+    const tr = buildClosedTrade(
+      pos,
+      snap?.meta.trade_date ?? pos.entry_date,
+      curPrice,
+      sellQty,
+      holdDays,
+      "PARTIAL_EXIT",
+      false,
+      "獲利減碼一半"
+    );
+    const nextPositions = paper.positions.map((p) =>
+      p.id === pos.id
+        ? { ...p, shares: p.shares - sellQty, partial_exit_done: true }
+        : p
+    );
+    await updatePaper({
+      ...paper,
+      positions: nextPositions,
+      closedTrades: [tr, ...paper.closedTrades],
+    });
+    notify(`已減碼 ${pos.code} ${sellQty} 股，淨損益 ${fmtNtd(tr.net_pnl)}`);
+  };
+
+  const handleConfirmClose = async () => {
+    if (!closingPos) return;
+    const px = Number(closePrice);
+    if (!px || px <= 0) return;
+    const bars = snap?.charts[closingPos.code];
+    const holdDays = bars
+      ? Math.max(1, bars.filter((b) => b.time > closingPos.entry_date).length)
+      : 1;
+    const reason = px <= closingPos.current_stop ? "STOP_LOSS" : "MANUAL_EXIT";
+    const tr = buildClosedTrade(
+      closingPos,
+      snap?.meta.trade_date ?? closingPos.entry_date,
+      px,
+      closingPos.shares,
+      holdDays,
+      reason,
+      true,
+      closeNote || closingPos.note
+    );
+    await updatePaper({
+      ...paper,
+      positions: paper.positions.filter((p) => p.id !== closingPos.id),
+      closedTrades: [tr, ...paper.closedTrades],
+    });
+    setClosingPos(null);
+    setCloseNote("");
+    notify(`已平倉 ${closingPos.code}，稅費後淨損益 ${fmtNtd(tr.net_pnl)}`);
+  };
+
+  const handleCustomCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const entry = Number(mEntry);
+    const stop = Number(mStop);
+    if (!mCode.trim() || entry <= 0 || stop <= 0 || stop >= entry) {
+      notify("請確認進場價大於停損價！");
+      return;
+    }
+    if (paper.positions.length >= 4) {
+      notify("持倉上限為 4 檔");
+      return;
+    }
+    const autoQty = suggestShares(settings.allocatedForwardBudget, entry, stop);
+    const qty = mShares ? Number(mShares) : autoQty;
+    if (!qty || qty <= 0) {
+      notify("股數需大於 0");
+      return;
+    }
+    const newPos: LocalPaperPosition = {
+      id: `${Date.now()}-${mCode}`,
+      code: mCode.trim(),
+      name: mName.trim() || mCode.trim(),
+      industry: mIndustry.trim() || "未分類",
+      entry_date: snap?.meta.trade_date ?? "2026-11-30",
+      entry_price: entry,
+      shares: qty,
+      initial_shares: qty,
+      initial_stop: stop,
+      current_stop: stop,
+      highest_price: entry,
+      partial_exit_done: false,
+      breakeven_done: false,
+      note: mNote.trim(),
+    };
+    await updatePaper({
+      ...paper,
+      positions: [newPos, ...paper.positions],
+    });
+    notify(`已新增手動追蹤部位 ${newPos.code} (${qty} 股)`);
+  };
+
+  const handleExportJson = () => {
+    const blob = new Blob([JSON.stringify(paper, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `tw-swing-backup-${snap?.meta.trade_date ?? "data"}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const parsed = JSON.parse(String(reader.result));
+        if (Array.isArray(parsed.positions) && Array.isArray(parsed.closedTrades)) {
+          await updatePaper({
+            positions: parsed.positions,
+            closedTrades: parsed.closedTrades,
+            settings: { ...DEFAULT_USER_SETTINGS, ...(parsed.settings || {}) },
+            ledger: Array.isArray(parsed.ledger) ? parsed.ledger : [],
+          });
+          notify("已匯入設定與覆盤紀錄！");
+        }
+      } catch {
+        notify("JSON 格式錯誤");
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const evaluatedPositions = useMemo(
+    () =>
+      paper.positions.map((p) =>
+        evaluatePaperPosition(p, snap?.charts[p.code])
+      ),
+    [paper.positions, snap]
+  );
+
+  const localStats = useMemo(
+    () => computeLocalTradeStats(paper.closedTrades),
+    [paper.closedTrades]
+  );
+
+  const ledger: LedgerEntry[] = paper.ledger ?? [];
+  const addLedger = (entry: LedgerEntry) =>
+    updatePaper({ ...paper, ledger: [...ledger, entry] });
+  const deleteLedger = (id: string) =>
+    updatePaper({ ...paper, ledger: ledger.filter((e) => e.id !== id) });
+
+  const etfReplay = useMemo(
+    () => replayLedger(ledger.filter((e) => e.kind === "ETF")),
+    [ledger]
+  );
+  const stockReplay = useMemo(
+    () => replayLedger(ledger.filter((e) => e.kind === "STOCK")),
+    [ledger]
+  );
+  const realStats = useMemo(
+    () => computeLocalTradeStats([...stockReplay.realized].reverse()),
+    [stockReplay]
+  );
+
+  // ETF holdings: any ledger entry for a code makes the ledger the source of truth
+  const effectiveSettings: UserBudgetSettings = useMemo(() => {
+    const has = (code: string) =>
+      ledger.some((e) => e.kind === "ETF" && e.code === code);
+    const h = (code: string) =>
+      etfReplay.holdings.find((x) => x.code === code);
+    return {
+      ...settings,
+      held006208Shares: has("006208") ? h("006208")?.shares ?? 0 : settings.held006208Shares,
+      avgCost006208: has("006208") ? h("006208")?.avgPrice ?? 0 : settings.avgCost006208,
+      held00631LShares: has("00631L") ? h("00631L")?.shares ?? 0 : settings.held00631LShares,
+      avgCost00631L: has("00631L") ? h("00631L")?.avgPrice ?? 0 : settings.avgCost00631L,
+    };
+  }, [settings, ledger, etfReplay]);
+
+  const liveEtfPlan = useMemo(() => {
+    if (!snap) return null;
+    return recomputeInteractiveETF(snap.etf, effectiveSettings);
+  }, [snap, effectiveSettings]);
+
+  const mcChartData = useMemo(() => {
+    if (!snap) return [];
+    const paths = snap.evaluation.monte_carlo.sample_paths.slice(0, 8);
+    if (!paths.length) return [];
+    return Array.from({ length: paths[0].length }, (_, step) => {
+      const row: Record<string, number | string> = { step: `#${step}` };
+      paths.forEach((p, idx) => {
+        row[`p${idx}`] = p[step];
+      });
+      return row;
+    });
+  }, [snap]);
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-bgDeep text-slate-300">
+        <div className="text-center space-y-2">
+          <div className="mx-auto h-8 w-8 animate-spin rounded-full border-2 border-red-500 border-t-transparent" />
+          <p className="text-sm">載入雙池策略、委託單與實操艙快照…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !snap || !liveEtfPlan) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-bgDeep p-6 text-center">
+        <div className="max-w-sm rounded-2xl border border-red-500/30 bg-panel p-6">
+          <AlertTriangle className="mx-auto mb-2 h-8 w-8 text-red-400" />
+          <p className="font-semibold text-slate-100">無法讀取策略資料</p>
+          <p className="mt-1 text-xs text-slate-400">{error}</p>
+        </div>
+      </div>
+    );
+  }
+
+  const {
+    market,
+    global_market: gm,
+    funnel,
+    candidates,
+    rejected_candidates,
+  } = snap.dashboard;
+  const fwd = snap.forward_live;
+  const budgetScale =
+    fwd.allocated_budget > 0
+      ? settings.allocatedForwardBudget / fwd.allocated_budget
+      : 1;
+  const {
+    curve_stats: cs,
+    trade_stats: btStats,
+    monte_carlo: mc,
+    health,
+    failure_attribution: btAttr,
+  } = snap.evaluation;
+
+  const pnl6208 =
+    (liveEtfPlan.etf_006208.price - effectiveSettings.avgCost006208) *
+    effectiveSettings.held006208Shares;
+  const pnl631l =
+    (liveEtfPlan.etf_00631l.price - effectiveSettings.avgCost00631L) *
+    effectiveSettings.held00631LShares;
+  const etfLedgerCodes = new Set(
+    ledger.filter((e) => e.kind === "ETF").map((e) => e.code)
+  );
+  const latestPrices: Record<string, number> = {
+    "006208": liveEtfPlan.etf_006208.price,
+    "00631L": liveEtfPlan.etf_00631l.price,
+  };
+  Object.entries(snap.charts).forEach(([code, bars]) => {
+    if (bars.length) latestPrices[code] = bars[bars.length - 1].close;
+  });
+
+  return (
+    <div className="min-h-screen bg-bgDeep text-slate-100 pb-safe">
+      {toast && (
+        <div className="fixed top-4 left-1/2 z-50 -translate-x-1/2 rounded-full border border-slate-700 bg-slate-900/95 px-4 py-2 text-xs font-medium text-amber-300 shadow-xl backdrop-blur">
+          {toast}
+        </div>
+      )}
+
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-bgDeep/90 backdrop-blur">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-red-500/20 text-red-400">
+                <TrendingUp className="h-4 w-4" />
+              </span>
+              <h1 className="text-base font-bold tracking-tight sm:text-lg">
+                AI 台股私人波段＆ETF 助理
+              </h1>
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                {snap.meta.mode ?? "MOCK"}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              資料日 {snap.meta.trade_date} · 08:30 掛單提醒 / 18:30 盤後定稿
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="rounded-full border border-slate-700 bg-panel px-2.5 py-1 text-[11px] font-medium text-slate-200">
+              {fwd.defense.label}
+            </span>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-5xl px-3.5 pt-4 sm:px-6 space-y-4">
+        {/* ================= TAB 1: 今日決策（含開盤掛單卡 & 隱藏 REJECT） ================= */}
+        {tab === "decision" && (
+          <div className="space-y-4">
+            {/* Market + Global Environment */}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-2xl border border-slate-800 bg-panel p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-slate-400">台股加權指數 (TAIEX)</span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                      market.bear
+                        ? "bg-emerald-500/20 text-emerald-400"
+                        : "bg-red-500/20 text-red-400"
+                    }`}
+                  >
+                    {market.bear ? "空頭保護（暫停個股新倉）" : "多頭環境（可掛單）"}
+                  </span>
+                </div>
+                <div className="mt-2 flex items-baseline justify-between">
+                  <div>
+                    <span className="text-2xl font-bold">
+                      {market.close.toLocaleString(undefined, {
+                        maximumFractionDigits: 1,
+                      })}
+                    </span>
+                    <span className={`ml-2 text-xs font-medium ${twColor(market.ret20)}`}>
+                      20日 {fmtPct(market.ret20)}
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => setShowTaiexChart((v) => !v)}
+                    className="text-xs text-amber-400 hover:underline flex items-center gap-0.5"
+                  >
+                    大盤K線{" "}
+                    {showTaiexChart ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+                <p className="mt-1 text-xs text-slate-400">
+                  60MA：{market.ma60.toFixed(1)}（{market.ma60_falling ? "下彎" : "上揚"}）·
+                  季線乖離 {fmtPct(liveEtfPlan.bias_ma60)} · RSI14 {liveEtfPlan.rsi14}
+                </p>
+                {showTaiexChart && snap.charts["TAIEX"] && (
+                  <div className="mt-3">
+                    <KLineChart bars={snap.charts["TAIEX"]} height={190} />
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-slate-800 bg-panel p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-slate-400">美股與國際盤前環境</span>
+                  <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-semibold text-slate-200">
+                    {gm.score} / 100 ({gm.regime})
+                  </span>
+                </div>
+                <div className="mt-2.5 grid grid-cols-3 gap-2 text-xs">
+                  <div className="rounded-lg bg-panelSoft p-2">
+                    <div className="text-[10px] text-slate-400">費半 SOX</div>
+                    <div className={`font-semibold ${twColor(gm.snapshot.sox_chg ?? 0)}`}>
+                      {fmtPct(gm.snapshot.sox_chg)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-panelSoft p-2">
+                    <div className="text-[10px] text-slate-400">台積電 ADR</div>
+                    <div className={`font-semibold ${twColor(gm.snapshot.tsm_chg ?? 0)}`}>
+                      {fmtPct(gm.snapshot.tsm_chg)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-panelSoft p-2">
+                    <div className="text-[10px] text-slate-400">恐慌 VIX</div>
+                    <div className="font-semibold text-slate-200">
+                      {gm.snapshot.vix_close?.toFixed(1) ?? "—"}
+                    </div>
+                  </div>
+                </div>
+                <p className="mt-2 text-[11px] text-slate-300">
+                  ETF 速覽：006208 {liveEtfPlan.etf_006208.signal_label} · 00631L{" "}
+                  {liveEtfPlan.etf_00631l.signal_label}
+                </p>
+              </div>
+            </div>
+
+            {/* Actionable Candidates ONLY (REJECT hidden!) */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold flex items-center gap-1.5">
+                  <Sparkles className="h-4 w-4 text-amber-400" />
+                  今日推薦與觀察標的（共 {candidates.length} 檔，不限檔數全數列出）
+                </h2>
+                <span className="text-[11px] text-slate-400">
+                  波段池預算 NT${settings.allocatedForwardBudget.toLocaleString()}
+                </span>
+              </div>
+
+              {candidates.length === 0 ? (
+                <div className="rounded-2xl border border-slate-800 bg-panel p-6 text-center text-sm text-slate-400">
+                  今日全市場無通過量化＋AI 審查之買進標的，請耐心空手等待高勝率訊號。
+                </div>
+              ) : (
+                candidates.map((c) => {
+                  const isOpen = expandedCode === c.code;
+                  const customQty = suggestShares(
+                    settings.allocatedForwardBudget * fwd.defense.risk_scale,
+                    c.limit_buy_price,
+                    c.stop_trigger_price
+                  );
+                  const riskNtd = Math.round(
+                    (c.limit_buy_price - c.stop_trigger_price) * customQty
+                  );
+
+                  return (
+                    <div
+                      key={c.code}
+                      className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-lg font-bold">{c.code}</span>
+                            <span className="text-base font-semibold text-slate-100">
+                              {c.name}
+                            </span>
+                            <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                              {c.industry}
+                            </span>
+                            {c.ex_div_flag && (
+                              <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[11px] text-amber-300">
+                                3日內除權息
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-xs text-slate-300">
+                            AI 審查：{c.ai_summary}
+                          </p>
+                        </div>
+                        <VerdictBadge verdict={c.verdict} />
+                      </div>
+
+                      {/* Pre-Market Concrete Order Ticket */}
+                      {c.verdict === "BUY" ? (
+                        <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3">
+                          <div className="text-xs font-semibold text-red-300 mb-2">
+                            ⏰ 明日 08:30 開盤前委託單小幫手（盤中零股限價單，照單掛不追高）
+                          </div>
+                          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs">
+                            <div>
+                              <div className="text-[11px] text-slate-400">建議掛單上限價</div>
+                              <div className="text-base font-bold text-twUp">
+                                {c.limit_buy_price.toFixed(2)} 元
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-slate-400">建議買進股數</div>
+                              <div className="text-base font-bold text-slate-100">
+                                {customQty.toLocaleString()} 股
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-slate-400">成交後停損觸價</div>
+                              <div className="text-base font-bold text-twDown">
+                                {c.stop_trigger_price.toFixed(2)} 元
+                              </div>
+                            </div>
+                            <div>
+                              <div className="text-[11px] text-slate-400">預估最大風險</div>
+                              <div className="text-base font-bold text-amber-300">
+                                NT${riskNtd.toLocaleString()}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                          此檔量化過關但 AI 偵測到短期題材/業外疑慮，僅列觀察名單，不發送買進委託單。
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5">
+                        <div className="text-[11px] text-slate-400">
+                          收盤 <span className="text-slate-200">{c.close.toFixed(2)}</span> ·
+                          營收 YoY{" "}
+                          <span className="text-twUp font-medium">
+                            {fmtPct(c.metrics.revenue_yoy)}
+                          </span>{" "}
+                          · 法人5日佔量 {fmtPct(c.metrics.chip_ratio)} · 量比{" "}
+                          {(c.metrics.vol_ratio ?? 0).toFixed(1)}x
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() =>
+                              setExpandedCode(isOpen ? null : c.code)
+                            }
+                            className="rounded-xl border border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                          >
+                            {isOpen ? "收合 K 線" : "查看 K 線"}
+                          </button>
+                          <button
+                            onClick={() => handleQuickSimBuy(c, customQty)}
+                            className="rounded-xl bg-red-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-600"
+                          >
+                            + 加入手動追蹤
+                          </button>
+                        </div>
+                      </div>
+
+                      {isOpen && snap.charts[c.code] && (
+                        <KLineChart
+                          bars={snap.charts[c.code]}
+                          stopPrice={c.stop_trigger_price}
+                        />
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* 10-Stage Funnel */}
+            <div className="rounded-2xl border border-slate-800 bg-panel p-4">
+              <div className="mb-2 flex items-center justify-between">
+                <h2 className="text-xs font-semibold text-slate-300">
+                  量化十關篩選漏斗（全市場過濾統計）
+                </h2>
+                <span className="text-[11px] text-slate-400">
+                  量化過關 {funnel[funnel.length - 1]?.count ?? 0} / {funnel[0]?.count ?? 0} 檔
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                {funnel.slice(1).map((f) => (
+                  <div key={f.stage} className="rounded-lg bg-panelSoft px-2.5 py-1.5 text-[11px] flex justify-between">
+                    <span className="truncate text-slate-400">
+                      {STAGE_LABELS[f.stage] ?? f.stage}
+                    </span>
+                    <span className="font-mono font-semibold text-slate-200">{f.count}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Collapsed Auto-Filtered REJECT Section */}
+            {rejected_candidates.length > 0 && (
+              <div className="rounded-2xl border border-slate-800/70 bg-panel/60 p-3">
+                <button
+                  onClick={() => setShowRejected((v) => !v)}
+                  className="flex w-full items-center justify-between text-xs text-slate-400 hover:text-slate-200"
+                >
+                  <span>
+                    🛡️ 已自動排雷隱藏 {rejected_candidates.length} 檔（處置股或重大利空，不列入推薦與推播）
+                  </span>
+                  {showRejected ? (
+                    <ChevronUp className="h-4 w-4" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4" />
+                  )}
+                </button>
+                {showRejected && (
+                  <div className="mt-2.5 divide-y divide-slate-800 border-t border-slate-800 pt-2 text-xs">
+                    {rejected_candidates.map((r) => (
+                      <div key={r.code} className="py-2 flex flex-wrap justify-between gap-1">
+                        <span className="font-medium text-slate-300">
+                          {r.code} {r.name} ({r.industry})
+                        </span>
+                        <span className="text-emerald-400">{r.ai_summary}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= TAB 2: ETF 核心池配置（006208 + 00631L） ================= */}
+        {tab === "etf" && (
+          <div className="space-y-4">
+            {/* Interactive Budget & Existing Holdings Card */}
+            <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">
+                  現有資金、每月新預算與目前 ETF 持股設定（自動記憶於手機）
+                </h2>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 text-xs">
+                <div>
+                  <label className="text-slate-400">現有可用現金預算 (NT$)</label>
+                  <input
+                    type="number"
+                    value={settings.existingCashBudget}
+                    onChange={(e) =>
+                      updateSettings({ existingCashBudget: Math.max(0, Number(e.target.value)) })
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100 font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400">每月新投入預算 (NT$)</label>
+                  <input
+                    type="number"
+                    value={settings.monthlyNewBudget}
+                    onChange={(e) =>
+                      updateSettings({ monthlyNewBudget: Math.max(0, Number(e.target.value)) })
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100 font-semibold"
+                  />
+                </div>
+                <div className="col-span-2 sm:col-span-1 rounded-xl bg-panelSoft p-2.5 flex flex-col justify-center">
+                  <div className="text-[11px] text-slate-400">含 ETF 總資產規模</div>
+                  <div className="text-base font-bold text-amber-300">
+                    NT${liveEtfPlan.total_capital.toLocaleString()}
+                  </div>
+                </div>
+                <div>
+                  <label className="text-slate-400">006208 目前持有股數{etfLedgerCodes.has("006208") ? "（依帳本）" : ""}</label>
+                  <input
+                    type="number"
+                    value={effectiveSettings.held006208Shares}
+                    disabled={etfLedgerCodes.has("006208")}
+                    onChange={(e) =>
+                      updateSettings({ held006208Shares: Math.max(0, Number(e.target.value)) })
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100 disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400">006208 持有均價</label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    value={Number(effectiveSettings.avgCost006208.toFixed(2))}
+                    disabled={etfLedgerCodes.has("006208")}
+                    onChange={(e) =>
+                      updateSettings({ avgCost006208: Math.max(0, Number(e.target.value)) })
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100 disabled:opacity-60"
+                  />
+                </div>
+                <div className="rounded-xl bg-panelSoft p-2.5 flex flex-col justify-center">
+                  <div className="text-[11px] text-slate-400">006208 帳面損益</div>
+                  <div className={`font-bold ${twColor(pnl6208)}`}>{fmtNtd(pnl6208)}</div>
+                </div>
+                <div>
+                  <label className="text-slate-400">00631L (正二) 持有股數{etfLedgerCodes.has("00631L") ? "（依帳本）" : ""}</label>
+                  <input
+                    type="number"
+                    value={effectiveSettings.held00631LShares}
+                    disabled={etfLedgerCodes.has("00631L")}
+                    onChange={(e) =>
+                      updateSettings({ held00631LShares: Math.max(0, Number(e.target.value)) })
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100 disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400">00631L 持有均價</label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    value={Number(effectiveSettings.avgCost00631L.toFixed(2))}
+                    disabled={etfLedgerCodes.has("00631L")}
+                    onChange={(e) =>
+                      updateSettings({ avgCost00631L: Math.max(0, Number(e.target.value)) })
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100 disabled:opacity-60"
+                  />
+                </div>
+                <div className="rounded-xl bg-panelSoft p-2.5 flex flex-col justify-center">
+                  <div className="text-[11px] text-slate-400">00631L 帳面損益</div>
+                  <div className={`font-bold ${twColor(pnl631l)}`}>{fmtNtd(pnl631l)}</div>
+                </div>
+              </div>
+            </div>
+
+            <LedgerPanel
+              kind="ETF"
+              title="ETF 實際買賣帳本（006208 / 00631L）"
+              hint="逐筆記錄你實際的買進與賣出，系統自動算出持有股數與均價；一旦某檔有帳本紀錄，上方持股即以帳本為準並同步更新下方配置建議。含期初持股請以「買進」補登。"
+              entries={ledger}
+              today={snap.meta.trade_date}
+              latestPrices={latestPrices}
+              onAdd={addLedger}
+              onDelete={deleteLedger}
+              notify={notify}
+            />
+
+            {/* Monthly Budget Split Banner */}
+            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-2">
+              <div className="text-xs font-semibold text-amber-300">
+                📅 本月新投入預算 NT${settings.monthlyNewBudget.toLocaleString()} 建議分配（依目前盤勢動態調整）
+              </div>
+              <p className="text-xs text-slate-200">{liveEtfPlan.regime_summary}</p>
+              <div className="grid grid-cols-3 gap-2 pt-1 text-xs">
+                <div className="rounded-xl bg-bgDeep/70 p-2.5">
+                  <div className="text-[11px] text-slate-400">買入 006208</div>
+                  <div className="mt-0.5 font-bold text-slate-100">
+                    {liveEtfPlan.etf_006208.monthly_buy_shares} 股
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    約 NT${liveEtfPlan.etf_006208.monthly_alloc_ntd.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-bgDeep/70 p-2.5">
+                  <div className="text-[11px] text-slate-400">買入 00631L 正二</div>
+                  <div className="mt-0.5 font-bold text-slate-100">
+                    {liveEtfPlan.etf_00631l.monthly_buy_shares} 股
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    約 NT${liveEtfPlan.etf_00631l.monthly_alloc_ntd.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-bgDeep/70 p-2.5">
+                  <div className="text-[11px] text-slate-400">撥入個股波段池</div>
+                  <div className="mt-0.5 font-bold text-amber-300">
+                    NT${liveEtfPlan.monthly_to_swing_ntd.toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-slate-400">保留等待突破股</div>
+                </div>
+              </div>
+            </div>
+
+            {/* 006208 + 00631L Timing & High-Exit Cards */}
+            {[liveEtfPlan.etf_006208, liveEtfPlan.etf_00631l].map((etf) => {
+              const delta = etf.rebalance_delta_shares;
+              const isTrim = delta < 0;
+              return (
+                <div
+                  key={etf.code}
+                  className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-lg font-bold">{etf.code}</span>{" "}
+                      <span className="font-semibold">{etf.name}</span>{" "}
+                      <span className="text-xs text-slate-400">現價 {etf.price.toFixed(2)}</span>
+                    </div>
+                    <span className="rounded-full border border-slate-700 bg-panelSoft px-3 py-0.5 text-xs font-semibold">
+                      {etf.signal_label}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-300">{etf.reason}</p>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div className="rounded-xl bg-panelSoft p-2.5">
+                      <div className="text-[11px] text-slate-400">目前市值 (佔比)</div>
+                      <div className="mt-0.5 font-semibold">
+                        NT${etf.current_value.toLocaleString()} (
+                        {(etf.current_weight * 100).toFixed(1)}%)
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-panelSoft p-2.5">
+                      <div className="text-[11px] text-slate-400">目標配置權重</div>
+                      <div className="mt-0.5 font-semibold text-amber-300">
+                        {(etf.target_weight * 100).toFixed(0)}%
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-panelSoft p-2.5">
+                      <div className="text-[11px] text-slate-400">現有部位調整建議</div>
+                      <div
+                        className={`mt-0.5 font-bold ${
+                          isTrim ? "text-emerald-400" : delta > 0 ? "text-red-400" : "text-slate-300"
+                        }`}
+                      >
+                        {isTrim
+                          ? `高點減碼賣出 ${Math.abs(delta)} 股`
+                          : delta > 0
+                          ? `可分批補齊 +${delta} 股`
+                          : "比重適中續抱"}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* ================= TAB 3: AI 自動實操艙（劃撥預算＆零偷看真實勝率） ================= */}
+        {tab === "forward" && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-red-500/30 bg-panel p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold flex items-center gap-1.5">
+                    <Bot className="h-4 w-4 text-red-400" />
+                    AI 自動買賣實操模擬帳戶（{fwd.inception_date} 啟用起算）
+                  </h2>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    嚴格排除啟用日之前的已知歷史交易！僅統計啟用後每日盤後自動掛單、隔日開盤真實撮合與自動停損停利之成績。
+                  </p>
+                </div>
+                <span className="rounded-full border border-slate-700 bg-panelSoft px-2.5 py-1 text-xs font-semibold">
+                  {fwd.defense.label}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
+                <div>
+                  <label className="text-[11px] text-slate-400">劃撥波段實操預算 (NT$)</label>
+                  <input
+                    type="number"
+                    value={settings.allocatedForwardBudget}
+                    onChange={(e) =>
+                      updateSettings({
+                        allocatedForwardBudget: Math.max(10000, Number(e.target.value)),
+                      })
+                    }
+                    className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-1.5 font-bold text-amber-300"
+                  />
+                </div>
+                <div className="rounded-xl bg-panelSoft p-2.5">
+                  <div className="text-[11px] text-slate-400">目前實操總權益</div>
+                  <div className="mt-1 text-base font-bold">
+                    NT${Math.round(fwd.equity * budgetScale).toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-panelSoft p-2.5">
+                  <div className="text-[11px] text-slate-400">可用現金 / 持倉市值</div>
+                  <div className="mt-1 font-semibold">
+                    ${Math.round(fwd.cash * budgetScale).toLocaleString()} / $
+                    {Math.round(fwd.market_value * budgetScale).toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-panelSoft p-2.5">
+                  <div className="text-[11px] text-slate-400">上線後真實勝率 (已平倉)</div>
+                  <div className="mt-1 text-base font-bold text-twUp">
+                    {fwd.stats.total_trades === 0
+                      ? "尚無已平倉 (0勝0敗)"
+                      : `${(fwd.stats.win_rate * 100).toFixed(1)}% (${fwd.stats.wins}勝${fwd.stats.losses}敗)`}
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-300 bg-panelSoft rounded-xl px-3 py-2">
+                防禦狀態說明：{fwd.defense.reason}
+              </p>
+            </div>
+
+            {/* AI Pending / Executed Orders */}
+            <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-2.5">
+              <h3 className="text-xs font-semibold text-slate-200">
+                AI 自動委託單佇列（盤後開單 → 隔日開盤自動檢查是否跳空並買進）
+              </h3>
+              {fwd.orders.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">尚無自動委託紀錄</p>
+              ) : (
+                <div className="space-y-2">
+                  {fwd.orders.map((od) => {
+                    const scaledQty = Math.max(1, Math.round(od.planned_shares * budgetScale));
+                    return (
+                      <div
+                        key={od.id}
+                        className="rounded-xl bg-panelSoft p-3 text-xs flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div>
+                          <span className="font-bold text-slate-100">
+                            {od.code} {od.name}
+                          </span>{" "}
+                          <span className="text-slate-400">({od.industry} · 訊號日 {od.signal_date})</span>
+                          <div className="mt-0.5 text-[11px] text-slate-300">
+                            限價上限 <strong className="text-twUp">{od.limit_price.toFixed(2)}</strong> ·
+                            自動買進 <strong>{scaledQty} 股</strong> · 初始停損{" "}
+                            <strong className="text-twDown">{od.stop_price.toFixed(2)}</strong>
+                          </div>
+                        </div>
+                        <span className="rounded-full bg-amber-500/20 border border-amber-500/40 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
+                          {od.status === "PENDING" ? "待明日開盤撮合" : od.status}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* AI Forward Active Positions & Closed Trades */}
+            <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-2">
+              <h3 className="text-xs font-semibold text-slate-200">
+                AI 實操目前持倉（{fwd.active_positions.length} 檔）與上線後已平倉對帳單（
+                {fwd.closed_trades.length} 筆）
+              </h3>
+              {fwd.active_positions.length === 0 && fwd.closed_trades.length === 0 ? (
+                <p className="py-4 text-center text-xs text-slate-400">
+                  帳戶於 {fwd.inception_date} 剛啟用，明日開盤成交後將自動顯示持倉與每日移動停損軌跡。
+                </p>
+              ) : (
+                <div className="space-y-2 text-xs">
+                  {fwd.active_positions.map((p) => (
+                    <div key={p.id} className="rounded-xl bg-panelSoft p-3 flex justify-between">
+                      <span>
+                        <strong>{p.code}</strong> {p.name} · {Math.round(p.shares * budgetScale)} 股 @{" "}
+                        {p.entry_price.toFixed(2)} (停損 {p.current_stop.toFixed(2)})
+                      </span>
+                      <span className={twColor(p.unrealized_pnl)}>
+                        {fmtNtd(p.unrealized_pnl * budgetScale)} ({fmtPct(p.unrealized_pct)})
+                      </span>
+                    </div>
+                  ))}
+                  {fwd.closed_trades.map((t, i) => (
+                    <div key={i} className="rounded-xl bg-panelSoft p-3 flex justify-between">
+                      <span>
+                        [已平倉] {t.code} {t.entry_date} → {t.exit_date} ({t.exit_reason})
+                      </span>
+                      <span className={`font-bold ${twColor(t.net_pnl)}`}>
+                        {fmtNtd(t.net_pnl * budgetScale)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ================= TAB 4: 手動模擬與覆盤日誌 ================= */}
+        {tab === "journal" && (
+          <div className="space-y-4">
+            {/* Real stock ledger: actual daily buys/sells */}
+            <div className="rounded-2xl border border-red-500/30 bg-panel p-4">
+              <h2 className="mb-2.5 text-sm font-semibold">
+                我的真實個股成績單（依實際進出帳本，已扣手續費與 0.3% 證交稅）
+              </h2>
+              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                <div className="rounded-xl bg-panelSoft p-2.5">
+                  <div className="text-slate-400">真實勝率</div>
+                  <div className="mt-0.5 text-base font-bold text-twUp">
+                    {realStats.total_trades === 0
+                      ? "尚無賣出"
+                      : `${(realStats.win_rate * 100).toFixed(1)}% (${realStats.wins}勝${realStats.losses}敗)`}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-panelSoft p-2.5">
+                  <div className="text-slate-400">已實現淨損益</div>
+                  <div className={`mt-0.5 text-base font-bold ${twColor(realStats.total_net_pnl)}`}>
+                    {fmtNtd(realStats.total_net_pnl)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-panelSoft p-2.5">
+                  <div className="text-slate-400">賺賠比 / PF</div>
+                  <div className="mt-0.5 text-base font-bold text-amber-300">
+                    {realStats.payoff_ratio.toFixed(2)} / {realStats.profit_factor.toFixed(2)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-panelSoft p-2.5">
+                  <div className="text-slate-400">持倉檔數</div>
+                  <div className="mt-0.5 text-base font-bold">
+                    {stockReplay.holdings.length} / 4 檔
+                  </div>
+                </div>
+              </div>
+              {stockReplay.realized.length > 0 && (
+                <div className="mt-3 space-y-1.5">
+                  {[...stockReplay.realized].reverse().map((t, i) => (
+                    <div key={i} className="flex justify-between rounded-xl bg-panelSoft px-3 py-2 text-xs">
+                      <span>
+                        {t.code} {t.name} · {t.shares}股 ({t.entry_price} → {t.exit_price}) · 持有 {t.hold_days} 天
+                      </span>
+                      <span className={`font-bold ${twColor(t.net_pnl)}`}>{fmtNtd(t.net_pnl)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <LedgerPanel
+              kind="STOCK"
+              title="個股每日實際進出帳本"
+              hint="每天實際買進或賣出多少股，就記一筆（可分批、可部分賣出）。系統以移動平均成本計算持倉、均價與真實勝率；賣出超過持股會被擋下。"
+              entries={ledger}
+              today={snap.meta.trade_date}
+              latestPrices={latestPrices}
+              onAdd={addLedger}
+              onDelete={deleteLedger}
+              notify={notify}
+            />
+
+            <div className="rounded-xl bg-panelSoft px-3 py-2 text-[11px] text-slate-400">
+              以下為「模擬追蹤」區（用於試算停損/減碼提示，不計入上方真實成績）。
+            </div>
+            {/* Active Manual Positions */}
+            <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold">
+                  手動追蹤中部位（{evaluatedPositions.length} / 4 檔）
+                </h2>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleExportJson}
+                    className="flex items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                  >
+                    <Download className="h-3.5 w-3.5" /> 匯出
+                  </button>
+                  <label className="flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800">
+                    <Upload className="h-3.5 w-3.5" /> 匯入
+                    <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
+                  </label>
+                </div>
+              </div>
+
+              {evaluatedPositions.length === 0 ? (
+                <div className="py-4 text-center text-xs text-slate-400">
+                  <ShieldAlert className="mx-auto mb-1.5 h-6 w-6 text-slate-500" />
+                  尚無手動追蹤部位，可由「今日決策」加入或由下方表單建立。
+                </div>
+              ) : (
+                evaluatedPositions.map((ev) => {
+                  const p = ev.pos;
+                  return (
+                    <div key={p.id} className="rounded-xl bg-panelSoft p-3.5 space-y-2 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-sm">
+                          {p.code} {p.name} ({p.shares} 股 @ {p.entry_price.toFixed(2)})
+                        </span>
+                        <span className="rounded-full border border-slate-700 bg-bgDeep px-2.5 py-0.5 text-[11px]">
+                          {ev.actionBadge}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-slate-300">
+                        <span>
+                          現價 {ev.currentPrice.toFixed(2)} · 未實現{" "}
+                          <strong className={twColor(ev.unrealizedPnl)}>
+                            {fmtNtd(ev.unrealizedPnl)}
+                          </strong>{" "}
+                          · 目前停損 <strong className="text-twDown">{p.current_stop.toFixed(2)}</strong>
+                        </span>
+                        <div className="flex gap-2">
+                          {ev.recommendedStop > p.current_stop && (
+                            <button
+                              onClick={() => handleApplyStopRaise(p.id, ev.recommendedStop)}
+                              className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-amber-300"
+                            >
+                              上移停損 {ev.recommendedStop.toFixed(2)}
+                            </button>
+                          )}
+                          {!p.partial_exit_done && p.shares >= 2 && (
+                            <button
+                              onClick={() => handlePartialHalf(p, ev.currentPrice, ev.holdDays)}
+                              className="rounded-lg border border-slate-700 px-2.5 py-1"
+                            >
+                              減碼一半
+                            </button>
+                          )}
+                          <button
+                            onClick={() => {
+                              setClosingPos(p);
+                              setClosePrice(ev.currentPrice.toFixed(2));
+                            }}
+                            className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white"
+                          >
+                            平倉
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Manual Scoreboard */}
+            <div className="rounded-2xl border border-slate-800 bg-panel p-4">
+              <h3 className="mb-2.5 text-xs font-semibold text-slate-300">
+                個人手動覆盤成績單（已扣手續費低消 NT$20 與 0.3% 證交稅）
+              </h3>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="rounded-xl bg-panelSoft p-2.5">
+                  <div className="text-slate-400">勝率</div>
+                  <div className="mt-0.5 text-base font-bold text-twUp">
+                    {(localStats.win_rate * 100).toFixed(1)}% ({localStats.wins}勝{localStats.losses}敗)
+                  </div>
+                </div>
+                <div className="rounded-xl bg-panelSoft p-2.5">
+                  <div className="text-slate-400">累計淨損益</div>
+                  <div className={`mt-0.5 text-base font-bold ${twColor(localStats.total_net_pnl)}`}>
+                    {fmtNtd(localStats.total_net_pnl)}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-panelSoft p-2.5">
+                  <div className="text-slate-400">平均 R 倍數</div>
+                  <div className="mt-0.5 text-base font-bold">{localStats.avg_r.toFixed(2)}R</div>
+                </div>
+              </div>
+
+              {paper.closedTrades.length > 0 && (
+                <div className="mt-3 space-y-2">
+                  {paper.closedTrades.map((t, idx) => (
+                    <div key={idx} className="rounded-xl bg-panelSoft p-2.5 text-xs flex justify-between">
+                      <div>
+                        <strong>
+                          {t.code} {t.name ?? ""}
+                        </strong>{" "}
+                        · {t.shares}股 ({t.entry_price} → {t.exit_price})
+                        {t.note ? <span className="block text-[11px] text-slate-400">{t.note}</span> : null}
+                      </div>
+                      <span className={`font-bold ${twColor(t.net_pnl)}`}>
+                        {fmtNtd(t.net_pnl)} ({t.r_multiple ?? 0}R)
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Manual Entry Form */}
+            <form
+              onSubmit={handleCustomCreate}
+              className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3"
+            >
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <PlusCircle className="h-4 w-4 text-red-400" />
+                手動新增真實/模擬成交部位追蹤
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <input
+                  value={mCode}
+                  onChange={(e) => setMCode(e.target.value)}
+                  placeholder="代號"
+                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
+                />
+                <input
+                  value={mName}
+                  onChange={(e) => setMName(e.target.value)}
+                  placeholder="名稱"
+                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
+                />
+                <input
+                  value={mIndustry}
+                  onChange={(e) => setMIndustry(e.target.value)}
+                  placeholder="產業"
+                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  value={mEntry}
+                  onChange={(e) => setMEntry(e.target.value)}
+                  placeholder="進場價"
+                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  value={mStop}
+                  onChange={(e) => setMStop(e.target.value)}
+                  placeholder="停損價"
+                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
+                />
+                <input
+                  type="number"
+                  value={mShares}
+                  onChange={(e) => setMShares(e.target.value)}
+                  placeholder={`建議 ${suggestShares(
+                    settings.allocatedForwardBudget,
+                    Number(mEntry) || 0,
+                    Number(mStop) || 0
+                  )} 股`}
+                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
+                />
+              </div>
+              <div className="flex gap-2">
+                <input
+                  value={mNote}
+                  onChange={(e) => setMNote(e.target.value)}
+                  placeholder="進場筆記…"
+                  className="flex-1 rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-red-500 px-4 py-2 text-xs font-semibold text-white"
+                >
+                  新增追蹤
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {/* ================= TAB 5: 歷史回測基準與失敗防禦診斷 ================= */}
+        {tab === "eval" && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+              ⚠️ 嚴格區分說明：{snap.evaluation.note}
+            </div>
+
+            {/* Failure Adjustment & 3-Tier Defense Playbook */}
+            <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-2.5">
+              <h2 className="text-sm font-semibold">
+                決策失敗時的自動防禦機制與敗因歸因診斷
+              </h2>
+              <div className="grid gap-2 sm:grid-cols-3 text-xs">
+                <div className="rounded-xl bg-panelSoft p-3">
+                  <div className="font-semibold text-amber-300">1. 連敗 3 筆或回撤 8%</div>
+                  <p className="mt-1 text-slate-400">
+                    系統自動切換「防守降檔」：單筆風險由 1.5% 減半為 0.75%，總持倉降為 2 檔。
+                  </p>
+                </div>
+                <div className="rounded-xl bg-panelSoft p-3">
+                  <div className="font-semibold text-red-400">2. 實操回撤達 15%</div>
+                  <p className="mt-1 text-slate-400">
+                    觸發「熔斷保護」：暫停個股新進場，資金退守現金與 006208 核心倉。
+                  </p>
+                </div>
+                <div className="rounded-xl bg-panelSoft p-3">
+                  <div className="font-semibold text-emerald-400">
+                    3. 敗因診斷：{btAttr.dominant_issue}
+                  </div>
+                  <p className="mt-1 text-slate-400">
+                    假突破 {btAttr.false_breakout_count} 筆 · 時間停損 {btAttr.time_stop_count} 筆 · 波段反轉{" "}
+                    {btAttr.wave_reversal_count} 筆
+                  </p>
+                </div>
+              </div>
+              {btAttr.adjustment_advice.map((adv, idx) => (
+                <p key={idx} className="text-xs text-slate-300">
+                  💡 調參建議：{adv}
+                </p>
+              ))}
+            </div>
+
+            {/* 4 Health Lights */}
+            <div className="rounded-2xl border border-slate-800 bg-panel p-4">
+              <div className="mb-2.5 flex items-center justify-between">
+                <h2 className="text-sm font-semibold">策略歷史回測四燈號健康度</h2>
+                <span className="flex items-center gap-1.5 text-xs font-semibold">
+                  <LightDot light={health.overall} /> {health.overall}
+                </span>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-4">
+                {health.lights.map((item) => (
+                  <div key={item.key} className="rounded-xl bg-panelSoft p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium">{item.label}</span>
+                      <LightDot light={item.light} />
+                    </div>
+                    <p className="mt-1 text-xs text-slate-400">{item.detail}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Historical Backtest Stats + Charts */}
+            <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3">
+              <div className="flex flex-wrap justify-between text-xs">
+                <span className="font-semibold text-slate-200">
+                  過去樣本回測基準（勝率 {(btStats.win_rate * 100).toFixed(1)}% · PF{" "}
+                  {btStats.profit_factor.toFixed(2)} · 總報酬 {fmtPct(cs.total_return)} · MDD{" "}
+                  {(cs.max_drawdown * 100).toFixed(1)}%）
+                </span>
+                <span className="text-amber-300">
+                  蒙地卡羅 {mc.simulations} 次正報酬率 {(mc.prob_profit * 100).toFixed(1)}%
+                </span>
+              </div>
+              <div className="h-44 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={snap.evaluation.equity_curve}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                    <XAxis dataKey="date" tick={{ fill: "#94a3b8", fontSize: 10 }} minTickGap={28} />
+                    <YAxis domain={["auto", "auto"]} tick={{ fill: "#94a3b8", fontSize: 10 }} width={60} />
+                    <Tooltip
+                      contentStyle={{ backgroundColor: "#0f172a", borderColor: "#334155", fontSize: 12 }}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="equity"
+                      stroke="#ef4444"
+                      fill="#ef4444"
+                      fillOpacity={0.18}
+                      strokeWidth={2}
+                    />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+              <div className="h-40 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={mcChartData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                    <XAxis dataKey="step" tick={{ fill: "#94a3b8", fontSize: 10 }} />
+                    <YAxis domain={["auto", "auto"]} tick={{ fill: "#94a3b8", fontSize: 10 }} width={60} />
+                    {[0, 1, 2, 3, 4, 5, 6, 7].map((i) => (
+                      <Line
+                        key={i}
+                        type="monotone"
+                        dataKey={`p${i}`}
+                        stroke={i % 2 === 0 ? "#ef4444" : "#f59e0b"}
+                        strokeOpacity={0.5}
+                        dot={false}
+                        strokeWidth={1.5}
+                      />
+                    ))}
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <footer className="pb-4 pt-2 text-center text-[11px] text-slate-500">
+          {snap.meta.disclaimer}
+        </footer>
+      </main>
+
+      {/* Close Modal */}
+      {closingPos && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-sm rounded-2xl border border-slate-700 bg-panel p-5 space-y-3">
+            <h3 className="text-sm font-bold">
+              平倉結算：{closingPos.code} {closingPos.name} ({closingPos.shares} 股)
+            </h3>
+            <div className="text-xs space-y-2">
+              <div>
+                <label className="text-slate-400">出場成交價</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={closePrice}
+                  onChange={(e) => setClosePrice(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="text-slate-400">覆盤心得</label>
+                <input
+                  value={closeNote}
+                  onChange={(e) => setCloseNote(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                onClick={() => setClosingPos(null)}
+                className="rounded-xl border border-slate-700 px-3.5 py-1.5 text-xs text-slate-300"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleConfirmClose}
+                className="rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white"
+              >
+                確認平倉
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 5-Tab iPhone Bottom Navigation */}
+      <nav className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-800 bg-bgDeep/95 backdrop-blur nav-safe">
+        <div className="mx-auto grid max-w-xl grid-cols-5 px-1 py-1.5">
+          {[
+            { key: "decision", label: "今日決策", icon: CheckCircle2 },
+            { key: "etf", label: "ETF配置", icon: PieChart },
+            { key: "forward", label: "AI實操艙", icon: Bot },
+            {
+              key: "journal",
+              label: `手動覆盤${paper.positions.length ? `(${paper.positions.length})` : ""}`,
+              icon: BookOpen,
+            },
+            { key: "eval", label: "回測診斷", icon: BarChart3 },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.key;
+            return (
+              <button
+                key={item.key}
+                onClick={() => setTab(item.key as TabKey)}
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10.5px] font-medium transition ${
+                  active ? "text-red-400" : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+    </div>
+  );
+}

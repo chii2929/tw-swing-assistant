@@ -1,0 +1,160 @@
+import pandas as pd
+import pytest
+
+from quant.screener import CONDITIONS, evaluate_stock, funnel
+
+
+def ev(cfg, df, inst, ret20=0.01, rev=0.25, **kw):
+    return evaluate_stock("T", df, ret20, inst, rev, cfg, **kw)
+
+
+def test_planted_stock_passes_everything(cfg, breakout):
+    df, inst = breakout
+    r = ev(cfg, df, inst)
+    assert r.passed, r.failed
+    assert set(r.checks) == set(CONDITIONS)
+
+
+@pytest.mark.parametrize("rev,ok", [(0.15, True), (0.1499, False), (None, False)])
+def test_revenue_boundary_and_missing(cfg, breakout, rev, ok):
+    df, inst = breakout
+    r = ev(cfg, df, inst, rev=rev)
+    assert r.checks["revenue"] is ok
+    if rev is None:
+        assert "revenue_missing" in r.notes
+
+
+def test_liquidity_boundary(cfg, breakout):
+    df, inst = breakout
+    d = df.copy()
+    d["turnover"] = 5e7  # exactly threshold
+    assert ev(cfg, d, inst).checks["liquidity"]
+    d["turnover"] = 5e7 - 1
+    assert not ev(cfg, d, inst).checks["liquidity"]
+
+
+def test_rel_strength_vs_index(cfg, breakout):
+    df, inst = breakout
+    r_base = ev(cfg, df, inst, ret20=0.0)
+    stock_ret = r_base.metrics["ret20"]
+    assert ev(cfg, df, inst, ret20=stock_ret - 1e-6).checks["rel_strength"]
+    assert not ev(cfg, df, inst, ret20=stock_ret).checks["rel_strength"]
+
+
+def test_volume_multiple_boundary(cfg, breakout):
+    df, inst = breakout
+    d = df.copy()
+    d.iloc[-1, d.columns.get_loc("volume")] = 1_500_000  # exactly 1.5x
+    assert ev(cfg, d, inst).checks["volume"]
+    d.iloc[-1, d.columns.get_loc("volume")] = 1_499_999
+    assert not ev(cfg, d, inst).checks["volume"]
+
+
+def test_breakout_needs_new_high(cfg, breakout):
+    df, inst = breakout
+    c = df["close"].iloc[-1]
+    d_pass = df.copy()
+    d_pass.iloc[-5, d_pass.columns.get_loc("high")] = c - 0.01
+    assert ev(cfg, d_pass, inst).checks["breakout"]
+    d_fail = df.copy()
+    d_fail.iloc[-5, d_fail.columns.get_loc("high")] = c  # equal does NOT break out
+    assert not ev(cfg, d_fail, inst).checks["breakout"]
+
+
+def test_candle_requires_red_and_strong_close(cfg, breakout):
+    df, inst = breakout
+    # Exact 90% close position: low=100, high=110, open=101, close=109 => (109-100)/10 = 0.90
+    d = df.copy()
+    c = float(d["close"].iloc[-1])
+    lo = c - 9.0
+    hi_pass = lo + 10.0  # close_pos = 9/10 = 0.90
+    d.iloc[-1, d.columns.get_loc("low")] = lo
+    d.iloc[-1, d.columns.get_loc("open")] = lo + 1.0
+    d.iloc[-1, d.columns.get_loc("high")] = hi_pass
+    assert ev(cfg, d, inst).checks["candle"]
+    d.iloc[-1, d.columns.get_loc("high")] = lo + 10.01  # close_pos < 0.90
+    assert not ev(cfg, d, inst).checks["candle"]
+    d2 = df.copy()
+    d2.iloc[-1, d2.columns.get_loc("open")] = d2["close"].iloc[-1]  # non-red candle
+    assert not ev(cfg, d2, inst).checks["candle"]
+
+
+def test_amplitude_boundary(cfg, breakout):
+    df, inst = breakout
+    d = df.copy()
+    # Exact decimal values: low=100, high=112 => (112 - 100) / 100 == 0.12
+    d.iloc[-10:, d.columns.get_loc("low")] = 100.0
+    d.iloc[-10:-1, d.columns.get_loc("high")] = 105.0
+    d.iloc[-1, d.columns.get_loc("high")] = 112.0
+    d.iloc[-1, d.columns.get_loc("close")] = 111.9
+    d.iloc[-1, d.columns.get_loc("open")] = 105.0
+    assert ev(cfg, d, inst).checks["amplitude"]
+    d.iloc[-1, d.columns.get_loc("high")] = 112.01
+    assert not ev(cfg, d, inst).checks["amplitude"]
+
+
+def test_chip_days_and_ratio_boundaries(cfg, breakout):
+    df, inst = breakout
+    vol5 = float(df["volume"].iloc[-5:].sum())
+    # Exact 3 days > 0 and exact 3% ratio
+    i = inst.copy()
+    i.iloc[-5:, :] = 0.0
+    per_day = (0.03 * vol5) / 3.0
+    for k in (-5, -4, -3):
+        i.iloc[k, i.columns.get_loc("foreign_net")] = per_day
+    r_pass = ev(cfg, df, i)
+    assert r_pass.checks["chip_days"] and r_pass.checks["chip_ratio"]
+    # Drop slightly below 3% ratio while keeping 3 days
+    i_low_ratio = i.copy()
+    i_low_ratio.iloc[-3, i_low_ratio.columns.get_loc("foreign_net")] = per_day * 0.95
+    assert ev(cfg, df, i_low_ratio).checks["chip_days"]
+    assert not ev(cfg, df, i_low_ratio).checks["chip_ratio"]
+    # Only 2 buy days but >= 3% ratio
+    i_two_days = inst.copy()
+    i_two_days.iloc[-5:, :] = 0.0
+    i_two_days.iloc[-5, i_two_days.columns.get_loc("foreign_net")] = 0.02 * vol5
+    i_two_days.iloc[-4, i_two_days.columns.get_loc("foreign_net")] = 0.02 * vol5
+    assert not ev(cfg, df, i_two_days).checks["chip_days"]
+    assert ev(cfg, df, i_two_days).checks["chip_ratio"]
+    # missing inst => fail closed
+    r = ev(cfg, df, None)
+    assert not r.checks["chip_days"] and "inst_missing" in r.notes
+
+
+def test_trend_fails_when_ma20_down(cfg, breakout):
+    df, inst = breakout
+    d = df.copy()
+    d.iloc[-1, d.columns.get_loc("close")] = d["close"].iloc[-1] * 0.5
+    assert not ev(cfg, d, inst).checks["trend"]
+
+
+def test_short_history_fail_closed(cfg, breakout):
+    df, inst = breakout
+    r = ev(cfg, df.iloc[-30:], inst.iloc[-30:])
+    assert not r.passed and any("history" in n for n in r.notes)
+
+
+def test_near_miss_and_ex_div_flag(cfg, breakout):
+    df, inst = breakout
+    r = ev(cfg, df, inst, rev=0.10, ex_div_within_window=True)
+    assert r.near_miss and r.failed == ["revenue"] and r.ex_div_flag
+    assert ev(cfg, df, inst, ex_div_within_window=True).passed  # flag only, not a gate
+
+
+def test_no_lookahead(cfg, breakout):
+    df, inst = breakout
+    cut = df.iloc[:-1]
+    base = ev(cfg, cut, inst.loc[cut.index])
+    future = pd.concat([cut, df.iloc[-1:] * 3])  # garbage "future" row
+    # evaluating the truncated frame must ignore anything after as_of
+    again = ev(cfg, future.iloc[:-1], inst.loc[cut.index])
+    assert base.checks == again.checks and base.metrics == again.metrics
+
+
+def test_funnel_monotonic(cfg, breakout):
+    df, inst = breakout
+    results = [ev(cfg, df, inst), ev(cfg, df, inst, rev=0.0)]
+    f = funnel(results)
+    counts = [c for _, c in f]
+    assert counts == sorted(counts, reverse=True)
+    assert f[0] == ("universe", 2) and f[-1][1] == 1

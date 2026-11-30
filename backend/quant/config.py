@@ -1,0 +1,150 @@
+"""Typed config loaded from config.yaml. No magic numbers elsewhere."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import yaml
+from pydantic import BaseModel
+
+
+class MarketFilterCfg(BaseModel):
+    ma_window: int
+
+
+class LiquidityCfg(BaseModel):
+    turnover_window: int
+    min_avg_turnover: float
+    min_revenue_yoy: float
+    exdiv_lookahead_days: int
+
+
+class TrendCfg(BaseModel):
+    ma_short: int
+    ma_long: int
+    return_window: int
+    amplitude_window: int
+    max_amplitude: float
+
+
+class ChipCfg(BaseModel):
+    window: int
+    min_buy_days: int
+    min_net_buy_ratio: float
+
+
+class BreakoutCfg(BaseModel):
+    high_window: int
+    volume_window: int
+    volume_multiple: float
+    min_close_position: float
+
+
+class RiskCfg(BaseModel):
+    max_risk_per_trade: float
+    max_position_pct: float
+    max_positions: int
+    max_per_industry: int
+    atr_window: int
+    atr_stop_multiple: float
+    gap_atr_multiple: float
+
+
+class ExitCfg(BaseModel):
+    breakeven_r: float
+    breakeven_buffer: float
+    reduce_profit_min: float
+    reduce_profit_max: float
+    reduce_ma: int
+    trail_ma: int
+    trail_high_pct: float
+    time_stop_days: int
+    time_stop_min_profit: float
+
+
+class FeesCfg(BaseModel):
+    rate: float
+    discount: float
+    min_fee: int
+    sell_tax: float
+
+
+class AICfg(BaseModel):
+    model: str
+    news_lookback_days: int
+    max_news_items: int
+    max_retries: int
+
+
+class GlobalMarketCfg(BaseModel):
+    vix_warn_level: float
+    vix_danger_level: float
+    sox_drop_warn: float
+    tsm_drop_warn: float
+    bull_score_min: int
+    bear_score_max: int
+
+
+class EvaluationCfg(BaseModel):
+    trading_days_per_year: int
+    risk_free_rate: float
+    mc_simulations: int
+    mc_seed: int
+    recent_trades_window: int
+    sharpe_green: float
+    sharpe_yellow: float
+    pf_green: float
+    pf_yellow: float
+    mdd_green: float
+    mdd_yellow: float
+    mc_mdd95_green: float
+    mc_mdd95_yellow: float
+    recent_winrate_yellow: float
+
+
+class ETFCfg(BaseModel):
+    core_pool_pct: float
+    swing_pool_pct: float
+    weight_006208: float
+    weight_00631l: float
+    max_weight_00631l: float
+    bear_cap_00631l: float
+    default_monthly_budget: int
+    dip_drawdown_006208: float
+    overheat_bias_ma60: float
+    overheat_rsi14: float
+    oversold_rsi14: float
+
+
+class DefenseCfg(BaseModel):
+    consec_losses_half_risk: int
+    dd_half_risk: float
+    dd_circuit_breaker: float
+    defensive_risk_scale: float
+    defensive_max_positions: int
+    recovery_window: int
+    recovery_win_rate: float
+
+
+class Config(BaseModel):
+    capital: int
+    market_filter: MarketFilterCfg
+    liquidity: LiquidityCfg
+    trend: TrendCfg
+    chip: ChipCfg
+    breakout: BreakoutCfg
+    risk: RiskCfg
+    exit: ExitCfg
+    fees: FeesCfg
+    ai: AICfg
+    global_market: GlobalMarketCfg
+    evaluation: EvaluationCfg
+    etf: ETFCfg
+    defense: DefenseCfg
+
+
+DEFAULT_PATH = Path(__file__).resolve().parent.parent / "config.yaml"
+
+
+def load_config(path: str | Path | None = None) -> Config:
+    with open(path or DEFAULT_PATH, encoding="utf-8") as f:
+        return Config(**yaml.safe_load(f))

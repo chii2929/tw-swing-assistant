@@ -1,0 +1,109 @@
+capital: 100000
+
+market_filter:
+  ma_window: 60
+
+liquidity:
+  turnover_window: 20
+  min_avg_turnover: 50000000
+  min_revenue_yoy: 0.15
+  exdiv_lookahead_days: 3
+
+trend:
+  ma_short: 20
+  ma_long: 60
+  return_window: 20
+  amplitude_window: 10
+  max_amplitude: 0.12
+
+chip:
+  window: 5
+  min_buy_days: 3
+  min_net_buy_ratio: 0.03
+
+breakout:
+  high_window: 20
+  volume_window: 5
+  volume_multiple: 1.5
+  min_close_position: 0.90
+
+risk:
+  max_risk_per_trade: 0.015
+  max_position_pct: 0.30
+  max_positions: 4
+  max_per_industry: 2
+  atr_window: 14
+  atr_stop_multiple: 2.0
+  gap_atr_multiple: 0.5
+
+exit:
+  breakeven_r: 1.0
+  breakeven_buffer: 1.005
+  reduce_profit_min: 0.10
+  reduce_profit_max: 0.20
+  reduce_ma: 10
+  trail_ma: 5
+  trail_high_pct: 0.93
+  time_stop_days: 7
+  time_stop_min_profit: 0.03
+
+fees:
+  rate: 0.001425
+  discount: 0.6
+  min_fee: 20
+  sell_tax: 0.003
+
+ai:
+  model: "gemini-3.8-flash"
+  news_lookback_days: 7
+  max_news_items: 8
+  max_retries: 2
+
+global_market:
+  vix_warn_level: 25.0
+  vix_danger_level: 32.0
+  sox_drop_warn: -0.025
+  tsm_drop_warn: -0.025
+  bull_score_min: 65
+  bear_score_max: 35
+
+evaluation:
+  trading_days_per_year: 252
+  risk_free_rate: 0.015
+  mc_simulations: 1000
+  mc_seed: 42
+  recent_trades_window: 10
+  sharpe_green: 1.2
+  sharpe_yellow: 0.7
+  pf_green: 1.5
+  pf_yellow: 1.15
+  mdd_green: 0.12
+  mdd_yellow: 0.20
+  mc_mdd95_green: 0.20
+  mc_mdd95_yellow: 0.28
+  recent_winrate_yellow: 0.30
+
+etf:
+  core_pool_pct: 0.50
+  swing_pool_pct: 0.50
+  weight_006208: 0.35
+  weight_00631l: 0.15
+  max_weight_00631l: 0.24
+  bear_cap_00631l: 0.05
+  default_monthly_budget: 10000
+  dip_drawdown_006208: 0.08
+  overheat_bias_ma60: 0.10
+  overheat_rsi14: 78.0
+  oversold_rsi14: 30.0
+
+defense:
+  consec_losses_half_risk: 3
+  dd_half_risk: 0.08
+  dd_circuit_breaker: 0.15
+  defensive_risk_scale: 0.5
+  defensive_max_positions: 2
+  recovery_window: 5
+  recovery_win_rate: 0.50
+
+
+

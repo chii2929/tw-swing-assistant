@@ -1,0 +1,19 @@
+{
+  "name": "AI 台股私人波段投資助理",
+  "short_name": "波段助理",
+  "description": "盤後量化選股 + AI 質化排雷 + 動態風控追蹤 + 外部統計評估",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
