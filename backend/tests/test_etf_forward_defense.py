@@ -5,7 +5,7 @@ from quant.db import connect, migrate
 from quant.defense import analyze_failures, evaluate_defense_mode, floor_tw_tick
 from quant.etf_allocator import compute_etf_plan
 from quant.exit_machine import ClosedTrade
-from quant.forward_account import step_forward_account
+from quant.forward_account import restore_forward_from_snapshot, step_forward_account
 from quant.mock import make_backtest_universe, make_index
 
 
@@ -108,3 +108,52 @@ def test_forward_account_starts_clean_and_executes_next_day_without_past_leakage
     assert fwd2["orders"][0]["status"] == "FILLED"
     assert len(fwd2["active_positions"]) == 1
     assert fwd2["cash"] < 50_000
+
+
+def test_autonomous_etf_and_midday_execution_plus_stateless_restore(cfg):
+    u_full = make_backtest_universe(n=160)
+    u_day1 = make_backtest_universe(n=160)
+    u_day1.index = u_full.index.iloc[:-1]
+    u_day1.prices = {k: v.iloc[:-1] for k, v in u_full.prices.items()}
+    u_day1.etf_prices = {"006208": 110.0, "00631L": 220.0}
+
+    plan = compute_etf_plan(
+        u_day1.index, price_006208=110.0, price_00631l=220.0, cfg=cfg,
+        existing_cash_budget=100_000, monthly_budget=10_000,
+    )
+
+    conn1 = connect()
+    migrate(conn1)
+    d1_str = str(u_day1.index.index[-1].date())
+
+    # Day 1: AI autonomously buys 006208 & 00631L with zero human clicks!
+    fwd1 = step_forward_account(
+        conn1, d1_str, u_day1, [], True, cfg,
+        default_budget=100_000, etf_plan=plan, stage="final",
+    )
+    etf_codes = {h["code"] for h in fwd1["etf_holdings"]}
+    assert {"006208", "00631L"} <= etf_codes
+    assert any(lg["action"] == "ETF_BUY" for lg in fwd1["ledger_logs"])
+    assert fwd1["cash"] < 100_000
+
+    # Stateless CI restore onto a brand-new SQLite database + Day 2 midday auto stock buy
+    conn2 = connect()
+    migrate(conn2)
+    restore_forward_from_snapshot(conn2, fwd1)
+
+    u_full.etf_prices = {"006208": 112.0, "00631L": 225.0}
+    d2_str = str(u_full.index.index[-1].date())
+    cand_midday = [{
+        "code": "3000", "name": "晶創光電", "industry": "半導體",
+        "close": float(u_full.prices["3000"]["close"].iloc[-1]),
+        "atr14": 1.2,
+        "stop_price": float(u_full.prices["3000"]["close"].iloc[-1]) - 2.5,
+    }]
+    fwd2 = step_forward_account(
+        conn2, d2_str, u_full, cand_midday, True, cfg,
+        default_budget=100_000, etf_plan=plan, stage="midday",
+    )
+    assert len(fwd2["etf_holdings"]) == 2
+    assert len(fwd2["active_positions"]) == 1
+    assert any(lg["action"] == "STOCK_BUY" and "12:51" in lg["session"] for lg in fwd2["ledger_logs"])
+

@@ -7,10 +7,13 @@ import os
 from dataclasses import asdict
 from pathlib import Path
 
+import httpx
+
 from .ai_reviewer import make_gemini_callable
 from .config import load_config
 from .db import connect, migrate
 from .finmind_client import fetch_live_universe, fetch_yahoo_global_market
+from .forward_account import restore_forward_from_snapshot
 from .global_market import assess_global_market
 from .mock import make_backtest_universe
 from .news import fetch_google_news
@@ -43,6 +46,7 @@ def execute_daily(
     db_path: str | Path = DEFAULT_DB,
     out_path: str | Path = DEFAULT_OUT,
     notify: bool | None = None,
+    prev_snapshot_url: str = "",
 ) -> dict:
     _load_dotenv_if_present()
     cfg = load_config()
@@ -85,8 +89,19 @@ def execute_daily(
     conn = connect(str(db_file))
     migrate(conn)
 
+    # Restore persistent AI forward account state across stateless GitHub Actions runs
+    if prev_snapshot_url:
+        try:
+            r_prev = httpx.get(prev_snapshot_url, follow_redirects=True, timeout=12.0)
+            if r_prev.status_code == 200:
+                prev_data = r_prev.json()
+                if prev_data.get("meta", {}).get("mode") == ("LIVE" if use_live else "MOCK"):
+                    restore_forward_from_snapshot(conn, prev_data.get("forward_live") or {})
+        except Exception:
+            pass
+
     job = run_daily_job(conn, u, cfg, llm=llm, news_fetcher=news_fn)
-    snapshot = build_snapshot(conn, u, cfg, job=job)
+    snapshot = build_snapshot(conn, u, cfg, job=job, stage=stage)
     snapshot["meta"]["mode"] = "LIVE" if use_live else "MOCK"
     snapshot["meta"]["stage"] = stage
 
@@ -108,6 +123,7 @@ def main() -> None:
     parser.add_argument("--stage", choices=["morning", "midday", "pre", "final"], default="final")
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--out", default=str(DEFAULT_OUT))
+    parser.add_argument("--prev-url", default="")
     parser.add_argument("--notify", action="store_true", help="Force Telegram notification")
     args = parser.parse_args()
 
@@ -117,6 +133,7 @@ def main() -> None:
         db_path=args.db,
         out_path=args.out,
         notify=True if args.notify else None,
+        prev_snapshot_url=args.prev_url,
     )
     print(
         f"[{snap['meta'].get('mode', 'MOCK')}:{args.stage}] date={snap['meta']['trade_date']} "

@@ -166,3 +166,24 @@ CREATE TABLE IF NOT EXISTS forward_equity_log (
     open_positions INTEGER NOT NULL
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS forward_etf_holdings (
+    code       TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    shares     INTEGER NOT NULL CHECK (shares >= 0),
+    avg_price  REAL NOT NULL,
+    updated_at TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS forward_ledger_log (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    exec_date TEXT NOT NULL,
+    session   TEXT NOT NULL,
+    action    TEXT NOT NULL,
+    code      TEXT NOT NULL,
+    name      TEXT NOT NULL,
+    shares    INTEGER NOT NULL,
+    price     REAL NOT NULL,
+    fee_tax   INTEGER NOT NULL,
+    detail    TEXT NOT NULL DEFAULT ''
+) STRICT;
+

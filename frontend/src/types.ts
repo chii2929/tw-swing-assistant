@@ -155,10 +155,38 @@ export interface ForwardOrder {
   detail: string;
 }
 
+export interface ForwardETFHolding {
+  code: string;
+  name: string;
+  shares: number;
+  avg_price: number;
+  current_price: number;
+  market_value: number;
+  unrealized_pnl: number;
+  unrealized_pct: number;
+}
+
+export interface ForwardLedgerLog {
+  id: number;
+  exec_date: string;
+  session: string;
+  action: string;
+  code: string;
+  name: string;
+  shares: number;
+  price: number;
+  fee_tax: number;
+  detail: string;
+}
+
 export interface ForwardLive {
   inception_date: string;
+  updated_at?: string;
   allocated_budget: number;
+  peak_equity?: number;
   cash: number;
+  etf_market_value?: number;
+  stock_market_value?: number;
   market_value: number;
   equity: number;
   total_return: number;
@@ -166,6 +194,7 @@ export interface ForwardLive {
   defense: DefenseStatus;
   failure_attribution: FailureAttribution;
   stats: TradeStats;
+  etf_holdings?: ForwardETFHolding[];
   active_positions: {
     id: number;
     code: string;
@@ -188,6 +217,7 @@ export interface ForwardLive {
     market_value: number;
     drawdown: number;
   }[];
+  ledger_logs?: ForwardLedgerLog[];
 }
 
 export interface Snapshot {

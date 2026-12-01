@@ -1227,10 +1227,11 @@ export default function App() {
           </div>
         )}
 
-        {/* ================= TAB 3: App 雙池＆雙時段模擬操盤艙 ================= */}
+        {/* ================= TAB 3: 雙軌模擬操盤艙（AI 全自動模擬 vs 我的手動模擬） ================= */}
         {tab === "forward" && (
           <AppSimPanel
             tradeDate={snap.meta.trade_date}
+            aiEtfPlan={snap.etf}
             etfPlan={liveEtfPlan}
             forwardLive={fwd}
             candidates={candidates}
@@ -1681,7 +1682,7 @@ export default function App() {
           {[
             { key: "decision", label: "今日決策", icon: CheckCircle2 },
             { key: "etf", label: "ETF配置", icon: PieChart },
-            { key: "forward", label: "AI實操艙", icon: Bot },
+            { key: "forward", label: "模擬操盤", icon: Bot },
             {
               key: "journal",
               label: `手動覆盤${paper.positions.length ? `(${paper.positions.length})` : ""}`,

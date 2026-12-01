@@ -1,11 +1,11 @@
 {
   "meta": {
-    "generated_at": "2026-12-01T13:00:43.481642+00:00",
+    "generated_at": "2026-12-01T13:28:24.151534+00:00",
     "trade_date": "2026-11-30",
     "capital": 100000,
     "disclaimer": "本系統僅供個人量化研究與決策輔助，不構成任何投資建議，亦不自動執行券商下單。",
     "mode": "MOCK",
-    "stage": "midday"
+    "stage": "pre"
   },
   "dashboard": {
     "market": {
@@ -255,12 +255,16 @@
   },
   "forward_live": {
     "inception_date": "2026-11-30",
-    "allocated_budget": 50000.0,
-    "cash": 50000.0,
-    "market_value": 0.0,
-    "equity": 50000.0,
-    "total_return": 0.0,
-    "drawdown": 0.0,
+    "updated_at": "2026-11-30",
+    "allocated_budget": 100000.0,
+    "peak_equity": 100000.0,
+    "cash": 50231.0,
+    "etf_market_value": 49719.0,
+    "stock_market_value": 0.0,
+    "market_value": 49719.0,
+    "equity": 99950.0,
+    "total_return": -0.0005,
+    "drawdown": 0.0005,
     "defense": {
       "mode": "NORMAL",
       "label": "🟢 正常標準檔位",
@@ -268,7 +272,7 @@
       "effective_risk_pct": 0.015,
       "max_positions": 4,
       "consecutive_losses": 0,
-      "current_drawdown": 0.0,
+      "current_drawdown": 0.0005,
       "reason": "實操風控狀態正常，維持單筆 1.5% 最大風險與 4 檔上限。"
     },
     "failure_attribution": {
@@ -298,6 +302,28 @@
       "total_fees_and_tax": 0,
       "recent_win_rate": 0.0
     },
+    "etf_holdings": [
+      {
+        "code": "006208",
+        "name": "富邦台50",
+        "shares": 305,
+        "avg_price": 114.55,
+        "current_price": 114.55,
+        "market_value": 34938.0,
+        "unrealized_pnl": 0.0,
+        "unrealized_pct": 0.0
+      },
+      {
+        "code": "00631L",
+        "name": "元大台灣50正2",
+        "shares": 62,
+        "avg_price": 238.4,
+        "current_price": 238.4,
+        "market_value": 14781.0,
+        "unrealized_pnl": 0.0,
+        "unrealized_pct": 0.0
+      }
+    ],
     "active_positions": [],
     "orders": [
       {
@@ -313,18 +339,44 @@
         "status": "PENDING",
         "exec_date": null,
         "exec_price": null,
-        "detail": "明日開盤限價 <= 142.00 買進 105 股（停損 139.00）"
+        "detail": "明日開盤限價 <= 142.00 自動買進 105 股（停損 139.00）"
       }
     ],
     "closed_trades": [],
     "equity_curve": [
       {
         "trade_date": "2026-11-30",
-        "equity": 50000.0,
-        "cash": 50000.0,
-        "market_value": 0.0,
-        "drawdown": 0.0,
+        "equity": 99950.0,
+        "cash": 50231.0,
+        "market_value": 49719.0,
+        "drawdown": 0.0005,
         "open_positions": 0
+      }
+    ],
+    "ledger_logs": [
+      {
+        "id": 2,
+        "exec_date": "2026-11-30",
+        "session": "盤後/開盤",
+        "action": "ETF_BUY",
+        "code": "00631L",
+        "name": "元大台灣50正2",
+        "shares": 62,
+        "price": 238.4,
+        "fee_tax": 20,
+        "detail": "AI 依建議 (🟢 順勢持有/配置) 自動買入配置 15%"
+      },
+      {
+        "id": 1,
+        "exec_date": "2026-11-30",
+        "session": "盤後/開盤",
+        "action": "ETF_BUY",
+        "code": "006208",
+        "name": "富邦台50",
+        "shares": 305,
+        "price": 114.55,
+        "fee_tax": 30,
+        "detail": "AI 依建議 (🟢 定期定額配置) 自動買入配置 35%"
       }
     ]
   },

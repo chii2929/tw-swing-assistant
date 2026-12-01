@@ -46,7 +46,7 @@ def test_cash_limits_size(cfg):
 
 def test_db_schema_strict():
     conn = connect()
-    assert migrate(conn) == 2
+    assert migrate(conn) == 3
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     assert set(CORE_TABLES) <= names
     with pytest.raises(sqlite3.IntegrityError):  # STRICT: text into INTEGER column

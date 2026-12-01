@@ -108,6 +108,7 @@ def build_snapshot(
     u,
     cfg: Config,
     job: DailyJobOutput | None = None,
+    stage: str = "final",
 ) -> dict:
     """Run (or reuse) daily job + ETF plan + Forward Live Account + Historical Backtest."""
     daily = job or run_daily_job(conn, u, cfg)
@@ -184,7 +185,7 @@ def build_snapshot(
         cfg=cfg,
     )
 
-    # Post-inception Forward Auto-Managed Account (zero historical trade leakage)
+    # Post-inception Forward Auto-Managed Account (autonomous ETF + Stock trading)
     forward_live = step_forward_account(
         conn=conn,
         trade_date=daily.trade_date,
@@ -192,6 +193,8 @@ def build_snapshot(
         buy_candidates=buy_only,
         market_allows_entry=daily.market.allow_new_entries,
         cfg=cfg,
+        etf_plan=etf_plan,
+        stage=stage,
     )
     for fp in forward_live.get("active_positions", []):
         chart_codes.add(fp["code"])
