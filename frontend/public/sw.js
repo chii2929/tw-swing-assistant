@@ -1,4 +1,4 @@
-const CACHE_NAME = "tw-swing-pwa-v5";
+const CACHE_NAME = "tw-swing-pwa-v6";
 const SHELL_ASSETS = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", (event) => {

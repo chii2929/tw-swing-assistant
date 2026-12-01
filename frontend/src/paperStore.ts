@@ -25,6 +25,9 @@ export interface PaperPortfolioData {
   closedTrades: TradeRecord[];
   settings?: UserBudgetSettings;
   ledger?: import("./ledger").LedgerEntry[];
+  watchlist?: import("./aiDoctor").WatchStockItem[];
+  finmindToken?: string;
+  geminiApiKey?: string;
 }
 
 function openDB(): Promise<IDBDatabase> {

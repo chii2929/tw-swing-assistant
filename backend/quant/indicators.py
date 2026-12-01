@@ -25,9 +25,9 @@ def atr(df: pd.DataFrame, window: int = 14) -> pd.Series:
 
 
 def amplitude(df: pd.DataFrame, window: int) -> pd.Series:
-    """(max high - min low) / min low over window, including today (rule 9)."""
-    hi = df["high"].rolling(window).max()
-    lo = df["low"].rolling(window).min()
+    """Prior-`window` consolidation amplitude BEFORE today (rule 9)."""
+    hi = df["high"].shift(1).rolling(window).max()
+    lo = df["low"].shift(1).rolling(window).min()
     return (hi - lo) / lo
 
 
@@ -38,6 +38,11 @@ def pct_return(s: pd.Series, window: int) -> pd.Series:
 def prior_high(df: pd.DataFrame, window: int) -> pd.Series:
     """Highest high of the `window` days BEFORE today (rule 10)."""
     return df["high"].shift(1).rolling(window).max()
+
+
+def prior_close_high(df: pd.DataFrame, window: int) -> pd.Series:
+    """Highest close of the `window` days BEFORE today (rule 10)."""
+    return df["close"].shift(1).rolling(window).max()
 
 
 def prior_avg_volume(df: pd.DataFrame, window: int) -> pd.Series:

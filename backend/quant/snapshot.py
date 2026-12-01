@@ -151,6 +151,7 @@ def build_snapshot(
             "plan_reason": plan.reason,
             "ex_div_flag": r.ex_div_flag,
             "verdict": verdict,
+            "setup_type": r.setup_type,
             "is_disposition": rev.is_disposition if rev else False,
             "revenue_inflation_risk": rev.revenue_inflation_risk if rev else False,
             "one_off_gain_risk": rev.one_off_gain_risk if rev else False,
@@ -202,6 +203,19 @@ def build_snapshot(
         }
         for r in daily.screen.near_misses
     ]
+    resilient_items = [
+        {
+            "code": r.code,
+            "name": masters.get(r.code, {}).get("name", r.code),
+            "industry": masters.get(r.code, {}).get("industry", u.industry.get(r.code, "未分類")),
+            "close": round(r.metrics["close"], 2),
+            "setup_type": r.setup_type,
+            "ret20": round(r.metrics.get("ret20", 0.0), 4),
+        }
+        for r in (daily.screen.bear_resilient or [])
+    ]
+    for res_r in (daily.screen.bear_resilient or []):
+        chart_codes.add(res_r.code)
 
     pos_payload = build_positions_payload(conn, u)
     for ap in pos_payload["active"]:
@@ -228,6 +242,7 @@ def build_snapshot(
             "funnel": [{"stage": k, "count": v} for k, v in daily.screen.funnel],
             "candidates": actionable_items,
             "rejected_candidates": rejected_items,
+            "resilient_candidates": resilient_items,
             "near_misses": near_items,
         },
         "etf": asdict(etf_plan),

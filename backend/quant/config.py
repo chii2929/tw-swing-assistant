@@ -34,9 +34,12 @@ class ChipCfg(BaseModel):
 
 class BreakoutCfg(BaseModel):
     high_window: int
+    close_high_window: int = 20
     volume_window: int
     volume_multiple: float
     min_close_position: float
+    enable_pullback: bool = True
+    pullback_max_dist_ma20: float = 0.035
 
 
 class RiskCfg(BaseModel):

@@ -24,6 +24,7 @@ class ScreenOutput:
     candidates: list[tuple[StockResult, EntryPlan]]
     near_misses: list[StockResult]
     funnel: list[tuple[str, int]]
+    bear_resilient: list[StockResult] | None = None
 
 
 @dataclass
@@ -48,14 +49,17 @@ def run_screen(u, cfg: Config, held: list[Held] | None = None,
             code, df, ms.ret20, u.inst.get(code), u.revenue_yoy.get(code), cfg,
             ex_div_within_window=code in ex_div))
     cands = []
+    passed_all = [x for x in results if x.passed]
     if ms.allow_new_entries:
-        for r in (x for x in results if x.passed):
+        for r in passed_all:
             stop = initial_stop(r.metrics["close"], r.metrics["atr14"], r.metrics["low"],
                                 r.metrics["ma20"], cfg)
             plan = plan_entry(r.code, u.industry.get(r.code, "?"), r.metrics["close"], stop,
                               held, None, cfg)
             cands.append((r, plan))
-    return ScreenOutput(trade_date, ms, cands, [r for r in results if r.near_miss], funnel(results))
+    resilient = passed_all if not ms.allow_new_entries else []
+    return ScreenOutput(trade_date, ms, cands, [r for r in results if r.near_miss],
+                        funnel(results), bear_resilient=resilient)
 
 
 def save_screen_output(conn: sqlite3.Connection, u, out: ScreenOutput, cfg: Config) -> None:

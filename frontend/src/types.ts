@@ -30,6 +30,7 @@ export interface Candidate {
   plan_reason: string;
   ex_div_flag: boolean;
   verdict: Verdict;
+  setup_type?: string;
   is_disposition: boolean;
   revenue_inflation_risk: boolean;
   one_off_gain_risk: boolean;
@@ -224,6 +225,14 @@ export interface Snapshot {
     funnel: { stage: string; count: number }[];
     candidates: Candidate[];
     rejected_candidates: Candidate[];
+    resilient_candidates?: {
+      code: string;
+      name: string;
+      industry: string;
+      close: number;
+      setup_type: string;
+      ret20: number;
+    }[];
     near_misses: NearMiss[];
   };
   etf: ETFPlan;

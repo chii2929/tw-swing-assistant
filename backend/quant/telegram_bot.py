@@ -74,9 +74,17 @@ def format_daily_telegram_message(snapshot: dict, stage: str = "final") -> str:
         lines.append(f"  ⚠️ {w}")
 
     cands = dash.get("candidates", [])
+    resilient = dash.get("resilient_candidates", [])
     rejected_n = len(dash.get("rejected_candidates", []))
     if not cands:
-        lines.append("\n今日無推薦買進或觀察標的。")
+        if resilient:
+            lines.append("\n🛡️ 大盤空頭保護中（暫停新倉），但以下標的逆勢通過十關供觀察：")
+            for rc in resilient[:5]:
+                lines.append(
+                    f"  👀 {rc['code']} {rc['name']} ({rc['industry']})｜收盤 {rc['close']}｜20日 {rc['ret20']*100:+.1f}% ({rc['setup_type']})"
+                )
+        else:
+            lines.append("\n今日無推薦買進或觀察標的。")
     else:
         lines.append("\n🎯 今日推薦與觀察清單（已自動隱藏排雷剔除股）：")
         v_icon = {"BUY": "🟢 BUY 推薦掛單", "WATCH": "🟡 WATCH 僅觀察"}

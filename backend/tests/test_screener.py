@@ -44,9 +44,9 @@ def test_rel_strength_vs_index(cfg, breakout):
 def test_volume_multiple_boundary(cfg, breakout):
     df, inst = breakout
     d = df.copy()
-    d.iloc[-1, d.columns.get_loc("volume")] = 1_500_000  # exactly 1.5x
+    d.iloc[-1, d.columns.get_loc("volume")] = 1_300_000  # exactly 1.3x
     assert ev(cfg, d, inst).checks["volume"]
-    d.iloc[-1, d.columns.get_loc("volume")] = 1_499_999
+    d.iloc[-1, d.columns.get_loc("volume")] = 1_299_999
     assert not ev(cfg, d, inst).checks["volume"]
 
 
@@ -57,66 +57,79 @@ def test_breakout_needs_new_high(cfg, breakout):
     d_pass.iloc[-5, d_pass.columns.get_loc("high")] = c - 0.01
     assert ev(cfg, d_pass, inst).checks["breakout"]
     d_fail = df.copy()
-    d_fail.iloc[-5, d_fail.columns.get_loc("high")] = c  # equal does NOT break out
+    d_fail.iloc[-5, d_fail.columns.get_loc("high")] = c
+    d_fail.iloc[-5, d_fail.columns.get_loc("close")] = c  # neither 10d high nor 20d close high broken
     assert not ev(cfg, d_fail, inst).checks["breakout"]
 
 
 def test_candle_requires_red_and_strong_close(cfg, breakout):
     df, inst = breakout
-    # Exact 90% close position: low=100, high=110, open=101, close=109 => (109-100)/10 = 0.90
+    # Exact 70% close position: low=c-7, high=low+10 => (close-low)/10 = 0.70
     d = df.copy()
     c = float(d["close"].iloc[-1])
-    lo = c - 9.0
-    hi_pass = lo + 10.0  # close_pos = 9/10 = 0.90
+    lo = c - 7.0
+    hi_pass = lo + 10.0
     d.iloc[-1, d.columns.get_loc("low")] = lo
     d.iloc[-1, d.columns.get_loc("open")] = lo + 1.0
     d.iloc[-1, d.columns.get_loc("high")] = hi_pass
     assert ev(cfg, d, inst).checks["candle"]
-    d.iloc[-1, d.columns.get_loc("high")] = lo + 10.01  # close_pos < 0.90
+    d.iloc[-1, d.columns.get_loc("high")] = lo + 10.01  # close_pos < 0.70
     assert not ev(cfg, d, inst).checks["candle"]
     d2 = df.copy()
     d2.iloc[-1, d2.columns.get_loc("open")] = d2["close"].iloc[-1]  # non-red candle
     assert not ev(cfg, d2, inst).checks["candle"]
 
 
-def test_amplitude_boundary(cfg, breakout):
+def test_amplitude_boundary_excludes_today(cfg, breakout):
     df, inst = breakout
     d = df.copy()
-    # Exact decimal values: low=100, high=112 => (112 - 100) / 100 == 0.12
-    d.iloc[-10:, d.columns.get_loc("low")] = 100.0
-    d.iloc[-10:-1, d.columns.get_loc("high")] = 105.0
-    d.iloc[-1, d.columns.get_loc("high")] = 112.0
-    d.iloc[-1, d.columns.get_loc("close")] = 111.9
-    d.iloc[-1, d.columns.get_loc("open")] = 105.0
+    # Prior 10 bars [-11:-1]: low=100, high=115 => (115 - 100) / 100 == 0.15
+    d.iloc[-11:-1, d.columns.get_loc("low")] = 100.0
+    d.iloc[-11:-2, d.columns.get_loc("high")] = 105.0
+    d.iloc[-2, d.columns.get_loc("high")] = 115.0
+    # Today surges +8% -> must NOT penalize prior-10d consolidation amplitude!
+    d.iloc[-1, d.columns.get_loc("high")] = 125.0
+    d.iloc[-1, d.columns.get_loc("close")] = 124.5
+    d.iloc[-1, d.columns.get_loc("open")] = 115.5
     assert ev(cfg, d, inst).checks["amplitude"]
-    d.iloc[-1, d.columns.get_loc("high")] = 112.01
+    d.iloc[-2, d.columns.get_loc("high")] = 115.01
     assert not ev(cfg, d, inst).checks["amplitude"]
+
+
+def test_pullback_mode_passes_on_20ma_bounce(cfg, breakout):
+    df, inst = breakout
+    d = df.copy()
+    ma20_prev = float(d["close"].iloc[-20:-1].mean())
+    target_c = ma20_prev * 1.015
+    d.iloc[-1, d.columns.get_loc("open")] = target_c * 0.992
+    d.iloc[-1, d.columns.get_loc("low")] = target_c * 0.990
+    d.iloc[-1, d.columns.get_loc("close")] = target_c
+    d.iloc[-1, d.columns.get_loc("high")] = target_c * 1.003
+    d.iloc[-1, d.columns.get_loc("volume")] = 900_000
+    r = ev(cfg, d, inst, ret20=-0.02)
+    assert r.passed and r.setup_type == "PULLBACK"
 
 
 def test_chip_days_and_ratio_boundaries(cfg, breakout):
     df, inst = breakout
     vol5 = float(df["volume"].iloc[-5:].sum())
-    # Exact 3 days > 0 and exact 3% ratio
     i = inst.copy()
     i.iloc[-5:, :] = 0.0
-    per_day = (0.03 * vol5) / 3.0
+    per_day = (0.015 * vol5) / 3.0
     for k in (-5, -4, -3):
         i.iloc[k, i.columns.get_loc("foreign_net")] = per_day
     r_pass = ev(cfg, df, i)
     assert r_pass.checks["chip_days"] and r_pass.checks["chip_ratio"]
-    # Drop slightly below 3% ratio while keeping 3 days
     i_low_ratio = i.copy()
     i_low_ratio.iloc[-3, i_low_ratio.columns.get_loc("foreign_net")] = per_day * 0.95
     assert ev(cfg, df, i_low_ratio).checks["chip_days"]
     assert not ev(cfg, df, i_low_ratio).checks["chip_ratio"]
-    # Only 2 buy days but >= 3% ratio
     i_two_days = inst.copy()
     i_two_days.iloc[-5:, :] = 0.0
-    i_two_days.iloc[-5, i_two_days.columns.get_loc("foreign_net")] = 0.02 * vol5
-    i_two_days.iloc[-4, i_two_days.columns.get_loc("foreign_net")] = 0.02 * vol5
+    i_two_days.iloc[-5, i_two_days.columns.get_loc("foreign_net")] = 0.01 * vol5
+    i_two_days.iloc[-4, i_two_days.columns.get_loc("foreign_net")] = 0.01 * vol5
     assert not ev(cfg, df, i_two_days).checks["chip_days"]
     assert ev(cfg, df, i_two_days).checks["chip_ratio"]
-    # missing inst => fail closed
     r = ev(cfg, df, None)
     assert not r.checks["chip_days"] and "inst_missing" in r.notes
 

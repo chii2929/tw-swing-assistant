@@ -2,12 +2,12 @@ name: Daily Taiwan Swing Assistant & PWA Deploy
 
 on:
   schedule:
-    # Stage 0: Taiwan 08:30 (UTC 00:30) Mon-Fri — Pre-market limit-order & share count push
-    - cron: "30 0 * * 1-5"
-    # Stage 1: Taiwan 15:45 (UTC 07:45) Mon-Fri — Price/Volume pre-screen
-    - cron: "45 7 * * 1-5"
-    # Stage 2: Taiwan 18:30 (UTC 10:30) Mon-Fri — Institutional chips final + Telegram push
-    - cron: "30 10 * * 1-5"
+    # Stage 0: Taiwan 08:23 (UTC 00:23) Mon-Fri — Pre-market order ticket (off-peak minute)
+    - cron: "23 0 * * 1-5"
+    # Stage 1: Taiwan 15:41 (UTC 07:41) Mon-Fri — Price/Volume pre-screen (off-peak minute)
+    - cron: "41 7 * * 1-5"
+    # Stage 2: Taiwan 18:26 (UTC 10:26) Mon-Fri — Institutional chips final + Telegram push
+    - cron: "26 10 * * 1-5"
   workflow_dispatch:
     inputs:
       mode:
@@ -58,10 +58,10 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "stage=${{ inputs.stage || 'final' }}" >> $GITHUB_OUTPUT
             echo "mode=${{ inputs.mode || 'auto' }}" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event.schedule }}" = "30 0 * * 1-5" ]; then
+          elif [ "${{ github.event.schedule }}" = "23 0 * * 1-5" ]; then
             echo "stage=morning" >> $GITHUB_OUTPUT
             echo "mode=auto" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event.schedule }}" = "45 7 * * 1-5" ]; then
+          elif [ "${{ github.event.schedule }}" = "41 7 * * 1-5" ]; then
             echo "stage=pre" >> $GITHUB_OUTPUT
             echo "mode=auto" >> $GITHUB_OUTPUT
           else

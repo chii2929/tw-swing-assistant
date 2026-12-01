@@ -28,6 +28,8 @@ import {
 } from "recharts";
 import { KLineChart } from "./components/KLineChart";
 import { LedgerPanel } from "./components/LedgerPanel";
+import { StockDoctorPanel } from "./components/StockDoctorPanel";
+import { WatchStockItem } from "./aiDoctor";
 import { LedgerEntry, replayLedger } from "./ledger";
 import {
   buildClosedTrade,
@@ -57,12 +59,12 @@ const STAGE_LABELS: Record<string, string> = {
   revenue: "月營收YoY>=15%",
   trend: "多頭均線排列",
   rel_strength: "強於大盤20日",
-  amplitude: "10日振幅<=12%",
+  amplitude: "前10日振幅<=15%",
   chip_days: "法人5日買>=3日",
-  chip_ratio: "法人買超佔量>=3%",
-  breakout: "突破前20日高",
-  volume: "量>=5日均量1.5倍",
-  candle: "實體紅K收高>=90%",
+  chip_ratio: "法人佔量>=1.5%",
+  breakout: "破10日高/回測20MA",
+  volume: "量>=1.3x或縮量止跌",
+  candle: "實體紅K收高>=70%",
 };
 
 function twColor(val: number): string {
@@ -153,6 +155,9 @@ export default function App() {
         closedTrades: loaded.closedTrades || [],
         settings: { ...DEFAULT_USER_SETTINGS, ...(loaded.settings || {}) },
         ledger: loaded.ledger || [],
+        watchlist: loaded.watchlist || [],
+        finmindToken: loaded.finmindToken || "",
+        geminiApiKey: loaded.geminiApiKey || "",
       })
     );
     (async () => {
@@ -359,6 +364,9 @@ export default function App() {
             closedTrades: parsed.closedTrades,
             settings: { ...DEFAULT_USER_SETTINGS, ...(parsed.settings || {}) },
             ledger: Array.isArray(parsed.ledger) ? parsed.ledger : [],
+            watchlist: Array.isArray(parsed.watchlist) ? parsed.watchlist : [],
+            finmindToken: parsed.finmindToken || paper.finmindToken || "",
+            geminiApiKey: parsed.geminiApiKey || paper.geminiApiKey || "",
           });
           notify("已匯入設定與覆盤紀錄！");
         }
@@ -463,6 +471,8 @@ export default function App() {
     funnel,
     candidates,
     rejected_candidates,
+    resilient_candidates = [],
+    near_misses,
   } = snap.dashboard;
   const fwd = snap.forward_live;
   const budgetScale =
@@ -629,8 +639,42 @@ export default function App() {
               </div>
 
               {candidates.length === 0 ? (
-                <div className="rounded-2xl border border-slate-800 bg-panel p-6 text-center text-sm text-slate-400">
-                  今日全市場無通過量化＋AI 審查之買進標的，請耐心空手等待高勝率訊號。
+                <div className="rounded-2xl border border-slate-800 bg-panel p-5 space-y-2.5">
+                  <p className="text-center text-sm text-slate-300">
+                    {market.bear
+                      ? "🔴 目前台股大盤位於下彎季線之下（空頭保護啟動），系統暫停自動買進新倉。"
+                      : "今日全市場無同時通過雙軌量化＋AI 審查之新買進標的。"}
+                  </p>
+                  {resilient_candidates.length > 0 && (
+                    <div className="border-t border-slate-800 pt-2.5 text-xs space-y-1.5">
+                      <div className="font-semibold text-amber-300">
+                        🛡️ 空頭逆勢過關強勢觀察名單（僅供研究追蹤，可點下方診斷室深度評估）：
+                      </div>
+                      {resilient_candidates.map((rc) => (
+                        <div key={rc.code} className="flex justify-between rounded-lg bg-panelSoft px-3 py-2">
+                          <span>
+                            <strong>{rc.code} {rc.name}</strong> ({rc.industry})
+                          </span>
+                          <span className="text-twUp">
+                            收 {rc.close} · 20日 {fmtPct(rc.ret20)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {near_misses.length > 0 && (
+                    <div className="border-t border-slate-800 pt-2.5 text-xs space-y-1">
+                      <div className="font-semibold text-slate-300">
+                        👀 近似候選觀察股（僅差 1 關即達標）：
+                      </div>
+                      {near_misses.slice(0, 6).map((nm) => (
+                        <div key={nm.code} className="flex justify-between text-slate-400 py-0.5">
+                          <span className="text-slate-200">{nm.code} {nm.name} ({nm.industry})</span>
+                          <span>收 {nm.close} · 差：{nm.failed_checks.map((k) => STAGE_LABELS[k] ?? k).join(", ")}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : (
                 candidates.map((c) => {
@@ -659,6 +703,11 @@ export default function App() {
                             <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
                               {c.industry}
                             </span>
+                            {c.setup_type && c.setup_type !== "NONE" && (
+                              <span className="rounded bg-red-500/15 px-2 py-0.5 text-[11px] text-red-300">
+                                {c.setup_type === "PULLBACK" ? "強勢拉回支撐" : "帶量突破轉強"}
+                              </span>
+                            )}
                             {c.ex_div_flag && (
                               <span className="rounded bg-amber-500/20 px-2 py-0.5 text-[11px] text-amber-300">
                                 3日內除權息
@@ -750,6 +799,22 @@ export default function App() {
                 })
               )}
             </div>
+
+            {/* On-Demand Watchlist & Holdings AI Doctor */}
+            <StockDoctorPanel
+              watchlist={paper.watchlist ?? []}
+              ledgerHoldings={stockReplay.holdings}
+              swingBudget={settings.allocatedForwardBudget}
+              finmindToken={paper.finmindToken ?? ""}
+              geminiApiKey={paper.geminiApiKey ?? ""}
+              onChangeWatchlist={(next) =>
+                updatePaper({ ...paper, watchlist: next })
+              }
+              onSaveKeys={(fm, gm) =>
+                updatePaper({ ...paper, finmindToken: fm, geminiApiKey: gm })
+              }
+              notify={notify}
+            />
 
             {/* 10-Stage Funnel */}
             <div className="rounded-2xl border border-slate-800 bg-panel p-4">
