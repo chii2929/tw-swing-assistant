@@ -26,11 +26,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { AppSimPanel } from "./components/AppSimPanel";
 import { KLineChart } from "./components/KLineChart";
 import { LedgerPanel } from "./components/LedgerPanel";
 import { StockDoctorPanel } from "./components/StockDoctorPanel";
 import { WatchStockItem } from "./aiDoctor";
 import { LedgerEntry, replayLedger } from "./ledger";
+import { lookupStockAsync, lookupStockSync } from "./stockLookup";
 import {
   buildClosedTrade,
   computeLocalTradeStats,
@@ -132,12 +134,10 @@ export default function App() {
   const [closePrice, setClosePrice] = useState("");
   const [closeNote, setCloseNote] = useState("");
 
-  // Custom manual entry form
-  const [mCode, setMCode] = useState("3000");
-  const [mName, setMName] = useState("晶創光電");
-  const [mIndustry, setMIndustry] = useState("半導體");
-  const [mEntry, setMEntry] = useState("141.52");
-  const [mStop, setMStop] = useState("139.36");
+  // Custom manual entry form (code-only, name & industry auto-resolved!)
+  const [mCode, setMCode] = useState("2330");
+  const [mEntry, setMEntry] = useState("1020");
+  const [mStop, setMStop] = useState("990");
   const [mShares, setMShares] = useState("");
   const [mNote, setMNote] = useState("突破前高量增進場");
 
@@ -156,6 +156,7 @@ export default function App() {
         settings: { ...DEFAULT_USER_SETTINGS, ...(loaded.settings || {}) },
         ledger: loaded.ledger || [],
         watchlist: loaded.watchlist || [],
+        appSim: loaded.appSim,
         finmindToken: loaded.finmindToken || "",
         geminiApiKey: loaded.geminiApiKey || "",
       })
@@ -316,11 +317,17 @@ export default function App() {
       notify("股數需大於 0");
       return;
     }
+    const codeClean = mCode.trim().toUpperCase();
+    const meta = await lookupStockAsync(
+      codeClean,
+      snap?.stock_directory,
+      paper.finmindToken
+    );
     const newPos: LocalPaperPosition = {
-      id: `${Date.now()}-${mCode}`,
-      code: mCode.trim(),
-      name: mName.trim() || mCode.trim(),
-      industry: mIndustry.trim() || "未分類",
+      id: `${Date.now()}-${codeClean}`,
+      code: codeClean,
+      name: meta.name,
+      industry: meta.industry,
       entry_date: snap?.meta.trade_date ?? "2026-11-30",
       entry_price: entry,
       shares: qty,
@@ -336,7 +343,7 @@ export default function App() {
       ...paper,
       positions: [newPos, ...paper.positions],
     });
-    notify(`已新增手動追蹤部位 ${newPos.code} (${qty} 股)`);
+    notify(`已新增手動追蹤部位 ${newPos.code} ${meta.name} (${meta.industry}) ${qty} 股`);
   };
 
   const handleExportJson = () => {
@@ -365,6 +372,7 @@ export default function App() {
             settings: { ...DEFAULT_USER_SETTINGS, ...(parsed.settings || {}) },
             ledger: Array.isArray(parsed.ledger) ? parsed.ledger : [],
             watchlist: Array.isArray(parsed.watchlist) ? parsed.watchlist : [],
+            appSim: parsed.appSim || paper.appSim,
             finmindToken: parsed.finmindToken || paper.finmindToken || "",
             geminiApiKey: parsed.geminiApiKey || paper.geminiApiKey || "",
           });
@@ -528,7 +536,7 @@ export default function App() {
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-slate-400">
-              資料日 {snap.meta.trade_date} · 08:30 掛單提醒 / 18:30 盤後定稿
+              資料日 {snap.meta.trade_date} · 08:23 盤前 / 12:51 盤中尾盤 / 18:26 盤後
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -807,7 +815,8 @@ export default function App() {
               swingBudget={settings.allocatedForwardBudget}
               finmindToken={paper.finmindToken ?? ""}
               geminiApiKey={paper.geminiApiKey ?? ""}
-              onChangeWatchlist={(next) =>
+              stockDirectory={snap.stock_directory}
+              onChangeWatchlist={(next: WatchStockItem[]) =>
                 updatePaper({ ...paper, watchlist: next })
               }
               onSaveKeys={(fm, gm) =>
@@ -871,9 +880,154 @@ export default function App() {
           </div>
         )}
 
-        {/* ================= TAB 2: ETF 核心池配置（006208 + 00631L） ================= */}
+        {/* ================= TAB 2: ETF 核心池配置（006208 + 00631L + 自訂比例滑桿） ================= */}
         {tab === "etf" && (
           <div className="space-y-4">
+            {/* Allocation Ratio Mode Switcher: AI Auto vs Custom Sliders */}
+            <div className="rounded-2xl border border-amber-500/30 bg-panel p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-100">
+                    配置比例控制（同步連動「App 模擬操盤艙」與本月預算）
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    可交由 AI 依大盤多空/過熱自動建議，或自己拉高正二 / 個股比例測試操盤。
+                  </p>
+                </div>
+                <div className="flex rounded-xl border border-slate-700 bg-panelSoft p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => updateSettings({ allocationMode: "AI_AUTO" })}
+                    className={`rounded-lg px-3 py-1 font-semibold transition ${
+                      (settings.allocationMode ?? "AI_AUTO") === "AI_AUTO"
+                        ? "bg-red-500 text-white"
+                        : "text-slate-400"
+                    }`}
+                  >
+                    🤖 AI 動態建議
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateSettings({ allocationMode: "CUSTOM" })}
+                    className={`rounded-lg px-3 py-1 font-semibold transition ${
+                      settings.allocationMode === "CUSTOM"
+                        ? "bg-amber-500 text-slate-950"
+                        : "text-slate-400"
+                    }`}
+                  >
+                    🎛️ 自訂持股比例
+                  </button>
+                </div>
+              </div>
+
+              {settings.allocationMode === "CUSTOM" ? (
+                <div className="space-y-3 rounded-xl bg-panelSoft p-3 text-xs">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: "穩健防禦 (6208:50% / 正二:10% / 個股:40%)", w631: 0.1, wSw: 0.4 },
+                      { label: "標準雙池 (6208:35% / 正二:15% / 個股:50%)", w631: 0.15, wSw: 0.5 },
+                      { label: "積極拉高正二 (6208:20% / 正二:30% / 個股:50%)", w631: 0.3, wSw: 0.5 },
+                      { label: "重倉個股波段 (6208:15% / 正二:15% / 個股:70%)", w631: 0.15, wSw: 0.7 },
+                    ].map((preset, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() =>
+                          updateSettings({
+                            allocationMode: "CUSTOM",
+                            customWeight00631L: preset.w631,
+                            customWeightSwing: preset.wSw,
+                          })
+                        }
+                        className="rounded-lg border border-slate-700 bg-bgDeep px-2.5 py-1 text-[11px] text-slate-200 hover:border-amber-400"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2 pt-1">
+                    <div>
+                      <div className="flex justify-between">
+                        <span>00631L 正二目標比例</span>
+                        <strong className="text-amber-300">
+                          {Math.round((settings.customWeight00631L ?? 0.2) * 100)}%
+                        </strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={60}
+                        step={5}
+                        value={Math.round((settings.customWeight00631L ?? 0.2) * 100)}
+                        onChange={(e) => {
+                          const w631 = Number(e.target.value) / 100;
+                          const curSw = settings.customWeightSwing ?? 0.5;
+                          updateSettings({
+                            customWeight00631L: w631,
+                            customWeightSwing: Math.min(curSw, Number((1 - w631).toFixed(2))),
+                          });
+                        }}
+                        className="w-full accent-amber-400"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between">
+                        <span>個股波段池目標比例</span>
+                        <strong className="text-red-400">
+                          {Math.round((settings.customWeightSwing ?? 0.5) * 100)}%
+                        </strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.round((1 - (settings.customWeight00631L ?? 0.2)) * 100)}
+                        step={5}
+                        value={Math.round((settings.customWeightSwing ?? 0.5) * 100)}
+                        onChange={(e) =>
+                          updateSettings({
+                            customWeightSwing: Number(e.target.value) / 100,
+                          })
+                        }
+                        className="w-full accent-red-500"
+                      />
+                    </div>
+                    <div className="flex justify-between border-t border-slate-800 pt-1.5 text-slate-300">
+                      <span>006208 富邦台50 底倉比例（自動平衡剩餘）</span>
+                      <strong className="text-sky-400">
+                        {Math.max(
+                          0,
+                          Math.round(
+                            (1 -
+                              (settings.customWeight00631L ?? 0.2) -
+                              (settings.customWeightSwing ?? 0.5)) *
+                              100
+                          )
+                        )}
+                        %
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl bg-panelSoft px-3 py-2 text-xs text-slate-300">
+                  目前由 AI 依台股位階動態配比：006208{" "}
+                  <strong>{(liveEtfPlan.etf_006208.target_weight * 100).toFixed(0)}%</strong> ·
+                  00631L 正二{" "}
+                  <strong>{(liveEtfPlan.etf_00631l.target_weight * 100).toFixed(0)}%</strong> ·
+                  個股波段{" "}
+                  <strong>
+                    {Math.round(
+                      (1 -
+                        liveEtfPlan.etf_006208.target_weight -
+                        liveEtfPlan.etf_00631l.target_weight) *
+                        100
+                    )}
+                    %
+                  </strong>
+                </div>
+              )}
+            </div>
             {/* Interactive Budget & Existing Holdings Card */}
             <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3">
               <div className="flex items-center justify-between">
@@ -1073,141 +1227,22 @@ export default function App() {
           </div>
         )}
 
-        {/* ================= TAB 3: AI 自動實操艙（劃撥預算＆零偷看真實勝率） ================= */}
+        {/* ================= TAB 3: App 雙池＆雙時段模擬操盤艙 ================= */}
         {tab === "forward" && (
-          <div className="space-y-4">
-            <div className="rounded-2xl border border-red-500/30 bg-panel p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-bold flex items-center gap-1.5">
-                    <Bot className="h-4 w-4 text-red-400" />
-                    AI 自動買賣實操模擬帳戶（{fwd.inception_date} 啟用起算）
-                  </h2>
-                  <p className="mt-0.5 text-[11px] text-slate-400">
-                    嚴格排除啟用日之前的已知歷史交易！僅統計啟用後每日盤後自動掛單、隔日開盤真實撮合與自動停損停利之成績。
-                  </p>
-                </div>
-                <span className="rounded-full border border-slate-700 bg-panelSoft px-2.5 py-1 text-xs font-semibold">
-                  {fwd.defense.label}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
-                <div>
-                  <label className="text-[11px] text-slate-400">劃撥波段實操預算 (NT$)</label>
-                  <input
-                    type="number"
-                    value={settings.allocatedForwardBudget}
-                    onChange={(e) =>
-                      updateSettings({
-                        allocatedForwardBudget: Math.max(10000, Number(e.target.value)),
-                      })
-                    }
-                    className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-1.5 font-bold text-amber-300"
-                  />
-                </div>
-                <div className="rounded-xl bg-panelSoft p-2.5">
-                  <div className="text-[11px] text-slate-400">目前實操總權益</div>
-                  <div className="mt-1 text-base font-bold">
-                    NT${Math.round(fwd.equity * budgetScale).toLocaleString()}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-panelSoft p-2.5">
-                  <div className="text-[11px] text-slate-400">可用現金 / 持倉市值</div>
-                  <div className="mt-1 font-semibold">
-                    ${Math.round(fwd.cash * budgetScale).toLocaleString()} / $
-                    {Math.round(fwd.market_value * budgetScale).toLocaleString()}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-panelSoft p-2.5">
-                  <div className="text-[11px] text-slate-400">上線後真實勝率 (已平倉)</div>
-                  <div className="mt-1 text-base font-bold text-twUp">
-                    {fwd.stats.total_trades === 0
-                      ? "尚無已平倉 (0勝0敗)"
-                      : `${(fwd.stats.win_rate * 100).toFixed(1)}% (${fwd.stats.wins}勝${fwd.stats.losses}敗)`}
-                  </div>
-                </div>
-              </div>
-
-              <p className="text-[11px] text-slate-300 bg-panelSoft rounded-xl px-3 py-2">
-                防禦狀態說明：{fwd.defense.reason}
-              </p>
-            </div>
-
-            {/* AI Pending / Executed Orders */}
-            <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-2.5">
-              <h3 className="text-xs font-semibold text-slate-200">
-                AI 自動委託單佇列（盤後開單 → 隔日開盤自動檢查是否跳空並買進）
-              </h3>
-              {fwd.orders.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4 text-center">尚無自動委託紀錄</p>
-              ) : (
-                <div className="space-y-2">
-                  {fwd.orders.map((od) => {
-                    const scaledQty = Math.max(1, Math.round(od.planned_shares * budgetScale));
-                    return (
-                      <div
-                        key={od.id}
-                        className="rounded-xl bg-panelSoft p-3 text-xs flex flex-wrap items-center justify-between gap-2"
-                      >
-                        <div>
-                          <span className="font-bold text-slate-100">
-                            {od.code} {od.name}
-                          </span>{" "}
-                          <span className="text-slate-400">({od.industry} · 訊號日 {od.signal_date})</span>
-                          <div className="mt-0.5 text-[11px] text-slate-300">
-                            限價上限 <strong className="text-twUp">{od.limit_price.toFixed(2)}</strong> ·
-                            自動買進 <strong>{scaledQty} 股</strong> · 初始停損{" "}
-                            <strong className="text-twDown">{od.stop_price.toFixed(2)}</strong>
-                          </div>
-                        </div>
-                        <span className="rounded-full bg-amber-500/20 border border-amber-500/40 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
-                          {od.status === "PENDING" ? "待明日開盤撮合" : od.status}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* AI Forward Active Positions & Closed Trades */}
-            <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-2">
-              <h3 className="text-xs font-semibold text-slate-200">
-                AI 實操目前持倉（{fwd.active_positions.length} 檔）與上線後已平倉對帳單（
-                {fwd.closed_trades.length} 筆）
-              </h3>
-              {fwd.active_positions.length === 0 && fwd.closed_trades.length === 0 ? (
-                <p className="py-4 text-center text-xs text-slate-400">
-                  帳戶於 {fwd.inception_date} 剛啟用，明日開盤成交後將自動顯示持倉與每日移動停損軌跡。
-                </p>
-              ) : (
-                <div className="space-y-2 text-xs">
-                  {fwd.active_positions.map((p) => (
-                    <div key={p.id} className="rounded-xl bg-panelSoft p-3 flex justify-between">
-                      <span>
-                        <strong>{p.code}</strong> {p.name} · {Math.round(p.shares * budgetScale)} 股 @{" "}
-                        {p.entry_price.toFixed(2)} (停損 {p.current_stop.toFixed(2)})
-                      </span>
-                      <span className={twColor(p.unrealized_pnl)}>
-                        {fmtNtd(p.unrealized_pnl * budgetScale)} ({fmtPct(p.unrealized_pct)})
-                      </span>
-                    </div>
-                  ))}
-                  {fwd.closed_trades.map((t, i) => (
-                    <div key={i} className="rounded-xl bg-panelSoft p-3 flex justify-between">
-                      <span>
-                        [已平倉] {t.code} {t.entry_date} → {t.exit_date} ({t.exit_reason})
-                      </span>
-                      <span className={`font-bold ${twColor(t.net_pnl)}`}>
-                        {fmtNtd(t.net_pnl * budgetScale)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
+          <AppSimPanel
+            tradeDate={snap.meta.trade_date}
+            etfPlan={liveEtfPlan}
+            forwardLive={fwd}
+            candidates={candidates}
+            charts={snap.charts}
+            stockDirectory={snap.stock_directory}
+            finmindToken={paper.finmindToken}
+            allocationMode={settings.allocationMode ?? "AI_AUTO"}
+            appSim={paper.appSim}
+            onChangeSim={(nextSim) => updatePaper({ ...paper, appSim: nextSim })}
+            onGoETF={() => setTab("etf")}
+            notify={notify}
+          />
         )}
 
         {/* ================= TAB 4: 手動模擬與覆盤日誌 ================= */}
@@ -1262,11 +1297,13 @@ export default function App() {
 
             <LedgerPanel
               kind="STOCK"
-              title="個股每日實際進出帳本"
-              hint="每天實際買進或賣出多少股，就記一筆（可分批、可部分賣出）。系統以移動平均成本計算持倉、均價與真實勝率；賣出超過持股會被擋下。"
+              title="個股每日實際進出帳本（只填代號自動帶出名稱＆產業）"
+              hint="輸入四碼代號即自動帶出股票名稱與產業，只需填實際股數與成交均價。系統以移動平均成本計算持倉與真實勝率。"
               entries={ledger}
               today={snap.meta.trade_date}
               latestPrices={latestPrices}
+              stockDirectory={snap.stock_directory}
+              finmindToken={paper.finmindToken}
               onAdd={addLedger}
               onDelete={deleteLedger}
               notify={notify}
@@ -1399,32 +1436,28 @@ export default function App() {
               )}
             </div>
 
-            {/* Manual Entry Form */}
+            {/* Manual Entry Form: Code-Only Auto-Lookup */}
             <form
               onSubmit={handleCustomCreate}
               className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3"
             >
-              <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <PlusCircle className="h-4 w-4 text-red-400" />
-                手動新增真實/模擬成交部位追蹤
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <PlusCircle className="h-4 w-4 text-red-400" />
+                  手動新增追蹤部位（只填代號自動帶出名稱＆產業）
+                </span>
+                {lookupStockSync(mCode, snap.stock_directory) && (
+                  <span className="rounded-lg bg-amber-500/15 px-2.5 py-0.5 text-[11px] text-amber-300">
+                    {lookupStockSync(mCode, snap.stock_directory)?.name} ·{" "}
+                    {lookupStockSync(mCode, snap.stock_directory)?.industry}
+                  </span>
+                )}
               </div>
-              <div className="grid grid-cols-3 gap-2 text-xs">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs">
                 <input
                   value={mCode}
                   onChange={(e) => setMCode(e.target.value)}
-                  placeholder="代號"
-                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
-                />
-                <input
-                  value={mName}
-                  onChange={(e) => setMName(e.target.value)}
-                  placeholder="名稱"
-                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
-                />
-                <input
-                  value={mIndustry}
-                  onChange={(e) => setMIndustry(e.target.value)}
-                  placeholder="產業"
+                  placeholder="股票代號 (如 2330)"
                   className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
                 />
                 <input
@@ -1432,7 +1465,7 @@ export default function App() {
                   step="0.01"
                   value={mEntry}
                   onChange={(e) => setMEntry(e.target.value)}
-                  placeholder="進場價"
+                  placeholder="買進均價"
                   className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
                 />
                 <input
@@ -1447,11 +1480,11 @@ export default function App() {
                   type="number"
                   value={mShares}
                   onChange={(e) => setMShares(e.target.value)}
-                  placeholder={`建議 ${suggestShares(
+                  placeholder={`股數 (建議 ${suggestShares(
                     settings.allocatedForwardBudget,
                     Number(mEntry) || 0,
                     Number(mStop) || 0
-                  )} 股`}
+                  )} 股)`}
                   className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
                 />
               </div>

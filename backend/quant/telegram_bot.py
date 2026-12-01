@@ -61,7 +61,12 @@ def format_daily_telegram_message(snapshot: dict, stage: str = "final") -> str:
     fwd = snapshot.get("forward_live", {})
     fwd_stats = fwd.get("stats", {})
 
-    stage_tag = "15:45 價量初篩" if stage == "pre" else "18:30 盤後定稿"
+    stage_map = {
+        "midday": "🕛 12:51 盤中尾盤決策",
+        "pre": "15:41 價量初篩",
+        "final": "18:26 盤後定稿",
+    }
+    stage_tag = stage_map.get(stage, "18:26 盤後定稿")
     mkt_badge = "🔴 空頭保護（暫停新進場）" if mkt["bear"] else "🟢 多頭可進場"
     gm_icon = {"BULLISH": "🟢", "NEUTRAL": "🟡", "CAUTION": "🔴", "INCOMPLETE": "⚪"}.get(gm["regime"], "⚪")
 

@@ -13,6 +13,7 @@ import {
   WatchStockItem,
 } from "../aiDoctor";
 import { HoldingSummary } from "../ledger";
+import { lookupStockSync } from "../stockLookup";
 import { KLineChart } from "./KLineChart";
 
 interface Props {
@@ -21,6 +22,7 @@ interface Props {
   swingBudget: number;
   finmindToken: string;
   geminiApiKey: string;
+  stockDirectory?: Record<string, string[]>;
   onChangeWatchlist: (next: WatchStockItem[]) => void;
   onSaveKeys: (finmind: string, gemini: string) => void;
   notify: (msg: string) => void;
@@ -32,6 +34,7 @@ export function StockDoctorPanel({
   swingBudget,
   finmindToken,
   geminiApiKey,
+  stockDirectory,
   onChangeWatchlist,
   onSaveKeys,
   notify,
@@ -199,53 +202,65 @@ export function StockDoctorPanel({
         </div>
       )}
 
-      {/* Add & Evaluate Form */}
+      {/* Add & Evaluate Form (auto-resolves name & industry from code!) */}
       <form onSubmit={handleAddAndDiagnose} className="space-y-2 text-xs">
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <select
-            value={mode}
-            onChange={(e) => setMode(e.target.value as "HOLDING" | "WATCHING")}
-            className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-          >
-            <option value="WATCHING">👀 我想觀察買進</option>
-            <option value="HOLDING">📌 我目前持有中</option>
-          </select>
-          <input
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            placeholder="股票代號 (如 2330)"
-            className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-          />
-          {mode === "HOLDING" ? (
-            <>
-              <input
-                type="number"
-                inputMode="numeric"
-                value={shares}
-                onChange={(e) => setShares(e.target.value)}
-                placeholder="持有股數"
+        {(() => {
+          const hintMeta = lookupStockSync(code, stockDirectory);
+          return (
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              <select
+                value={mode}
+                onChange={(e) => setMode(e.target.value as "HOLDING" | "WATCHING")}
                 className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-              />
-              <input
-                type="number"
-                inputMode="decimal"
-                step="0.01"
-                value={avgPrice}
-                onChange={(e) => setAvgPrice(e.target.value)}
-                placeholder="買進均價"
-                className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-              />
-            </>
-          ) : (
-            <button
-              type="submit"
-              disabled={runningId !== null}
-              className="col-span-2 rounded-xl bg-red-500 py-2 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
-            >
-              {runningId ? "正在抓取資料與評估…" : "🤖 加入並立即評估該不該買"}
-            </button>
-          )}
-        </div>
+              >
+                <option value="WATCHING">👀 我想觀察買進</option>
+                <option value="HOLDING">📌 我目前持有中</option>
+              </select>
+              <div className="flex items-center gap-1.5">
+                <input
+                  value={code}
+                  onChange={(e) => setCode(e.target.value)}
+                  placeholder="輸入代號 (如 2330)"
+                  className="w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+                />
+                {hintMeta && (
+                  <span className="shrink-0 rounded-lg bg-amber-500/15 px-2 py-1 text-[10px] font-medium text-amber-300">
+                    {hintMeta.name}
+                  </span>
+                )}
+              </div>
+              {mode === "HOLDING" ? (
+                <>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    value={shares}
+                    onChange={(e) => setShares(e.target.value)}
+                    placeholder="持有股數"
+                    className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+                  />
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.01"
+                    value={avgPrice}
+                    onChange={(e) => setAvgPrice(e.target.value)}
+                    placeholder="買進均價"
+                    className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+                  />
+                </>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={runningId !== null}
+                  className="col-span-2 rounded-xl bg-red-500 py-2 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
+                >
+                  {runningId ? "正在抓取資料與評估…" : "🤖 加入並立即評估該不該買"}
+                </button>
+              )}
+            </div>
+          );
+        })()}
         {mode === "HOLDING" && (
           <button
             type="submit"

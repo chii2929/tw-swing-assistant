@@ -284,6 +284,7 @@ export interface Snapshot {
     system_trades: TradeRecord[];
   };
   charts: Record<string, ChartBar[]>;
+  stock_directory?: Record<string, string[]>;
 }
 
 export interface LocalPaperPosition {
@@ -301,6 +302,22 @@ export interface LocalPaperPosition {
   partial_exit_done: boolean;
   breakeven_done: boolean;
   note: string;
+  session?: "PRE_OPEN" | "MIDDAY";
+}
+
+export type AllocationMode = "AI_AUTO" | "CUSTOM";
+
+export interface AppSimPortfolio {
+  inceptionDate: string;
+  initialCapital: number;
+  cash: number;
+  shares006208: number;
+  avg006208: number;
+  shares00631L: number;
+  avg00631L: number;
+  stockPositions: LocalPaperPosition[];
+  closedTrades: TradeRecord[];
+  logs: string[];
 }
 
 export interface UserBudgetSettings {
@@ -311,4 +328,7 @@ export interface UserBudgetSettings {
   avgCost006208: number;
   held00631LShares: number;
   avgCost00631L: number;
+  allocationMode?: AllocationMode;
+  customWeight00631L?: number; // e.g. 0.25 = 25%
+  customWeightSwing?: number;  // e.g. 0.50 = 50% (006208 gets remainder)
 }

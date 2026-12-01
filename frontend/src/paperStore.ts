@@ -1,4 +1,5 @@
 import {
+  AppSimPortfolio,
   ChartBar,
   ETFPlan,
   LocalPaperPosition,
@@ -15,9 +16,12 @@ export const DEFAULT_USER_SETTINGS: UserBudgetSettings = {
   monthlyNewBudget: 10000,
   allocatedForwardBudget: 50000,
   held006208Shares: 120,
-  avgCost006208: 105.0,
-  held00631LShares: 35,
-  avgCost00631L: 215.0,
+  avgCost006208: 215.0,
+  held00631LShares: 150,
+  avgCost00631L: 27.5,
+  allocationMode: "AI_AUTO",
+  customWeight00631L: 0.20,
+  customWeightSwing: 0.50,
 };
 
 export interface PaperPortfolioData {
@@ -26,6 +30,7 @@ export interface PaperPortfolioData {
   settings?: UserBudgetSettings;
   ledger?: import("./ledger").LedgerEntry[];
   watchlist?: import("./aiDoctor").WatchStockItem[];
+  appSim?: AppSimPortfolio;
   finmindToken?: string;
   geminiApiKey?: string;
 }
@@ -294,29 +299,36 @@ export function recomputeInteractiveETF(
   const val631l = s.held00631LShares * px631l;
   const totalCap = Math.max(1, s.existingCashBudget + val6208 + val631l);
 
-  const w6208 = basePlan.etf_006208.target_weight;
-  const w631l = basePlan.etf_00631l.target_weight;
-  const wSwing = Math.max(0, 1 - w6208 - w631l);
+  const useCustom = s.allocationMode === "CUSTOM";
+  const c631 = Math.max(0, Math.min(0.8, s.customWeight00631L ?? 0.2));
+  const cSwing = Math.max(0, Math.min(1 - c631, s.customWeightSwing ?? 0.5));
+  const c6208 = Math.max(0, Number((1 - c631 - cSwing).toFixed(4)));
+
+  const w6208 = useCustom ? c6208 : basePlan.etf_006208.target_weight;
+  const w631l = useCustom ? c631 : basePlan.etf_00631l.target_weight;
+  const wSwing = useCustom ? cSwing : Math.max(0, 1 - w6208 - w631l);
 
   const curW6208 = val6208 / totalCap;
   const curW631l = val631l / totalCap;
 
   const isBear = basePlan.is_bear_protection;
   const isOverheated =
-    basePlan.bias_ma60 >= 0.1 || basePlan.rsi14 >= 78 || curW631l > 0.24;
+    basePlan.bias_ma60 >= 0.1 || basePlan.rsi14 >= 78 || (!useCustom && curW631l > 0.24);
   const isDip = basePlan.drawdown_60d >= 0.08 || basePlan.rsi14 <= 30;
 
   let m6208Ratio = w6208;
   let m631lRatio = w631l;
-  if (isBear) {
-    m6208Ratio = 0.6;
-    m631lRatio = 0;
-  } else if (isOverheated) {
-    m6208Ratio = 0.35;
-    m631lRatio = 0;
-  } else if (isDip) {
-    m6208Ratio = 0.45;
-    m631lRatio = 0.2;
+  if (!useCustom) {
+    if (isBear) {
+      m6208Ratio = 0.6;
+      m631lRatio = 0;
+    } else if (isOverheated) {
+      m6208Ratio = 0.35;
+      m631lRatio = 0;
+    } else if (isDip) {
+      m6208Ratio = 0.45;
+      m631lRatio = 0.2;
+    }
   }
 
   const mNtd6208 = Math.round(s.monthlyNewBudget * m6208Ratio);
@@ -349,6 +361,7 @@ export function recomputeInteractiveETF(
     monthly_to_swing_ntd: mNtdSwing,
     etf_006208: {
       ...basePlan.etf_006208,
+      target_weight: w6208,
       current_shares: s.held006208Shares,
       current_value: Math.round(val6208),
       current_weight: curW6208,
@@ -358,9 +371,13 @@ export function recomputeInteractiveETF(
     },
     etf_00631l: {
       ...basePlan.etf_00631l,
+      target_weight: w631l,
       signal: sig631l,
       signal_label: sigLabel631l,
-      reason: reason631l,
+      reason:
+        useCustom && isBear && w631l > 0.1
+          ? `⚠️ 你自訂正二目標 ${(w631l * 100).toFixed(0)}%，但目前大盤處於空頭保護期，請留意正二波動耗損風險！`
+          : reason631l,
       current_shares: s.held00631LShares,
       current_value: Math.round(val631l),
       current_weight: curW631l,

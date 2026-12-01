@@ -122,6 +122,10 @@ def build_snapshot(
         r["code"]: dict(r)
         for r in conn.execute("SELECT * FROM stocks_master")
     }
+    directory: dict[str, list[str]] = dict(getattr(u, "stock_directory", {}) or {})
+    for code_k, m_row in masters.items():
+        if code_k not in directory:
+            directory[code_k] = [m_row.get("name", code_k), m_row.get("industry", "台股")]
 
     actionable_items: list[dict] = []
     rejected_items: list[dict] = []
@@ -261,6 +265,7 @@ def build_snapshot(
             "skipped_gaps": bt.skipped_gaps,
         },
         "paper_journal": build_paper_journal_payload(conn, cfg),
+        "stock_directory": directory,
         "charts": charts,
     }
 

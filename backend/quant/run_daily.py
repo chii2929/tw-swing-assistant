@@ -69,7 +69,7 @@ def execute_daily(
         return snapshot
 
     if use_live:
-        u = fetch_live_universe(cfg, token=finmind_token)
+        u = fetch_live_universe(cfg, token=finmind_token, include_intraday=(stage == "midday"))
     else:
         u = make_backtest_universe()
 
@@ -93,7 +93,7 @@ def execute_daily(
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    should_notify = notify if notify is not None else (stage in ("morning", "final"))
+    should_notify = notify if notify is not None else (stage in ("morning", "midday", "final"))
     if should_notify and tg_token and tg_chat:
         msg = format_daily_telegram_message(snapshot, stage=stage)
         send_telegram_message(tg_token, tg_chat, msg)
@@ -105,7 +105,7 @@ def execute_daily(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run AI swing assistant daily pipeline")
     parser.add_argument("--mode", choices=["auto", "mock", "live"], default="auto")
-    parser.add_argument("--stage", choices=["morning", "pre", "final"], default="final")
+    parser.add_argument("--stage", choices=["morning", "midday", "pre", "final"], default="final")
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     parser.add_argument("--notify", action="store_true", help="Force Telegram notification")

@@ -37,6 +37,7 @@ class LiveUniverse:
     industry: dict[str, str]
     names: dict[str, str]
     index: pd.DataFrame
+    stock_directory: dict[str, list[str]] = field(default_factory=dict)
     etf_prices: dict[str, float] = field(default_factory=lambda: {"006208": 114.55, "00631L": 238.40})
     dispositions: set[str] = field(default_factory=set)
     ex_div_soon: set[str] = field(default_factory=set)
@@ -200,8 +201,9 @@ def fetch_live_universe(
     token: str = "",
     as_of: Optional[str] = None,
     codes_limit: int = 80,
+    include_intraday: bool = False,
 ) -> LiveUniverse:
-    """Fetch Taiwan market universe from FinMind + Yahoo overnight macro."""
+    """Fetch Taiwan market universe from FinMind + optional Yahoo midday live bar."""
     end_dt = date.fromisoformat(as_of) if as_of else datetime.now().date()
     start_dt = end_dt - timedelta(days=160)
     rev_start = (end_dt - timedelta(days=430)).isoformat()
@@ -209,6 +211,16 @@ def fetch_live_universe(
 
     with httpx.Client(timeout=25.0) as client:
         info_df = finmind_get("TaiwanStockInfo", token=token, client=client)
+        # Build full TWSE/TPEX stock & ETF lookup directory: code -> [name, industry]
+        directory: dict[str, list[str]] = {}
+        if not info_df.empty:
+            for _, ir in info_df.drop_duplicates("stock_id").iterrows():
+                cid = str(ir.get("stock_id", "")).strip()
+                if cid and len(cid) <= 6:
+                    directory[cid] = [
+                        str(ir.get("stock_name", cid)).strip(),
+                        str(ir.get("industry_category", "台股")).strip(),
+                    ]
         taiex_raw = finmind_get("TaiwanStockPrice", s_str, e_str, "TAIEX", token=token, client=client)
         index_df = parse_price_frame(taiex_raw)
         if index_df.empty:
@@ -291,14 +303,85 @@ def fetch_live_universe(
             if yoy is not None:
                 rev_yoy[code] = yoy
 
-    return LiveUniverse(
+    u = LiveUniverse(
         prices=prices,
         inst=inst,
         revenue_yoy=rev_yoy,
         industry=industry,
         names=names,
         index=index_df,
+        stock_directory=directory,
         etf_prices=etf_px,
         dispositions=disp_codes,
         global_market=fetch_yahoo_global_market(),
     )
+    if include_intraday:
+        overlay_intraday_yahoo_bars(u)
+    return u
+
+
+def _fetch_yahoo_bar(client: httpx.Client, symbol: str) -> Optional[tuple[pd.Timestamp, dict]]:
+    try:
+        r = client.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=1d&range=2d")
+        if r.status_code != 200:
+            return None
+        res = (r.json().get("chart", {}).get("result") or [None])[0]
+        if not res:
+            return None
+        ts_list = res.get("timestamp") or []
+        q = (res.get("indicators", {}).get("quote") or [{}])[0]
+        if not ts_list or not q.get("close"):
+            return None
+        dt = pd.Timestamp(datetime.utcfromtimestamp(ts_list[-1]).date())
+        c = q["close"][-1]
+        o = q["open"][-1] or c
+        h = q["high"][-1] or c
+        lo = q["low"][-1] or c
+        v = q["volume"][-1] or 0
+        if c is None:
+            return None
+        return dt, {
+            "open": float(o), "high": float(h), "low": float(lo),
+            "close": float(c), "volume": float(v), "turnover": float(c) * float(v),
+        }
+    except Exception:
+        return None
+
+
+def overlay_intraday_yahoo_bars(u: LiveUniverse) -> None:
+    """Overlay real-time / midday (12:51 TW) bars from Yahoo Finance onto universe frames."""
+    headers = {"User-Agent": "Mozilla/5.0"}
+    with httpx.Client(timeout=8.0, headers=headers) as client:
+        twii = _fetch_yahoo_bar(client, "^TWII")
+        if twii is not None:
+            dt_idx, bar = twii
+            row_df = pd.DataFrame([bar], index=[dt_idx])
+            row_df["raw_open"], row_df["raw_high"], row_df["raw_low"], row_df["raw_close"] = (
+                bar["open"], bar["high"], bar["low"], bar["close"]
+            )
+            u.index = pd.concat([u.index[u.index.index != dt_idx], row_df]).sort_index()
+
+        for etf_c in ("006208", "00631L"):
+            eb = _fetch_yahoo_bar(client, f"{etf_c}.TW")
+            if eb is not None:
+                u.etf_prices[etf_c] = eb[1]["close"]
+
+        # Scale midday volume (~230 mins elapsed out of 270-min session => ~1.17x full-day projection)
+        vol_proj = 270.0 / 230.0
+        for code, df in list(u.prices.items()):
+            yb = _fetch_yahoo_bar(client, f"{code}.TW") or _fetch_yahoo_bar(client, f"{code}.TWO")
+            if yb is None:
+                continue
+            dt_b, b = yb
+            b_scaled = {
+                **b,
+                "volume": b["volume"] * vol_proj,
+                "turnover": b["turnover"] * vol_proj,
+                "raw_open": b["open"], "raw_high": b["high"],
+                "raw_low": b["low"], "raw_close": b["close"],
+            }
+            new_row = pd.DataFrame([b_scaled], index=[dt_b])
+            u.prices[code] = pd.concat([df[df.index != dt_b], new_row]).sort_index()
+            if code in u.inst and dt_b not in u.inst[code].index:
+                inst_row = pd.DataFrame([{"foreign_net": 0.0, "trust_net": 0.0}], index=[dt_b])
+                u.inst[code] = pd.concat([u.inst[code], inst_row]).sort_index()

@@ -55,11 +55,14 @@ def test_run_daily_cli_and_telegram_formatter(tmp_path):
     assert snap["meta"]["stage"] == "final"
 
     msg = format_daily_telegram_message(snap, stage="final")
-    assert "18:30 盤後定稿" in msg
+    assert "18:26 盤後定稿" in msg
     assert "晶創光電" in msg
     assert "🟢 BUY" in msg
     assert "宏達電控" not in msg  # REJECT hidden from push!
     assert "已自動排雷隱藏 1 檔" in msg
+
+    midday_msg = format_daily_telegram_message(snap, stage="midday")
+    assert "12:51 盤中尾盤決策" in midday_msg
 
     morning_msg = format_daily_telegram_message(snap, stage="morning")
     assert "08:30 開盤前掛單小幫手" in morning_msg

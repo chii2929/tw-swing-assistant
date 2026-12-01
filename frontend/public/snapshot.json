@@ -1,11 +1,11 @@
 {
   "meta": {
-    "generated_at": "2026-11-30T17:27:09.365385+00:00",
+    "generated_at": "2026-12-01T13:00:43.481642+00:00",
     "trade_date": "2026-11-30",
     "capital": 100000,
     "disclaimer": "本系統僅供個人量化研究與決策輔助，不構成任何投資建議，亦不自動執行券商下單。",
     "mode": "MOCK",
-    "stage": "final"
+    "stage": "midday"
   },
   "dashboard": {
     "market": {
@@ -95,6 +95,7 @@
         "plan_reason": "ok",
         "ex_div_flag": false,
         "verdict": "BUY",
+        "setup_type": "BREAKOUT",
         "is_disposition": false,
         "revenue_inflation_risk": false,
         "one_off_gain_risk": false,
@@ -107,12 +108,14 @@
           "ma20": 135.0257,
           "ma60": 129.6761,
           "ret20": 0.072,
-          "amp10": 0.0539,
+          "amp10": 0.0243,
           "chip_buy_days": 4.0,
           "chip_ratio": 0.0467,
-          "prior_high20": 137.5311,
+          "prior_high": 137.5311,
+          "prior_close_high20": 137.1197,
           "vol_ratio": 2.0,
           "close_pos": 0.9377,
+          "dist_ma20": 0.0481,
           "atr14": 1.0789,
           "low": 137.2566
         }
@@ -133,6 +136,7 @@
         "plan_reason": "ok",
         "ex_div_flag": false,
         "verdict": "WATCH",
+        "setup_type": "BREAKOUT",
         "is_disposition": false,
         "revenue_inflation_risk": false,
         "one_off_gain_risk": true,
@@ -145,12 +149,14 @@
           "ma20": 162.0309,
           "ma60": 155.6113,
           "ret20": 0.072,
-          "amp10": 0.0539,
+          "amp10": 0.0243,
           "chip_buy_days": 4.0,
           "chip_ratio": 0.0467,
-          "prior_high20": 165.0373,
+          "prior_high": 165.0373,
+          "prior_close_high20": 164.5437,
           "vol_ratio": 2.0,
           "close_pos": 0.9377,
+          "dist_ma20": 0.0481,
           "atr14": 1.2946,
           "low": 164.7079
         }
@@ -173,6 +179,7 @@
         "plan_reason": "ok",
         "ex_div_flag": false,
         "verdict": "REJECT",
+        "setup_type": "BREAKOUT",
         "is_disposition": true,
         "revenue_inflation_risk": false,
         "one_off_gain_risk": false,
@@ -185,17 +192,20 @@
           "ma20": 189.036,
           "ma60": 181.5466,
           "ret20": 0.072,
-          "amp10": 0.0539,
+          "amp10": 0.0243,
           "chip_buy_days": 4.0,
           "chip_ratio": 0.0467,
-          "prior_high20": 192.5435,
+          "prior_high": 192.5435,
+          "prior_close_high20": 191.9676,
           "vol_ratio": 2.0,
           "close_pos": 0.9377,
+          "dist_ma20": 0.0481,
           "atr14": 1.5104,
           "low": 192.1592
         }
       }
     ],
+    "resilient_candidates": [],
     "near_misses": []
   },
   "etf": {
@@ -1519,6 +1529,120 @@
       "recent_win_rate": 0.0
     },
     "closed_trades": []
+  },
+  "stock_directory": {
+    "2330": [
+      "台積電",
+      "半導體業"
+    ],
+    "2317": [
+      "鴻海",
+      "其他電子業"
+    ],
+    "2454": [
+      "聯發科",
+      "半導體業"
+    ],
+    "2308": [
+      "台達電",
+      "電子零組件業"
+    ],
+    "2382": [
+      "廣達",
+      "電腦及週邊設備業"
+    ],
+    "2603": [
+      "長榮",
+      "航運業"
+    ],
+    "2618": [
+      "長榮航",
+      "航運業"
+    ],
+    "3231": [
+      "緯創",
+      "電腦及週邊設備業"
+    ],
+    "3017": [
+      "奇鋐",
+      "電腦及週邊設備業"
+    ],
+    "6446": [
+      "藥華藥",
+      "生技醫療業"
+    ],
+    "006208": [
+      "富邦台50",
+      "ETF"
+    ],
+    "00631L": [
+      "元大台灣50正2",
+      "ETF"
+    ],
+    "2100": [
+      "Mock-2100",
+      "半導體"
+    ],
+    "2101": [
+      "Mock-2101",
+      "電子零組件"
+    ],
+    "2102": [
+      "Mock-2102",
+      "金融"
+    ],
+    "2103": [
+      "Mock-2103",
+      "航運"
+    ],
+    "2104": [
+      "Mock-2104",
+      "生技"
+    ],
+    "2105": [
+      "Mock-2105",
+      "半導體"
+    ],
+    "2106": [
+      "Mock-2106",
+      "電子零組件"
+    ],
+    "2107": [
+      "Mock-2107",
+      "金融"
+    ],
+    "3101": [
+      "瑞芯半導",
+      "半導體"
+    ],
+    "3102": [
+      "致遠電通",
+      "電子零組件"
+    ],
+    "3103": [
+      "海峰航運",
+      "航運"
+    ],
+    "3104": [
+      "康盛生醫",
+      "生技"
+    ],
+    "3105": [
+      "華信金控",
+      "金融"
+    ],
+    "3000": [
+      "晶創光電",
+      "半導體"
+    ],
+    "3001": [
+      "宇軒科技",
+      "電子零組件"
+    ],
+    "3002": [
+      "宏達電控",
+      "半導體"
+    ]
   },
   "charts": {
     "TAIEX": [

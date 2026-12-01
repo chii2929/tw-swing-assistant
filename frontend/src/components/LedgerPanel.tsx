@@ -1,14 +1,17 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { NotebookPen, Trash2 } from "lucide-react";
 import { LedgerEntry, LedgerKind, replayLedger } from "../ledger";
+import { lookupStockAsync, lookupStockSync, StockMeta } from "../stockLookup";
 
 interface Props {
   kind: LedgerKind;
   title: string;
   hint: string;
-  entries: LedgerEntry[]; // all entries (both kinds)
+  entries: LedgerEntry[];
   today: string;
   latestPrices: Record<string, number>;
+  stockDirectory?: Record<string, string[]>;
+  finmindToken?: string;
   onAdd: (entry: LedgerEntry) => void;
   onDelete: (id: string) => void;
   notify: (msg: string) => void;
@@ -37,6 +40,8 @@ export function LedgerPanel({
   entries,
   today,
   latestPrices,
+  stockDirectory,
+  finmindToken,
   onAdd,
   onDelete,
   notify,
@@ -47,29 +52,63 @@ export function LedgerPanel({
   const [date, setDate] = useState(today);
   const [side, setSide] = useState<"BUY" | "SELL">("BUY");
   const [code, setCode] = useState(kind === "ETF" ? "006208" : "");
-  const [name, setName] = useState("");
-  const [industry, setIndustry] = useState("");
+  const [resolved, setResolved] = useState<StockMeta | null>(null);
   const [shares, setShares] = useState("");
   const [price, setPrice] = useState("");
   const [note, setNote] = useState("");
 
-  const submit = (e: React.FormEvent) => {
+  useEffect(() => {
+    if (kind === "ETF") return;
+    const c = code.trim().toUpperCase();
+    if (!c) {
+      setResolved(null);
+      return;
+    }
+    const syncHit = lookupStockSync(c, stockDirectory);
+    if (syncHit) {
+      setResolved(syncHit);
+      return;
+    }
+    if (c.length >= 4) {
+      let active = true;
+      lookupStockAsync(c, stockDirectory, finmindToken).then((meta) => {
+        if (active) setResolved(meta);
+      });
+      return () => {
+        active = false;
+      };
+    } else {
+      setResolved(null);
+    }
+  }, [code, kind, stockDirectory, finmindToken]);
+
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const qty = Math.floor(Number(shares));
     const px = Number(price);
     const c = code.trim().toUpperCase();
     if (!c || !date || qty <= 0 || px <= 0) {
-      notify("請完整填寫代號、日期、股數與成交價");
+      notify("請填寫代號、股數與成交均價");
       return;
     }
-    const etfName = ETF_OPTIONS.find((o) => o.code === c)?.name;
+    let finalName = c;
+    let finalInd = "ETF";
+    if (kind === "ETF") {
+      finalName = ETF_OPTIONS.find((o) => o.code === c)?.name ?? c;
+    } else {
+      const meta =
+        resolved || (await lookupStockAsync(c, stockDirectory, finmindToken));
+      finalName = meta.name;
+      finalInd = meta.industry;
+    }
+
     const entry: LedgerEntry = {
       id: `${Date.now()}-${c}-${Math.random().toString(36).slice(2, 6)}`,
       kind,
       date,
       code: c,
-      name: kind === "ETF" ? etfName ?? c : name.trim() || c,
-      industry: kind === "ETF" ? "ETF" : industry.trim() || "未分類",
+      name: finalName,
+      industry: finalInd,
       side,
       shares: qty,
       price: px,
@@ -84,12 +123,16 @@ export function LedgerPanel({
     setShares("");
     setPrice("");
     setNote("");
-    notify(`已記錄 ${side === "BUY" ? "買進" : "賣出"} ${c} ${qty} 股 @ ${px}`);
+    notify(
+      `已記錄 ${side === "BUY" ? "買進" : "賣出"} ${c} ${finalName} (${finalInd}) ${qty} 股 @ ${px}`
+    );
   };
 
   const inputCls =
     "w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-xs text-slate-100";
-  const sorted = [...mine].sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  const sorted = [...mine].sort((a, b) =>
+    a.date < b.date ? 1 : a.date > b.date ? -1 : 0
+  );
 
   return (
     <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3">
@@ -113,12 +156,13 @@ export function LedgerPanel({
                 className="flex flex-wrap items-center justify-between gap-1 rounded-xl bg-panelSoft px-3 py-2 text-xs"
               >
                 <span>
-                  <strong className="text-slate-100">{h.code}</strong> {h.name} ·{" "}
+                  <strong className="text-slate-100">{h.code}</strong> {h.name}{" "}
+                  <span className="text-[11px] text-slate-400">({h.industry})</span> ·{" "}
                   <strong>{h.shares.toLocaleString()} 股</strong> · 均價{" "}
                   {h.avgPrice.toFixed(2)}
                 </span>
                 <span className="text-slate-300">
-                  {px ? `現價 ${px.toFixed(2)} ` : "無現價 "}
+                  {px ? `現價 ${px.toFixed(2)} ` : ""}
                   {unreal !== null && (
                     <strong className={twColor(unreal)}>{fmtNtd(unreal)}</strong>
                   )}
@@ -129,7 +173,7 @@ export function LedgerPanel({
         </div>
       )}
 
-      {/* Add form */}
+      {/* Streamlined Form: ONLY Code + Shares + AvgPrice (Name & Industry auto-resolved!) */}
       <form onSubmit={submit} className="space-y-2">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <input
@@ -159,31 +203,22 @@ export function LedgerPanel({
               ))}
             </select>
           ) : (
-            <>
+            <div className="col-span-2 flex items-center gap-2">
               <input
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
-                placeholder="代號"
+                placeholder="輸入代號 (如 2330)"
                 className={inputCls}
               />
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="名稱"
-                className={inputCls}
-              />
-            </>
+              {resolved && (
+                <span className="shrink-0 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300">
+                  {resolved.name} · {resolved.industry}
+                </span>
+              )}
+            </div>
           )}
         </div>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {kind === "STOCK" && (
-            <input
-              value={industry}
-              onChange={(e) => setIndustry(e.target.value)}
-              placeholder="產業"
-              className={inputCls}
-            />
-          )}
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           <input
             type="number"
             inputMode="numeric"
@@ -205,7 +240,7 @@ export function LedgerPanel({
             value={note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="備註（選填）"
-            className={inputCls}
+            className={`${inputCls} col-span-2 sm:col-span-1`}
           />
         </div>
         <button
@@ -225,7 +260,9 @@ export function LedgerPanel({
       {/* Entry list */}
       {sorted.length > 0 && (
         <div className="space-y-1.5">
-          <div className="text-[11px] text-slate-400">流水帳（新到舊，共 {sorted.length} 筆）</div>
+          <div className="text-[11px] text-slate-400">
+            流水帳（新到舊，共 {sorted.length} 筆）
+          </div>
           {sorted.map((e) => (
             <div
               key={e.id}
@@ -236,8 +273,11 @@ export function LedgerPanel({
                 <strong className={e.side === "BUY" ? "text-twUp" : "text-twDown"}>
                   {e.side === "BUY" ? "買" : "賣"}
                 </strong>{" "}
-                {e.code} {e.name} · {e.shares.toLocaleString()} 股 @ {e.price}
-                {e.note ? <span className="block text-[11px] text-slate-500">{e.note}</span> : null}
+                {e.code} {e.name} ({e.industry}) · {e.shares.toLocaleString()} 股 @{" "}
+                {e.price}
+                {e.note ? (
+                  <span className="block text-[11px] text-slate-500">{e.note}</span>
+                ) : null}
               </span>
               <button
                 onClick={() => onDelete(e.id)}

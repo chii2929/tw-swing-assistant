@@ -75,6 +75,20 @@ class MockUniverse:
     industry: dict[str, str]
     index: pd.DataFrame
     names: dict[str, str] = field(default_factory=dict)
+    stock_directory: dict[str, list[str]] = field(default_factory=lambda: {
+        "2330": ["台積電", "半導體業"],
+        "2317": ["鴻海", "其他電子業"],
+        "2454": ["聯發科", "半導體業"],
+        "2308": ["台達電", "電子零組件業"],
+        "2382": ["廣達", "電腦及週邊設備業"],
+        "2603": ["長榮", "航運業"],
+        "2618": ["長榮航", "航運業"],
+        "3231": ["緯創", "電腦及週邊設備業"],
+        "3017": ["奇鋐", "電腦及週邊設備業"],
+        "6446": ["藥華藥", "生技醫療業"],
+        "006208": ["富邦台50", "ETF"],
+        "00631L": ["元大台灣50正2", "ETF"],
+    })
     etf_prices: dict[str, float] = field(default_factory=lambda: {"006208": 114.55, "00631L": 238.40})
     dispositions: set[str] = field(default_factory=set)
     news_scenarios: dict[str, str] = field(default_factory=dict)
