@@ -16,6 +16,18 @@ from .indicators import adjust_prices
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 EQUITY_CODE_RE = re.compile(r"^\d{4}$")
 
+# Curated TW50 + Mid100 + high-turnover swing universe (fits comfortably within FinMind free 600 req/hr)
+PRIORITY_SWING_CODES = [
+    "2330", "2317", "2454", "2308", "2382", "2303", "3711", "2881", "2882", "2891",
+    "3231", "2357", "2345", "3017", "3661", "3037", "2379", "3034", "2408", "2327",
+    "6669", "2376", "2356", "2301", "2395", "3008", "3443", "3533", "6415", "5269",
+    "2603", "2609", "2615", "2618", "2610", "1519", "1513", "1503", "1504", "1605",
+    "2002", "1101", "1301", "1303", "2912", "1216", "2207", "2105", "9910", "9921",
+    "4938", "4958", "6239", "6285", "3044", "2368", "2383", "6274", "8046", "3189",
+    "2449", "3702", "2347", "2324", "2353", "2409", "3481", "6176", "8069", "3529",
+    "6446", "6472", "1795", "4743", "6505", "2886", "2884", "2885", "2892", "5880",
+]
+
 
 @dataclass
 class LiveUniverse:
@@ -228,7 +240,14 @@ def fetch_live_universe(
             pass
 
         eq_df = info_df[info_df["stock_id"].astype(str).str.match(EQUITY_CODE_RE)].drop_duplicates("stock_id")
-        selected = eq_df.head(codes_limit)
+        by_id = eq_df.set_index(eq_df["stock_id"].astype(str))
+        ordered_codes = [c for c in PRIORITY_SWING_CODES if c in by_id.index]
+        for extra in by_id.index:
+            if len(ordered_codes) >= codes_limit:
+                break
+            if extra not in ordered_codes:
+                ordered_codes.append(extra)
+        ordered_codes = ordered_codes[:codes_limit]
 
         prices: dict[str, pd.DataFrame] = {}
         inst: dict[str, pd.DataFrame] = {}
@@ -236,13 +255,25 @@ def fetch_live_universe(
         industry: dict[str, str] = {}
         names: dict[str, str] = {}
 
-        for _, row in selected.iterrows():
-            code = str(row["stock_id"])
+        for code in ordered_codes:
+            row = by_id.loc[code]
+            if isinstance(row, pd.DataFrame):
+                row = row.iloc[0]
             names[code] = str(row.get("stock_name", code))
             industry[code] = str(row.get("industry_category", "未分類"))
             px_raw = finmind_get("TaiwanStockPrice", s_str, e_str, code, token=token, client=client)
-            if px_raw.empty:
+            if px_raw.empty or len(px_raw) < 62:
                 continue
+            # Lazy 2-stage fetch: only query dividend/chip/revenue if liquidity & rough trend are viable
+            recent_turn = px_raw["Trading_money"].astype(float).tail(20).mean()
+            closes_raw = px_raw["close"].astype(float)
+            if recent_turn < cfg.liquidity.min_avg_turnover * 0.8:
+                prices[code] = parse_price_frame(px_raw)
+                continue
+            if float(closes_raw.iloc[-1]) < float(closes_raw.tail(60).mean()) * 0.92:
+                prices[code] = parse_price_frame(px_raw)
+                continue
+
             div_raw = finmind_get("TaiwanStockDividend", rev_start, e_str, code, token=token, client=client)
             px_df = parse_price_frame(px_raw, div_raw)
             if px_df.empty:
