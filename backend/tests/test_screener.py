@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from quant.screener import CONDITIONS, evaluate_stock, funnel
+from quant.screener import CONDITIONS, evaluate_stock, funnel, score_stock_results
 
 
 def ev(cfg, df, inst, ret20=0.01, rev=0.25, **kw):
@@ -171,3 +171,26 @@ def test_funnel_monotonic(cfg, breakout):
     counts = [c for _, c in f]
     assert counts == sorted(counts, reverse=True)
     assert f[0] == ("universe", 2) and f[-1][1] == 1
+
+
+def test_separate_foreign_trust_and_multifactor_weighted_ranking(cfg, breakout):
+    df, inst = breakout
+    # Stock A: high revenue YoY (+60%) & strong foreign buying, modest 20d jump
+    inst_a = inst.copy()
+    inst_a["foreign_net"] = inst["foreign_net"] * 2.0
+    r_a = evaluate_stock("A", df, 0.01, inst_a, 0.60, cfg)
+
+    # Stock B: barely meets revenue floor (+16%) & weaker chips, even if today surged more
+    df_b = df.copy()
+    df_b.iloc[-1, df_b.columns.get_loc("close")] = df["close"].iloc[-1] * 1.03
+    df_b.iloc[-1, df_b.columns.get_loc("high")] = df_b["close"].iloc[-1] * 1.002
+    r_b = evaluate_stock("B", df_b, 0.01, inst, 0.16, cfg)
+
+    assert "ret60" in r_a.metrics
+    assert r_a.metrics["foreign_ratio"] > r_b.metrics["foreign_ratio"]
+    assert r_a.metrics["trust_ratio"] == pytest.approx(r_b.metrics["trust_ratio"])
+
+    scores = score_stock_results([r_a, r_b], cfg)
+    # Revenue (weight 2) + Foreign (weight 1) outweighs B's last-bar spike
+    assert scores["A"] > scores["B"]
+    assert r_a.metrics["composite_score"] == scores["A"]

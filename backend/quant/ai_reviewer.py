@@ -93,28 +93,53 @@ def make_mock_llm() -> LLMCallable:
     return _call
 
 
-def make_gemini_callable(api_key: str, model: str) -> LLMCallable:
-    """Production google-genai Structured Output adapter with transient 503 backoff."""
+def make_gemini_callable(
+    api_key: str,
+    model: str,
+    fallback_models: list[str] | None = None,
+) -> LLMCallable:
+    """Production google-genai Structured Output adapter with fast model fallback."""
+    candidates = list(dict.fromkeys([model, *(fallback_models or [])]))
+    disabled_for_run: set[str] = set()
+
     def _call(prompt: str) -> str:
         import time
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=api_key)
-        try:
-            resp = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    response_schema=AIReviewSchema,
-                    temperature=0.1,
-                ),
-            )
-            return resp.text or ""
-        except Exception:
-            time.sleep(1.5)
-            raise
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=20_000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
+        last_err: Exception | None = None
+        for m in candidates:
+            if m in disabled_for_run:
+                continue
+            try:
+                resp = client.models.generate_content(
+                    model=m,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=AIReviewSchema,
+                        temperature=0.1,
+                    ),
+                )
+                if resp.text:
+                    return resp.text
+            except Exception as exc:
+                last_err = exc
+                msg = str(exc)
+                if "429" in msg and "limit: 0" in msg:
+                    disabled_for_run.add(m)
+                continue
+        time.sleep(1.0)
+        if last_err is not None:
+            raise last_err
+        return ""
 
     return _call
 

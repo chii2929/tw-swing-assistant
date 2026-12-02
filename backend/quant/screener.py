@@ -71,6 +71,7 @@ def evaluate_stock(
     notes: list[str] = []
     need = max(
         cfg.trend.ma_long + 1,
+        cfg.trend.mid_return_window + 1,
         cfg.liquidity.turnover_window,
         cfg.breakout.close_high_window + 1,
         cfg.trend.amplitude_window + 1,
@@ -81,11 +82,12 @@ def evaluate_stock(
         return StockResult(code, checks, m, notes, ex_div_within_window)
 
     t, lq, bo, ch = cfg.trend, cfg.liquidity, cfg.breakout, cfg.chip
-    last = df.iloc[-1]
-    ma_s, ma_l = sma(df["close"], t.ma_short), sma(df["close"], t.ma_long)
+    tail_df = df.iloc[-need:]
+    last = tail_df.iloc[-1]
+    ma_s, ma_l = sma(tail_df["close"], t.ma_short), sma(tail_df["close"], t.ma_long)
 
     # 1. liquidity
-    avg_turn = _num(df["turnover"].rolling(lq.turnover_window).mean().iloc[-1])
+    avg_turn = _num(tail_df["turnover"].rolling(lq.turnover_window).mean().iloc[-1])
     m["avg_turnover_20"] = avg_turn if avg_turn is not None else float("nan")
     checks["liquidity"] = avg_turn is not None and avg_turn >= lq.min_avg_turnover
 
@@ -102,40 +104,50 @@ def evaluate_stock(
     m.update(close=c, ma20=s or float("nan"), ma60=l or float("nan"))
     checks["trend"] = None not in (s, l, s_prev) and c > s > l and s > s_prev
 
-    # 4. relative strength
-    ret = _num(pct_return(df["close"], t.return_window).iloc[-1])
+    # 4. relative strength + medium-term (60d) momentum for multi-factor ranking
+    ret = _num(pct_return(tail_df["close"], t.return_window).iloc[-1])
+    ret_mid = _num(pct_return(tail_df["close"], t.mid_return_window).iloc[-1])
     m["ret20"] = ret if ret is not None else float("nan")
+    m["ret60"] = ret_mid if ret_mid is not None else float("nan")
     checks["rel_strength"] = ret is not None and ret > index_ret20
 
     # 5. prior-10d consolidation amplitude (excludes today's breakout bar)
-    amp = _num(amplitude(df, t.amplitude_window).iloc[-1])
+    amp = _num(amplitude(tail_df, t.amplitude_window).iloc[-1])
     m["amp10"] = amp if amp is not None else float("nan")
     checks["amplitude"] = amp is not None and amp <= t.max_amplitude
 
-    # 6 & 7. institutional chips
+    # 6 & 7. institutional chips (combined hard gate + separate foreign/trust metrics for scoring)
     if inst is None or len(inst) < ch.window:
         notes.append("inst_missing")
     else:
         tail = inst.iloc[-ch.window:]
-        net = tail["foreign_net"] + tail["trust_net"]
-        vol = df["volume"].iloc[-ch.window:].sum()
+        f_net = tail["foreign_net"]
+        t_net = tail["trust_net"]
+        net = f_net + t_net
+        vol = tail_df["volume"].iloc[-ch.window:].sum()
         days = int((net > 0).sum())
+        f_days = int((f_net > 0).sum())
+        t_days = int((t_net > 0).sum())
         ratio = float(net.sum() / vol) if vol > 0 else float("nan")
+        f_ratio = float(f_net.sum() / vol) if vol > 0 else float("nan")
+        t_ratio = float(t_net.sum() / vol) if vol > 0 else float("nan")
         m["chip_buy_days"], m["chip_ratio"] = days, ratio
+        m["foreign_buy_days"], m["trust_buy_days"] = f_days, t_days
+        m["foreign_ratio"], m["trust_ratio"] = f_ratio, t_ratio
         checks["chip_days"] = days >= ch.min_buy_days
         checks["chip_ratio"] = (not pd.isna(ratio)) and ratio >= ch.min_net_buy_ratio
 
     # 8, 9, 10. Mode A (Breakout) vs Mode B (Pullback to 20MA support)
-    ph = _num(prior_high(df, bo.high_window).iloc[-1])
-    pch20 = _num(prior_close_high(df, bo.close_high_window).iloc[-1])
+    ph = _num(prior_high(tail_df, bo.high_window).iloc[-1])
+    pch20 = _num(prior_close_high(tail_df, bo.close_high_window).iloc[-1])
     m["prior_high"] = ph if ph is not None else float("nan")
     m["prior_close_high20"] = pch20 if pch20 is not None else float("nan")
 
-    pv = _num(prior_avg_volume(df, bo.volume_window).iloc[-1])
+    pv = _num(prior_avg_volume(tail_df, bo.volume_window).iloc[-1])
     vol_now = float(last["volume"])
     m["vol_ratio"] = vol_now / pv if pv else float("nan")
 
-    cp = _num(close_position(df).iloc[-1])
+    cp = _num(close_position(tail_df).iloc[-1])
     m["close_pos"] = cp if cp is not None else float("nan")
     is_red = c > float(last["open"])
 
@@ -151,10 +163,10 @@ def evaluate_stock(
         and 0.0 < dist_ma20 <= bo.pullback_max_dist_ma20
         and is_red
         and cp is not None
-        and cp >= 0.55
+        and cp >= bo.pullback_min_close_position
         and pv is not None
         and pv > 0
-        and vol_now >= 0.6 * pv
+        and vol_now >= bo.pullback_min_volume_multiple * pv
     )
 
     setup = "NONE"
@@ -177,6 +189,51 @@ def evaluate_stock(
     m["atr14"] = a if a is not None else float("nan")
     m["low"] = float(last["low"])
     return StockResult(code, checks, m, notes, ex_div_within_window, setup_type=setup)
+
+
+def score_stock_results(results: list[StockResult], cfg: Config) -> dict[str, float]:
+    """Compute cross-sectional multi-factor score (0~100) across evaluated stocks.
+
+    Factors (all higher-is-better percentile ranks):
+      - revenue_yoy   (weight: cfg.scoring.weight_revenue)
+      - ret60         (weight: cfg.scoring.weight_ret60)
+      - foreign_ratio (weight: cfg.scoring.weight_foreign)
+      - trust_ratio   (weight: cfg.scoring.weight_trust)
+    Mutates `r.metrics["composite_score"]` in place and returns `{code: score}`.
+    """
+    if not results:
+        return {}
+    sc = cfg.scoring
+    weights = [
+        ("revenue_yoy", sc.weight_revenue),
+        ("ret60", sc.weight_ret60),
+        ("foreign_ratio", sc.weight_foreign),
+        ("trust_ratio", sc.weight_trust),
+    ]
+    total_w = sum(w for _, w in weights if w > 0)
+    if total_w <= 0:
+        return {r.code: 0.0 for r in results}
+
+    rows = {
+        r.code: {k: r.metrics.get(k, float("nan")) for k, _ in weights}
+        for r in results
+    }
+    frame = pd.DataFrame.from_dict(rows, orient="index")
+    pct_frame = pd.DataFrame(0.0, index=frame.index, columns=frame.columns)
+    for col, w in weights:
+        if w <= 0:
+            continue
+        valid = frame[col].dropna()
+        if not valid.empty:
+            pct_frame.loc[valid.index, col] = valid.rank(pct=True)
+
+    scores: dict[str, float] = {}
+    for r in results:
+        val = sum(w * float(pct_frame.at[r.code, col]) for col, w in weights if w > 0)
+        score_100 = round((val / total_w) * 100.0, 4)
+        r.metrics["composite_score"] = score_100
+        scores[r.code] = score_100
+    return scores
 
 
 def funnel(results: list[StockResult]) -> list[tuple[str, int]]:

@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pandas as pd
+
 from .config import Config
 from .exit_machine import ClosedTrade, Position, PositionEvent, bar_input_from_df, step_position
 from .market_filter import market_state
-from .screener import evaluate_stock
+from .screener import StockResult, evaluate_stock, score_stock_results
 from .sizing import Held, gap_ok, initial_stop, plan_entry
 
 
@@ -25,6 +27,18 @@ class PendingSignal:
     atr14: float
     stop: float
     ret20: float
+    score: float = 0.0
+
+
+def _revenue_yoy_as_of(u, code: str, dt) -> float | None:
+    """Point-in-time revenue YoY on `dt` if series exists, else static fallback."""
+    series_map = getattr(u, "revenue_yoy_series", None)
+    if series_map and code in series_map:
+        s = series_map[code].loc[:dt]
+        if s.empty or pd.isna(s.iloc[-1]):
+            return None
+        return float(s.iloc[-1])
+    return u.revenue_yoy.get(code)
 
 
 @dataclass(frozen=True)
@@ -53,6 +67,7 @@ def run_backtest(u, cfg: Config, start_idx: int | None = None) -> BacktestResult
     dates = u.index.index
     warmup = max(
         cfg.trend.ma_long + 1,
+        cfg.trend.mid_return_window + 1,
         cfg.market_filter.ma_window + 1,
         cfg.liquidity.turnover_window,
         cfg.breakout.high_window + 1,
@@ -165,31 +180,39 @@ def run_backtest(u, cfg: Config, start_idx: int | None = None) -> BacktestResult
         idx_t = u.index.loc[:dt]
         ms = market_state(idx_t, cfg)
         if ms.allow_new_entries:
-            next_sigs: list[PendingSignal] = []
+            eval_results: list[StockResult] = []
             for code, full_df in u.prices.items():
-                if code in positions or code in dispositions:
+                if code in dispositions:
                     continue
                 df_t = full_df.loc[:dt]
                 if df_t.empty or df_t.index[-1] != dt:
                     continue
                 inst_t = u.inst[code].loc[:dt] if code in u.inst else None
-                res = evaluate_stock(
-                    code, df_t, ms.ret20, inst_t, u.revenue_yoy.get(code), cfg
-                )
-                if res.passed:
-                    stop = initial_stop(
-                        res.metrics["close"], res.metrics["atr14"],
-                        res.metrics["low"], res.metrics["ma20"], cfg,
+                eval_results.append(
+                    evaluate_stock(
+                        code, df_t, ms.ret20, inst_t,
+                        _revenue_yoy_as_of(u, code, dt), cfg,
                     )
-                    next_sigs.append(PendingSignal(
-                        code=code,
-                        signal_date=dt_str,
-                        prev_close=res.metrics["close"],
-                        atr14=res.metrics["atr14"],
-                        stop=stop,
-                        ret20=res.metrics["ret20"],
-                    ))
-            next_sigs.sort(key=lambda s: (-s.ret20, s.code))
+                )
+            score_stock_results(eval_results, cfg)
+            next_sigs: list[PendingSignal] = []
+            for res in eval_results:
+                if res.code in positions or not res.passed:
+                    continue
+                stop = initial_stop(
+                    res.metrics["close"], res.metrics["atr14"],
+                    res.metrics["low"], res.metrics["ma20"], cfg,
+                )
+                next_sigs.append(PendingSignal(
+                    code=res.code,
+                    signal_date=dt_str,
+                    prev_close=res.metrics["close"],
+                    atr14=res.metrics["atr14"],
+                    stop=stop,
+                    ret20=res.metrics["ret20"],
+                    score=res.metrics.get("composite_score", 0.0),
+                ))
+            next_sigs.sort(key=lambda s: (-s.score, s.code))
             pending = next_sigs
 
     final_eq = curve[-1].equity if curve else cash

@@ -251,9 +251,9 @@ export async function diagnoseStockOnDemand(
     holdPnlPct = close / item.avgPrice - 1;
     const baseRisk = Math.max(item.avgPrice * 0.04, 2 * atr);
     if (close - item.avgPrice >= baseRisk) {
-      holdStop = Math.max(holdStop, floorTwTick(item.avgPrice * 1.005));
+      holdStop = Math.max(holdStop, floorTwTick(item.avgPrice * 1.01));
     }
-    if (holdPnlPct > 0.2) {
+    if (holdPnlPct > 0.3) {
       holdStop = Math.max(holdStop, floorTwTick(Math.max(ma5, close * 0.93)));
     }
   }
@@ -309,7 +309,7 @@ export async function diagnoseStockOnDemand(
       verdictTone = "sell";
       summary = `目前收盤 ${close.toFixed(2)} 已跌破月線或動態防守價 ${holdStop.toFixed(2)}（帳面 ${(holdPnlPct * 100).toFixed(1)}%）。`;
       actionPlan = `建議嚴守紀律於反彈或次日開盤執行停損/停利出場，收回資金保護本金。`;
-    } else if (holdPnlPct >= 0.1 && close < ma10) {
+    } else if (holdPnlPct >= 0.08 && holdPnlPct <= 0.3 && close < ma10) {
       verdictBadge = "🟡 跌破10MA建議減碼一半";
       verdictTone = "warn";
       summary = `帳面獲利 ${(holdPnlPct * 100).toFixed(1)}% 但短線跌破 10MA (${ma10.toFixed(2)})。`;
@@ -358,35 +358,44 @@ export async function diagnoseStockOnDemand(
 
 請只回傳 JSON 格式：{"badge":"簡短結論(如🟢 續抱上移停損 / 🟢 可限價布局 / 🟡 等拉回月線 / 🔴 破線建議停損)","tone":"buy或hold或warn或sell","summary":"60字內技術與籌碼風險綜合分析","action_plan":"60字內具體操作價位與紀律建議"}`;
 
-      const gRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(
-          geminiApiKey.trim()
-        )}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              responseMimeType: "application/json",
-              temperature: 0.15,
-            },
-          }),
-        }
-      );
-      if (gRes.ok) {
-        const gData = await gRes.json();
-        const rawText =
-          gData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-        const parsed = JSON.parse(rawText);
-        if (parsed.badge && parsed.summary && parsed.action_plan) {
-          verdictBadge = String(parsed.badge);
-          if (["buy", "hold", "warn", "sell"].includes(parsed.tone)) {
-            verdictTone = parsed.tone;
+      const models = [
+        "gemini-4-neon",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash",
+      ];
+      for (const modelName of models) {
+        const gRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(
+            geminiApiKey.trim()
+          )}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }] }],
+              generationConfig: {
+                responseMimeType: "application/json",
+                temperature: 0.15,
+              },
+            }),
           }
-          summary = String(parsed.summary);
-          actionPlan = String(parsed.action_plan);
-          aiSource = "Gemini 3.8 AI 深度診斷";
+        );
+        if (gRes.ok) {
+          const gData = await gRes.json();
+          const rawText =
+            gData?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+          const parsed = JSON.parse(rawText);
+          if (parsed.badge && parsed.summary && parsed.action_plan) {
+            verdictBadge = String(parsed.badge);
+            if (["buy", "hold", "warn", "sell"].includes(parsed.tone)) {
+              verdictTone = parsed.tone;
+            }
+            summary = String(parsed.summary);
+            actionPlan = String(parsed.action_plan);
+            aiSource = `${modelName} AI 深度診斷`;
+            break;
+          }
         }
       }
     } catch {

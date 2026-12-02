@@ -220,9 +220,11 @@ def step_position(pos: Position, bar: BarInput, cfg: Config) -> StepOutcome:
 
 def bar_input_from_df(df: pd.DataFrame, entry_date: str, cfg: Config) -> BarInput:
     """Build BarInput for df's last row (as_of) using adjusted prices."""
-    ma5_s = sma(df["close"], cfg.exit.trail_ma)
-    ma10_s = sma(df["close"], cfg.exit.reduce_ma)
-    last = df.iloc[-1]
+    win = max(cfg.exit.trail_ma, cfg.exit.reduce_ma) + 1
+    tail = df.iloc[-win:]
+    ma5_s = sma(tail["close"], cfg.exit.trail_ma)
+    ma10_s = sma(tail["close"], cfg.exit.reduce_ma)
+    last = tail.iloc[-1]
     dt_str = str(df.index[-1].date()) if hasattr(df.index[-1], "date") else str(df.index[-1])
     hold_days = int((df.index > pd.Timestamp(entry_date)).sum())
     m5 = None if pd.isna(ma5_s.iloc[-1]) else float(ma5_s.iloc[-1])

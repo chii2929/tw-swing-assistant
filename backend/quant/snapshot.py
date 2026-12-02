@@ -170,9 +170,13 @@ def build_snapshot(
             chart_codes.add(r.code)
             actionable_items.append(item)
 
-    # Sort actionable: BUY first, then relative strength ret20 descending
+    # Sort actionable: BUY first, then multi-factor composite_score descending
     actionable_items.sort(
-        key=lambda x: (0 if x["verdict"] == "BUY" else 1, -x["metrics"].get("ret20", 0.0))
+        key=lambda x: (
+            0 if x["verdict"] == "BUY" else 1,
+            -x["metrics"].get("composite_score", x["metrics"].get("ret20", 0.0)),
+            x["code"],
+        )
     )
     buy_only = [x for x in actionable_items if x["verdict"] == "BUY"]
 

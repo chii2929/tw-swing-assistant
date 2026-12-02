@@ -77,7 +77,11 @@ def execute_daily(
     else:
         u = make_backtest_universe()
 
-    llm = make_gemini_callable(gemini_key, cfg.ai.model) if (use_live and gemini_key) else None
+    llm = (
+        make_gemini_callable(gemini_key, cfg.ai.model, fallback_models=cfg.ai.fallback_models)
+        if (use_live and gemini_key)
+        else None
+    )
     news_fn = (
         (lambda code, name, as_of: fetch_google_news(f"{code} {name} 台股", as_of, cfg))
         if use_live

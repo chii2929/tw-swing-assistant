@@ -37,6 +37,7 @@ class LiveUniverse:
     industry: dict[str, str]
     names: dict[str, str]
     index: pd.DataFrame
+    revenue_yoy_series: dict[str, pd.Series] = field(default_factory=dict)
     stock_directory: dict[str, list[str]] = field(default_factory=dict)
     etf_prices: dict[str, float] = field(default_factory=lambda: {"006208": 114.55, "00631L": 238.40})
     dispositions: set[str] = field(default_factory=set)
@@ -110,6 +111,45 @@ def compute_announced_revenue_yoy(rev_df: pd.DataFrame, as_of: str) -> Optional[
     if prev.empty or float(prev.iloc[-1]["revenue"]) <= 0:
         return None
     return float(latest["revenue"]) / float(prev.iloc[-1]["revenue"]) - 1.0
+
+
+def build_announced_revenue_series(rev_df: pd.DataFrame, index: pd.DatetimeIndex) -> pd.Series:
+    """Build daily point-in-time revenue YoY series aligned to `index` (rule 3, zero lookahead).
+
+    Month (Y, M) revenue takes effect on the 10th of month M+1 (or Y+1 Jan 10 for Dec).
+    """
+    out = pd.Series(float("nan"), index=index, dtype=float)
+    if rev_df is None or rev_df.empty or index.empty:
+        return out
+
+    df = rev_df.sort_values(["revenue_year", "revenue_month"]).copy()
+    rev_lookup = {
+        (int(r["revenue_year"]), int(r["revenue_month"])): float(r["revenue"])
+        for _, r in df.iterrows()
+        if pd.notna(r.get("revenue"))
+    }
+    has_yoy_col = "revenue_year_on_year" in df.columns
+    events: dict[pd.Timestamp, float] = {}
+    for _, r in df.iterrows():
+        yr = int(r["revenue_year"])
+        mo = int(r["revenue_month"])
+        ann_dt = pd.Timestamp(date(yr + 1, 1, 10) if mo == 12 else date(yr, mo + 1, 10))
+        yoy_val: Optional[float] = None
+        if has_yoy_col and pd.notna(r.get("revenue_year_on_year")):
+            yoy_val = float(r["revenue_year_on_year"]) / 100.0
+        else:
+            prev_rev = rev_lookup.get((yr - 1, mo))
+            cur_rev = rev_lookup.get((yr, mo))
+            if prev_rev is not None and prev_rev > 0 and cur_rev is not None:
+                yoy_val = cur_rev / prev_rev - 1.0
+        if yoy_val is not None:
+            events[ann_dt] = yoy_val
+
+    if not events:
+        return out
+    step = pd.Series(events).sort_index()
+    combined = step.reindex(index.union(step.index).sort_values()).ffill()
+    return combined.reindex(index)
 
 
 def parse_price_frame(raw_df: pd.DataFrame, div_df: Optional[pd.DataFrame] = None) -> pd.DataFrame:
@@ -205,8 +245,9 @@ def fetch_live_universe(
 ) -> LiveUniverse:
     """Fetch Taiwan market universe from FinMind + optional Yahoo midday live bar."""
     end_dt = date.fromisoformat(as_of) if as_of else datetime.now().date()
-    start_dt = end_dt - timedelta(days=160)
-    rev_start = (end_dt - timedelta(days=430)).isoformat()
+    lookback_days = max(160, cfg.evaluation.backtest_lookback_days)
+    start_dt = end_dt - timedelta(days=lookback_days)
+    rev_start = (end_dt - timedelta(days=lookback_days + 400)).isoformat()
     s_str, e_str = start_dt.isoformat(), end_dt.isoformat()
 
     with httpx.Client(timeout=25.0) as client:
@@ -264,6 +305,7 @@ def fetch_live_universe(
         prices: dict[str, pd.DataFrame] = {}
         inst: dict[str, pd.DataFrame] = {}
         rev_yoy: dict[str, float] = {}
+        rev_yoy_series: dict[str, pd.Series] = {}
         industry: dict[str, str] = {}
         names: dict[str, str] = {}
 
@@ -276,13 +318,9 @@ def fetch_live_universe(
             px_raw = finmind_get("TaiwanStockPrice", s_str, e_str, code, token=token, client=client)
             if px_raw.empty or len(px_raw) < 62:
                 continue
-            # Lazy 2-stage fetch: only query dividend/chip/revenue if liquidity & rough trend are viable
-            recent_turn = px_raw["Trading_money"].astype(float).tail(20).mean()
-            closes_raw = px_raw["close"].astype(float)
-            if recent_turn < cfg.liquidity.min_avg_turnover * 0.8:
-                prices[code] = parse_price_frame(px_raw)
-                continue
-            if float(closes_raw.iloc[-1]) < float(closes_raw.tail(60).mean()) * 0.92:
+            # Only skip illiquid stocks that never reached 80% of turnover floor across window
+            max_turn20 = px_raw["Trading_money"].astype(float).rolling(20).mean().max()
+            if pd.isna(max_turn20) or float(max_turn20) < cfg.liquidity.min_avg_turnover * 0.8:
                 prices[code] = parse_price_frame(px_raw)
                 continue
 
@@ -294,11 +332,12 @@ def fetch_live_universe(
 
             inst_raw = finmind_get(
                 "TaiwanStockInstitutionalInvestorsBuySell",
-                (end_dt - timedelta(days=20)).isoformat(), e_str, code, token=token, client=client,
+                s_str, e_str, code, token=token, client=client,
             )
             inst[code] = parse_institutional_frame(inst_raw, px_df.index)
 
             rev_raw = finmind_get("TaiwanStockMonthRevenue", rev_start, e_str, code, token=token, client=client)
+            rev_yoy_series[code] = build_announced_revenue_series(rev_raw, px_df.index)
             yoy = compute_announced_revenue_yoy(rev_raw, trade_date)
             if yoy is not None:
                 rev_yoy[code] = yoy
@@ -307,6 +346,7 @@ def fetch_live_universe(
         prices=prices,
         inst=inst,
         revenue_yoy=rev_yoy,
+        revenue_yoy_series=rev_yoy_series,
         industry=industry,
         names=names,
         index=index_df,

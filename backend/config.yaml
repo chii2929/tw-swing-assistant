@@ -13,6 +13,7 @@ trend:
   ma_short: 20
   ma_long: 60
   return_window: 20
+  mid_return_window: 60
   amplitude_window: 10
   max_amplitude: 0.15
 
@@ -29,6 +30,14 @@ breakout:
   min_close_position: 0.70
   enable_pullback: true
   pullback_max_dist_ma20: 0.035
+  pullback_min_close_position: 0.55
+  pullback_min_volume_multiple: 0.60
+
+scoring:
+  weight_revenue: 2.0
+  weight_ret60: 1.0
+  weight_foreign: 1.0
+  weight_trust: 1.0
 
 risk:
   max_risk_per_trade: 0.015
@@ -41,9 +50,9 @@ risk:
 
 exit:
   breakeven_r: 1.0
-  breakeven_buffer: 1.005
-  reduce_profit_min: 0.10
-  reduce_profit_max: 0.20
+  breakeven_buffer: 1.01
+  reduce_profit_min: 0.08
+  reduce_profit_max: 0.30
   reduce_ma: 10
   trail_ma: 5
   trail_high_pct: 0.93
@@ -52,12 +61,16 @@ exit:
 
 fees:
   rate: 0.001425
-  discount: 0.6
+  discount: 0.28
   min_fee: 20
   sell_tax: 0.003
 
 ai:
-  model: "gemini-3.8-flash"
+  model: "gemini-4-neon"
+  fallback_models:
+    - "gemini-4-hydrogen"
+    - "gemini-3.8-flash"
+    - "gemini-3.7-flash"
   news_lookback_days: 7
   max_news_items: 8
   max_retries: 2
@@ -72,6 +85,7 @@ global_market:
 
 evaluation:
   trading_days_per_year: 252
+  backtest_lookback_days: 1100
   risk_free_rate: 0.015
   mc_simulations: 1000
   mc_seed: 42

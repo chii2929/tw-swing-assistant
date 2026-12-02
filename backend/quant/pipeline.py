@@ -13,7 +13,7 @@ from .exit_machine import (Position, StepOutcome, apply_step_db, bar_input_from_
 from .global_market import GlobalMarketAssessment, GlobalMarketInput, assess_global_market
 from .market_filter import MarketState, market_state
 from .news import NewsItem, make_mock_news
-from .screener import StockResult, evaluate_stock, funnel
+from .screener import StockResult, evaluate_stock, funnel, score_stock_results
 from .sizing import EntryPlan, Held, initial_stop, plan_entry
 
 
@@ -48,8 +48,12 @@ def run_screen(u, cfg: Config, held: list[Held] | None = None,
         results.append(evaluate_stock(
             code, df, ms.ret20, u.inst.get(code), u.revenue_yoy.get(code), cfg,
             ex_div_within_window=code in ex_div))
+    score_stock_results(results, cfg)
     cands = []
-    passed_all = [x for x in results if x.passed]
+    passed_all = sorted(
+        [x for x in results if x.passed],
+        key=lambda x: (-x.metrics.get("composite_score", 0.0), x.code),
+    )
     if ms.allow_new_entries:
         for r in passed_all:
             stop = initial_stop(r.metrics["close"], r.metrics["atr14"], r.metrics["low"],

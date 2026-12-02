@@ -2,6 +2,7 @@ import pandas as pd
 import pytest
 
 from quant.finmind_client import (
+    build_announced_revenue_series,
     compute_announced_revenue_yoy,
     parse_institutional_frame,
     parse_price_frame,
@@ -21,6 +22,13 @@ def test_revenue_announcement_cutoff_prevents_lookahead():
     assert compute_announced_revenue_yoy(rev_df, "2026-11-05") == pytest.approx(0.20)
     # On 2026-11-10, Oct revenue becomes visible -> +50%
     assert compute_announced_revenue_yoy(rev_df, "2026-11-10") == pytest.approx(0.50)
+
+    idx = pd.to_datetime(["2026-10-09", "2026-11-05", "2026-11-10", "2026-11-20"])
+    ser = build_announced_revenue_series(rev_df, idx)
+    assert pd.isna(ser.loc["2026-10-09"])
+    assert ser.loc["2026-11-05"] == pytest.approx(0.20)
+    assert ser.loc["2026-11-10"] == pytest.approx(0.50)
+    assert ser.loc["2026-11-20"] == pytest.approx(0.50)
 
 
 def test_finmind_price_and_inst_parsers():

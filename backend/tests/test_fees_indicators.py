@@ -6,19 +6,20 @@ from quant.indicators import adjust_prices, atr, close_position, prior_avg_volum
 
 
 def test_fee_golden(cfg):
-    assert broker_fee(100_000, cfg.fees) == 86  # 85.5 -> 86
-    assert broker_fee(110_000, cfg.fees) == 94  # 94.05
+    assert broker_fee(100_000, cfg.fees) == 40  # 100000 * 0.001425 * 0.28 = 39.9 -> 40
+    assert broker_fee(110_000, cfg.fees) == 44  # 110000 * 0.001425 * 0.28 = 43.89 -> 44
     assert sell_tax(110_000, cfg.fees) == 330
 
 
 def test_min_fee_applies(cfg):
     assert broker_fee(1_000, cfg.fees) == 20
+    assert broker_fee(30_000, cfg.fees) == 20   # 30000 * 0.001425 * 0.28 = 11.97 -> min_fee 20
 
 
 def test_round_trip_golden(cfg):
     p = round_trip_pnl(100, 110, 1000, cfg.fees)
-    assert (p.gross, p.buy_fee, p.sell_fee, p.tax) == (10_000, 86, 94, 330)
-    assert p.net == 9_490
+    assert (p.gross, p.buy_fee, p.sell_fee, p.tax) == (10_000, 40, 44, 330)
+    assert p.net == 9_586
 
 
 def test_atr_constant_range():

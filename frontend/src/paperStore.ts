@@ -74,10 +74,10 @@ export async function savePaperPortfolio(data: PaperPortfolioData): Promise<void
   });
 }
 
-// Exact Taiwan fee/tax rules matching backend/quant/fees.py
+// Exact Taiwan fee/tax rules matching backend/quant/fees.py (Cathay 28% fee discount)
 export function brokerFee(amount: number): number {
   if (amount <= 0) return 0;
-  return Math.max(20, Math.floor(amount * 0.001425 * 0.6 + 0.5));
+  return Math.max(20, Math.floor(amount * 0.001425 * 0.28 + 0.5));
 }
 
 export function sellTax(amount: number): number {
@@ -173,10 +173,10 @@ export function evaluatePaperPosition(
   let recStop = pos.current_stop;
   const riskUnit = pos.entry_price - pos.initial_stop;
   if (riskUnit > 0 && currentPrice - pos.entry_price >= riskUnit) {
-    recStop = Math.max(recStop, Number((pos.entry_price * 1.005).toFixed(2)));
+    recStop = Math.max(recStop, Number((pos.entry_price * 1.01).toFixed(2)));
   }
   const peakProfit = Math.max(currentPrice, peakHigh) / pos.entry_price - 1;
-  if (peakProfit > 0.2) {
+  if (peakProfit > 0.3) {
     const trailHigh = peakHigh * 0.93;
     const ma5 = latest?.ma5 ?? trailHigh;
     recStop = Math.max(recStop, Number(Math.max(ma5, trailHigh).toFixed(2)));
@@ -195,13 +195,13 @@ export function evaluatePaperPosition(
     actionTone = "warn";
   } else if (
     !pos.partial_exit_done &&
-    profitPct >= 0.1 &&
-    profitPct <= 0.2 &&
+    profitPct >= 0.08 &&
+    profitPct <= 0.3 &&
     latest?.ma10 !== null &&
     latest?.ma10 !== undefined &&
     currentPrice < latest.ma10
   ) {
-    actionBadge = "獲利 10~20% 跌破 10MA（建議減碼一半）";
+    actionBadge = "獲利 8~30% 跌破 10MA（建議減碼一半）";
     actionTone = "warn";
   } else if (recStop > pos.current_stop) {
     actionBadge = `達標可上移停損至 ${recStop.toFixed(2)}`;

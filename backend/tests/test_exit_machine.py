@@ -32,12 +32,12 @@ def _pos(shares=200, entry=100.0, stop=95.0, **kw) -> Position:
     [
         # Normal hold: +2% day 3 -> no exit, stop stays 95
         (BarInput("2026-11-04", 101, 103, 100.5, 102, 100, 99, 3), None, 0, 95.0),
-        # 1R breakeven: entry=100, stop=95 => 1R=5 => close=105 -> stop=100.5
-        (BarInput("2026-11-05", 103, 105.5, 102.5, 105, 102, 100, 4), "BREAKEVEN_STOP", 0, 100.5),
-        # >20% wave trail: close=125, high=130, ma5=118 => max(118, 130*0.93=120.9) = 120.9
-        (BarInput("2026-11-10", 121, 130, 120, 125, 118, 112, 6), "TRAIL_STOP", 0, 120.9),
-        # >20% wave trail where 5MA wins: high=122 (122*0.93=113.46), ma5=118 -> 118.0
-        (BarInput("2026-11-10", 120, 122, 119, 121, 118, 112, 6), "TRAIL_STOP", 0, 118.0),
+        # 1R breakeven: entry=100, stop=95 => 1R=5 => close=105 -> stop=101.0 (1.01 buffer covers fees+tax)
+        (BarInput("2026-11-05", 103, 105.5, 102.5, 105, 102, 100, 4), "BREAKEVEN_STOP", 0, 101.0),
+        # >30% wave trail: close=135, high=140, ma5=125 => max(125, 140*0.93=130.2) = 130.2
+        (BarInput("2026-11-10", 131, 140, 130, 135, 125, 118, 6), "TRAIL_STOP", 0, 130.2),
+        # >30% wave trail where 5MA wins: high=132 (132*0.93=122.76), ma5=126 -> 126.0
+        (BarInput("2026-11-10", 130, 132, 129, 131, 126, 118, 6), "TRAIL_STOP", 0, 126.0),
         # Time stop: day 7, profit +2.9% (< 3%) -> full exit
         (BarInput("2026-11-12", 102, 103, 101.5, 102.9, 102, 101, 7), "TIME_STOP", 200, None),
         # Day 7 with exact +3.0% profit -> NO time stop
@@ -81,13 +81,13 @@ def test_same_day_priority_stop_beats_time_stop(cfg):
 def test_partial_exit_once_and_odd_lot_fee_conservation(cfg):
     # 155 odd-lot shares @ 100 -> initial buy fee = max(20, round(15500 * 0.000855=13.25)) = 20
     p0 = _pos(shares=155, entry=100.0, stop=95.0)
-    # Profit +14% (114.0), below ma10=115.0 -> sell 77 shares, keep 78, ALSO >1R so stop -> 100.5
+    # Profit +14% (114.0), below ma10=115.0 -> sell 77 shares, keep 78, ALSO >1R so stop -> 101.0
     b1 = BarInput("2026-11-06", 115, 116, 113.5, 114.0, ma5=114.5, ma10=115.0, hold_days=4)
     o1 = step_position(p0, b1, cfg)
     assert o1.position is not None
     assert o1.position.shares == 78
     assert o1.position.partial_exit_done is True
-    assert o1.position.current_stop == pytest.approx(100.5)
+    assert o1.position.current_stop == pytest.approx(101.0)
     assert [e.event_type for e in o1.events] == ["PARTIAL_EXIT", "BREAKEVEN_STOP"]
 
     # Next day still +12% and below ma10 -> MUST NOT partial-exit a second time
@@ -138,3 +138,31 @@ def test_db_lifecycle_preserves_events_after_close(cfg):
     assert ev_types == ["ENTRY", "PARTIAL_EXIT", "BREAKEVEN_STOP", "STOP_LOSS"]
     trades = conn.execute("SELECT exit_reason, shares FROM closed_trades_history ORDER BY id").fetchall()
     assert [(t["exit_reason"], t["shares"]) for t in trades] == [("PARTIAL_EXIT", 50), ("STOP_LOSS", 50)]
+
+
+def test_widened_partial_exit_boundaries_8_to_30_pct(cfg):
+    # +7.9% below 10MA -> below 8% floor, no partial exit
+    o_low = step_position(
+        _pos(shares=100, entry=100.0, stop=95.0),
+        BarInput("2026-11-05", 108.5, 109.0, 107.5, 107.9, ma5=108.5, ma10=108.5, hold_days=3),
+        cfg,
+    )
+    assert o_low.closed_trades == []
+    assert o_low.position is not None and o_low.position.shares == 100
+
+    # +8.0% below 10MA -> exact lower boundary triggers PARTIAL_EXIT
+    o_min = step_position(
+        _pos(shares=100, entry=100.0, stop=95.0),
+        BarInput("2026-11-05", 108.5, 109.0, 107.5, 108.0, ma5=108.5, ma10=108.5, hold_days=3),
+        cfg,
+    )
+    assert len(o_min.closed_trades) == 1 and o_min.closed_trades[0].exit_reason == "PARTIAL_EXIT"
+    assert o_min.position is not None and o_min.position.shares == 50
+
+    # +28.0% below 10MA -> inside widened 8%~30% window, triggers PARTIAL_EXIT
+    o_high = step_position(
+        _pos(shares=100, entry=100.0, stop=95.0),
+        BarInput("2026-11-05", 129.0, 129.5, 127.5, 128.0, ma5=129.0, ma10=129.0, hold_days=5),
+        cfg,
+    )
+    assert len(o_high.closed_trades) == 1 and o_high.closed_trades[0].exit_reason == "PARTIAL_EXIT"

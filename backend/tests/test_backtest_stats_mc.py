@@ -1,5 +1,6 @@
 from copy import deepcopy
 
+import pandas as pd
 import pytest
 
 from quant.backtest import EquityPoint, run_backtest
@@ -105,3 +106,36 @@ def test_stats_montecarlo_and_health_lights(cfg):
         cfg,
     )
     assert empty_hl.overall == "GRAY"
+
+
+def test_backtest_respects_point_in_time_revenue_series_no_lookahead(cfg):
+    n = 100
+    df, inst = make_wave_stock(n, signal_idx=80, post_returns=[0.05, 0.04], base=100.0)
+    sig_dt = df.index[80]
+
+    # Case 1: Latest end-of-period revenue_yoy is +40%, BUT on signal_idx=80 announced YoY was only +5% (<15%)
+    rev_ser_blocked = pd.Series(0.05, index=df.index)
+    rev_ser_blocked.loc[df.index > sig_dt] = 0.40  # future announcement after signal_idx!
+    u_blocked = MockUniverse(
+        prices={"3888": df},
+        inst={"3888": inst},
+        revenue_yoy={"3888": 0.40},
+        industry={"3888": "半導體"},
+        index=make_index(n=n),
+    )
+    u_blocked.revenue_yoy_series = {"3888": rev_ser_blocked}
+    bt_blocked = run_backtest(u_blocked, cfg)
+    assert bt_blocked.closed_trades == [] and bt_blocked.open_positions == []
+
+    # Case 2: Announced YoY on signal_idx=80 was already +25% (>=15%) -> enters cleanly on day 81
+    rev_ser_allowed = pd.Series(0.25, index=df.index)
+    u_allowed = MockUniverse(
+        prices={"3888": df},
+        inst={"3888": inst},
+        revenue_yoy={"3888": 0.25},
+        industry={"3888": "半導體"},
+        index=make_index(n=n),
+    )
+    u_allowed.revenue_yoy_series = {"3888": rev_ser_allowed}
+    bt_allowed = run_backtest(u_allowed, cfg)
+    assert len(bt_allowed.closed_trades) >= 1 or len(bt_allowed.open_positions) == 1

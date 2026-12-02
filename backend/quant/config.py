@@ -22,6 +22,7 @@ class TrendCfg(BaseModel):
     ma_short: int
     ma_long: int
     return_window: int
+    mid_return_window: int = 60
     amplitude_window: int
     max_amplitude: float
 
@@ -40,6 +41,15 @@ class BreakoutCfg(BaseModel):
     min_close_position: float
     enable_pullback: bool = True
     pullback_max_dist_ma20: float = 0.035
+    pullback_min_close_position: float = 0.55
+    pullback_min_volume_multiple: float = 0.60
+
+
+class ScoringCfg(BaseModel):
+    weight_revenue: float = 2.0
+    weight_ret60: float = 1.0
+    weight_foreign: float = 1.0
+    weight_trust: float = 1.0
 
 
 class RiskCfg(BaseModel):
@@ -73,6 +83,7 @@ class FeesCfg(BaseModel):
 
 class AICfg(BaseModel):
     model: str
+    fallback_models: list[str] = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash"]
     news_lookback_days: int
     max_news_items: int
     max_retries: int
@@ -89,6 +100,7 @@ class GlobalMarketCfg(BaseModel):
 
 class EvaluationCfg(BaseModel):
     trading_days_per_year: int
+    backtest_lookback_days: int = 1100
     risk_free_rate: float
     mc_simulations: int
     mc_seed: int
@@ -135,6 +147,7 @@ class Config(BaseModel):
     trend: TrendCfg
     chip: ChipCfg
     breakout: BreakoutCfg
+    scoring: ScoringCfg = ScoringCfg()
     risk: RiskCfg
     exit: ExitCfg
     fees: FeesCfg
