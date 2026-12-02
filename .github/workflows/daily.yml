@@ -94,6 +94,7 @@ jobs:
         with:
           name: sqlite-backup-${{ github.run_number }}
           path: backend/data/stock.db
+          if-no-files-found: ignore
           retention-days: 30
 
       - name: Build Frontend iPhone PWA
