@@ -67,6 +67,8 @@ def finmind_get(
     http = client or httpx.Client(timeout=25.0)
     try:
         resp = http.get(FINMIND_URL, params=params, headers=headers)
+        if resp.status_code in (402, 429):
+            return pd.DataFrame()
         resp.raise_for_status()
         payload = resp.json()
         rows = payload.get("data") or []

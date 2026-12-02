@@ -10,11 +10,12 @@ on:
   schedule:
     # Stage 0: Taiwan 08:23 (UTC 00:23) Mon-Fri — Pre-market order ticket (off-peak minute)
     - cron: "23 0 * * 1-5"
-    # Stage 1: Taiwan 12:51 (UTC 04:51) Mon-Fri — Intraday midday / pre-close (13:25) decision & push
+    # Stage 1 (Hourly Intraday): Taiwan 09:31, 10:31, 11:31, 12:51 Mon-Fri — Live intraday & Telegram push
+    - cron: "31 1 * * 1-5"
+    - cron: "31 2 * * 1-5"
+    - cron: "31 3 * * 1-5"
     - cron: "51 4 * * 1-5"
-    # Stage 2: Taiwan 15:41 (UTC 07:41) Mon-Fri — Price/Volume pre-screen (off-peak minute)
-    - cron: "41 7 * * 1-5"
-    # Stage 3: Taiwan 18:26 (UTC 10:26) Mon-Fri — Institutional chips final + Telegram push
+    # Stage 2: Taiwan 18:26 (UTC 10:26) Mon-Fri — Institutional chips final + Telegram push
     - cron: "26 10 * * 1-5"
   workflow_dispatch:
     inputs:
@@ -72,11 +73,8 @@ jobs:
           elif [ "${{ github.event.schedule }}" = "23 0 * * 1-5" ]; then
             echo "stage=morning" >> $GITHUB_OUTPUT
             echo "mode=auto" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event.schedule }}" = "51 4 * * 1-5" ]; then
+          elif [ "${{ github.event.schedule }}" = "31 1 * * 1-5" ] || [ "${{ github.event.schedule }}" = "31 2 * * 1-5" ] || [ "${{ github.event.schedule }}" = "31 3 * * 1-5" ] || [ "${{ github.event.schedule }}" = "51 4 * * 1-5" ]; then
             echo "stage=midday" >> $GITHUB_OUTPUT
-            echo "mode=auto" >> $GITHUB_OUTPUT
-          elif [ "${{ github.event.schedule }}" = "41 7 * * 1-5" ]; then
-            echo "stage=pre" >> $GITHUB_OUTPUT
             echo "mode=auto" >> $GITHUB_OUTPUT
           else
             echo "stage=final" >> $GITHUB_OUTPUT
