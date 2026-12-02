@@ -1,6 +1,12 @@
 name: Daily Taiwan Swing Assistant & PWA Deploy
 
 on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "README.md"
+      - ".agent/**"
   schedule:
     # Stage 0: Taiwan 08:23 (UTC 00:23) Mon-Fri — Pre-market order ticket (off-peak minute)
     - cron: "23 0 * * 1-5"
@@ -60,6 +66,9 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "stage=${{ inputs.stage || 'final' }}" >> $GITHUB_OUTPUT
             echo "mode=${{ inputs.mode || 'auto' }}" >> $GITHUB_OUTPUT
+          elif [ "${{ github.event_name }}" = "push" ]; then
+            echo "stage=pre" >> $GITHUB_OUTPUT
+            echo "mode=auto" >> $GITHUB_OUTPUT
           elif [ "${{ github.event.schedule }}" = "23 0 * * 1-5" ]; then
             echo "stage=morning" >> $GITHUB_OUTPUT
             echo "mode=auto" >> $GITHUB_OUTPUT
