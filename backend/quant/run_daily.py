@@ -58,19 +58,32 @@ def execute_daily(
 
     use_live = mode == "live" or (mode == "auto" and bool(finmind_token))
 
-    # Morning 08:30 pre-market push: reuse existing snapshot + refresh overnight US market if live
-    if stage == "morning" and out_file.exists():
-        snapshot = json.loads(out_file.read_text(encoding="utf-8"))
-        if use_live:
-            gm_live = assess_global_market(fetch_yahoo_global_market(), cfg)
-            snapshot["dashboard"]["global_market"] = asdict(gm_live)
-        snapshot["meta"]["stage"] = "morning"
-        out_file.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
-        should_notify = notify if notify is not None else True
-        if should_notify and tg_token and tg_chat:
-            msg = format_daily_telegram_message(snapshot, stage="morning")
-            send_telegram_message(tg_token, tg_chat, msg)
-        return snapshot
+    # Morning 08:23 pre-market push: fetch latest live deployed snapshot + refresh overnight US market
+    if stage == "morning":
+        snapshot = None
+        if prev_snapshot_url:
+            try:
+                r_prev = httpx.get(prev_snapshot_url, follow_redirects=True, timeout=15.0)
+                if r_prev.status_code == 200:
+                    cand_snap = r_prev.json()
+                    if not use_live or cand_snap.get("meta", {}).get("mode") == "LIVE":
+                        snapshot = cand_snap
+            except Exception:
+                snapshot = None
+        if snapshot is None and out_file.exists() and not use_live:
+            snapshot = json.loads(out_file.read_text(encoding="utf-8"))
+        if snapshot is not None:
+            if use_live:
+                gm_live = assess_global_market(fetch_yahoo_global_market(), cfg)
+                snapshot["dashboard"]["global_market"] = asdict(gm_live)
+            snapshot["meta"]["stage"] = "morning"
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+            should_notify = notify if notify is not None else True
+            if should_notify and tg_token and tg_chat:
+                msg = format_daily_telegram_message(snapshot, stage="morning")
+                send_telegram_message(tg_token, tg_chat, msg)
+            return snapshot
 
     if use_live:
         u = fetch_live_universe(cfg, token=finmind_token, include_intraday=(stage == "midday"))
