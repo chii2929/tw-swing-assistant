@@ -11,9 +11,11 @@ import pandas as pd
 
 from .config import Config
 from .global_market import GlobalMarketInput
-from .indicators import adjust_prices
+from .indicators import adjust_prices, atr
 
 FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
+TWSE_OPEN_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
+TPEX_OPEN_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
 EQUITY_CODE_RE = re.compile(r"^\d{4}$")
 
 # Curated TW50 + Mid100 + high-turnover swing universe (fits comfortably within FinMind free 600 req/hr)
@@ -38,6 +40,7 @@ class LiveUniverse:
     names: dict[str, str]
     index: pd.DataFrame
     revenue_yoy_series: dict[str, pd.Series] = field(default_factory=dict)
+    market_type: dict[str, str] = field(default_factory=dict)
     stock_directory: dict[str, list[str]] = field(default_factory=dict)
     etf_prices: dict[str, float] = field(default_factory=lambda: {"006208": 114.55, "00631L": 238.40})
     dispositions: set[str] = field(default_factory=set)
@@ -238,14 +241,123 @@ def fetch_yahoo_global_market(timeout: float = 8.0) -> GlobalMarketInput:
     )
 
 
+def _parse_open_float(val: object) -> float:
+    if val is None:
+        return 0.0
+    s = str(val).replace(",", "").replace("+", "").strip()
+    if not s or s in ("--", "---", "X", "N/A"):
+        return 0.0
+    try:
+        return float(s)
+    except Exception:
+        return 0.0
+
+
+def fetch_twse_tpex_audition_codes(
+    by_id: pd.DataFrame,
+    disp_codes: set[str],
+    cfg: Config,
+    limit: int,
+) -> list[str]:
+    """Two-stage full-market audition across 1,800+ TWSE & TPEX common stocks (0 FinMind quota).
+
+    1. Reserves up to `surge_fast_track_slots` for today's explosive red surge stocks (>= +4.5%).
+    2. Fills remaining slots up to `limit` with highest-turnover TWSE + TPEX liquid leaders.
+    3. Gracefully falls back to `PRIORITY_SWING_CODES` if official open APIs are unreachable.
+    """
+    surge_rows: list[tuple[float, str]] = []
+    liquid_rows: list[tuple[float, str]] = []
+    min_px = cfg.liquidity.min_price
+    min_turn = cfg.liquidity.min_avg_turnover * 0.8
+
+    def _consider(code: str, o: float, h: float, lo: float, c: float, chg: float, turn: float) -> None:
+        if not EQUITY_CODE_RE.match(code) or code in disp_codes or code not in by_id.index:
+            return
+        row_info = by_id.loc[code]
+        if isinstance(row_info, pd.DataFrame):
+            row_info = row_info.iloc[0]
+        mtype = str(row_info.get("type", "twse")).lower()
+        if mtype not in ("twse", "tpex"):
+            return
+        if c < min_px or turn < min_turn:
+            return
+        prev_c = c - chg
+        day_ret = (chg / prev_c) if prev_c > 0 else (c / o - 1.0 if o > 0 else 0.0)
+        cp = (c - lo) / (h - lo) if h > lo else (1.0 if day_ret >= 0.09 else 0.0)
+        if c > o and day_ret >= 0.045 and cp >= 0.75 and turn >= cfg.liquidity.min_avg_turnover:
+            surge_rows.append((turn, code))
+        liquid_rows.append((turn, code))
+
+    headers = {"User-Agent": "Mozilla/5.0"}
+    with httpx.Client(timeout=12.0, headers=headers, follow_redirects=True) as http:
+        try:
+            r_tw = http.get(TWSE_OPEN_URL)
+            if r_tw.status_code == 200:
+                for it in r_tw.json() or []:
+                    _consider(
+                        str(it.get("Code", "")).strip(),
+                        _parse_open_float(it.get("OpeningPrice")),
+                        _parse_open_float(it.get("HighestPrice")),
+                        _parse_open_float(it.get("LowestPrice")),
+                        _parse_open_float(it.get("ClosingPrice")),
+                        _parse_open_float(it.get("Change")),
+                        _parse_open_float(it.get("TradeValue")),
+                    )
+        except Exception:
+            pass
+
+        try:
+            r_tp = http.get(TPEX_OPEN_URL)
+            if r_tp.status_code == 200:
+                for it in r_tp.json() or []:
+                    _consider(
+                        str(it.get("SecuritiesCompanyCode", "")).strip(),
+                        _parse_open_float(it.get("Open")),
+                        _parse_open_float(it.get("High")),
+                        _parse_open_float(it.get("Low")),
+                        _parse_open_float(it.get("Close")),
+                        _parse_open_float(it.get("Change")),
+                        _parse_open_float(it.get("TransactionAmount") or it.get("TradingAmount")),
+                    )
+        except Exception:
+            pass
+
+    surge_rows.sort(key=lambda x: (-x[0], x[1]))
+    liquid_rows.sort(key=lambda x: (-x[0], x[1]))
+
+    selected: list[str] = []
+    seen: set[str] = set()
+    for _, code in surge_rows[: cfg.liquidity.surge_fast_track_slots]:
+        if code not in seen:
+            selected.append(code)
+            seen.add(code)
+
+    for _, code in liquid_rows:
+        if len(selected) >= limit:
+            break
+        if code not in seen:
+            selected.append(code)
+            seen.add(code)
+
+    for fb in PRIORITY_SWING_CODES:
+        if len(selected) >= limit:
+            break
+        if fb in by_id.index and fb not in seen and fb not in disp_codes:
+            selected.append(fb)
+            seen.add(fb)
+
+    return selected[:limit]
+
+
 def fetch_live_universe(
     cfg: Config,
     token: str = "",
     as_of: Optional[str] = None,
-    codes_limit: int = 80,
+    codes_limit: Optional[int] = None,
     include_intraday: bool = False,
 ) -> LiveUniverse:
-    """Fetch Taiwan market universe from FinMind + optional Yahoo midday live bar."""
+    """Fetch Taiwan market universe (TWSE + TPEX 2-stage audition) + optional Yahoo live bar."""
+    eff_limit = codes_limit if codes_limit is not None else cfg.liquidity.dynamic_pool_size
     end_dt = date.fromisoformat(as_of) if as_of else datetime.now().date()
     lookback_days = max(160, cfg.evaluation.backtest_lookback_days)
     start_dt = end_dt - timedelta(days=lookback_days)
@@ -295,14 +407,16 @@ def fetch_live_universe(
             pass
 
         eq_df = info_df[info_df["stock_id"].astype(str).str.match(EQUITY_CODE_RE)].drop_duplicates("stock_id")
+        if "type" in eq_df.columns:
+            eq_df = eq_df[eq_df["type"].astype(str).str.lower().isin(["twse", "tpex"])]
         by_id = eq_df.set_index(eq_df["stock_id"].astype(str))
-        ordered_codes = [c for c in PRIORITY_SWING_CODES if c in by_id.index]
+        ordered_codes = fetch_twse_tpex_audition_codes(by_id, disp_codes, cfg, eff_limit)
         for extra in by_id.index:
-            if len(ordered_codes) >= codes_limit:
+            if len(ordered_codes) >= eff_limit:
                 break
             if extra not in ordered_codes:
                 ordered_codes.append(extra)
-        ordered_codes = ordered_codes[:codes_limit]
+        ordered_codes = ordered_codes[:eff_limit]
 
         prices: dict[str, pd.DataFrame] = {}
         inst: dict[str, pd.DataFrame] = {}
@@ -310,6 +424,7 @@ def fetch_live_universe(
         rev_yoy_series: dict[str, pd.Series] = {}
         industry: dict[str, str] = {}
         names: dict[str, str] = {}
+        market_types: dict[str, str] = {}
 
         for code in ordered_codes:
             row = by_id.loc[code]
@@ -317,8 +432,12 @@ def fetch_live_universe(
                 row = row.iloc[0]
             names[code] = str(row.get("stock_name", code))
             industry[code] = str(row.get("industry_category", "未分類"))
+            market_types[code] = str(row.get("type", "twse")).lower()
             px_raw = finmind_get("TaiwanStockPrice", s_str, e_str, code, token=token, client=client)
             if px_raw.empty or len(px_raw) < 62:
+                continue
+            last_raw_close = float(px_raw["close"].astype(float).iloc[-1])
+            if last_raw_close < cfg.liquidity.min_price:
                 continue
             # Only skip illiquid stocks that never reached 80% of turnover floor across window
             max_turn20 = px_raw["Trading_money"].astype(float).rolling(20).mean().max()
@@ -331,6 +450,12 @@ def fetch_live_universe(
             if px_df.empty:
                 continue
             prices[code] = px_df
+
+            # Skip dead low-volatility stocks (ATR% < min_atr_pct) to save FinMind quota
+            atr_last = atr(px_df.iloc[-60:], cfg.risk.atr_window).iloc[-1]
+            c_last = float(px_df["close"].iloc[-1])
+            if c_last > 0 and pd.notna(atr_last) and (float(atr_last) / c_last) < cfg.liquidity.min_atr_pct:
+                continue
 
             inst_raw = finmind_get(
                 "TaiwanStockInstitutionalInvestorsBuySell",
@@ -349,6 +474,7 @@ def fetch_live_universe(
         inst=inst,
         revenue_yoy=rev_yoy,
         revenue_yoy_series=rev_yoy_series,
+        market_type=market_types,
         industry=industry,
         names=names,
         index=index_df,
@@ -408,10 +534,16 @@ def overlay_intraday_yahoo_bars(u: LiveUniverse) -> None:
             if eb is not None:
                 u.etf_prices[etf_c] = eb[1]["close"]
 
-        # Scale midday volume (~230 mins elapsed out of 270-min session => ~1.17x full-day projection)
-        vol_proj = 270.0 / 230.0
+        # Dynamic intraday volume projection based on Taiwan trading clock (09:00~13:30 = 270 mins)
+        now_tw_mins = ((datetime.utcnow().hour + 8) % 24) * 60 + datetime.utcnow().minute - 540
+        elapsed = max(45.0, min(270.0, float(now_tw_mins))) if 10 <= now_tw_mins <= 280 else 230.0
+        vol_proj = 270.0 / elapsed
         for code, df in list(u.prices.items()):
-            yb = _fetch_yahoo_bar(client, f"{code}.TW") or _fetch_yahoo_bar(client, f"{code}.TWO")
+            mtype = u.market_type.get(code, "")
+            if mtype == "tpex":
+                yb = _fetch_yahoo_bar(client, f"{code}.TWO") or _fetch_yahoo_bar(client, f"{code}.TW")
+            else:
+                yb = _fetch_yahoo_bar(client, f"{code}.TW") or _fetch_yahoo_bar(client, f"{code}.TWO")
             if yb is None:
                 continue
             dt_b, b = yb

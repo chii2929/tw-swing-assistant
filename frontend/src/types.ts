@@ -23,6 +23,9 @@ export interface Candidate {
   stop_price: number;
   limit_buy_price: number;
   stop_trigger_price: number;
+  limit_up_price?: number;
+  tp20_price?: number;
+  tp30_price?: number;
   suggested_shares: number;
   position_cost: number;
   risk_amount: number;
@@ -37,6 +40,29 @@ export interface Candidate {
   bearish_event_risk: boolean;
   ai_summary: string;
   metrics: Record<string, number>;
+}
+
+export interface SurgeRadarItem {
+  code: string;
+  name: string;
+  industry: string;
+  market: string;
+  close: number;
+  day_ret: number;
+  vol_ratio: number;
+  close_pos: number;
+  inst_today_ratio: number;
+  chip_ratio_5d: number;
+  revenue_yoy: number | null;
+  atr14: number;
+  limit_buy_price: number;
+  stop_trigger_price: number;
+  limit_up_price: number;
+  tp20_price: number;
+  tp30_price: number;
+  suggested_shares: number;
+  surge_score: number;
+  is_near_limit_up: boolean;
 }
 
 export interface NearMiss {
@@ -263,6 +289,7 @@ export interface Snapshot {
       setup_type: string;
       ret20: number;
     }[];
+    surge_radar?: SurgeRadarItem[];
     near_misses: NearMiss[];
   };
   etf: ETFPlan;

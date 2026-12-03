@@ -19,6 +19,7 @@ from .health import evaluate_health
 from .indicators import sma
 from .montecarlo import run_monte_carlo
 from .pipeline import DailyJobOutput, run_daily_job
+from .screener import scan_surge_radar
 from .stats import compute_curve_stats, compute_trade_stats
 
 DISCLAIMER = "本系統僅供個人量化研究與決策輔助，不構成任何投資建議，亦不自動執行券商下單。"
@@ -139,6 +140,9 @@ def build_snapshot(
         raw_stop = plan.stop or r.metrics["low"]
         limit_buy = floor_tw_tick(r.metrics["close"] + cfg.risk.gap_atr_multiple * r.metrics["atr14"])
         stop_trig = floor_tw_tick(raw_stop)
+        lu_px = floor_tw_tick(r.metrics["close"] * 1.10)
+        tp20_px = floor_tw_tick(r.metrics["close"] * (1.0 + cfg.exit.surge_tp_short_pct))
+        tp30_px = floor_tw_tick(r.metrics["close"] * (1.0 + cfg.exit.surge_tp_wave_pct))
 
         item = {
             "code": r.code,
@@ -149,6 +153,9 @@ def build_snapshot(
             "stop_price": round(raw_stop, 2),
             "limit_buy_price": limit_buy,
             "stop_trigger_price": stop_trig,
+            "limit_up_price": lu_px,
+            "tp20_price": tp20_px,
+            "tp30_price": tp30_px,
             "suggested_shares": plan.shares,
             "position_cost": round(plan.cost, 0),
             "risk_amount": round(plan.risk_amount, 0),
@@ -228,6 +235,10 @@ def build_snapshot(
     for res_r in (daily.screen.bear_resilient or []):
         chart_codes.add(res_r.code)
 
+    surge_items = scan_surge_radar(u, cfg)
+    for sg in surge_items:
+        chart_codes.add(sg["code"])
+
     pos_payload = build_positions_payload(conn, u)
     for ap in pos_payload["active"]:
         chart_codes.add(ap["code"])
@@ -254,6 +265,7 @@ def build_snapshot(
             "candidates": actionable_items,
             "rejected_candidates": rejected_items,
             "resilient_candidates": resilient_items,
+            "surge_radar": surge_items,
             "near_misses": near_items,
         },
         "etf": asdict(etf_plan),

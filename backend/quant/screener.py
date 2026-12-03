@@ -131,13 +131,20 @@ def evaluate_stock(
         ratio = float(net.sum() / vol) if vol > 0 else float("nan")
         f_ratio = float(f_net.sum() / vol) if vol > 0 else float("nan")
         t_ratio = float(t_net.sum() / vol) if vol > 0 else float("nan")
+        vol_today = float(last["volume"])
+        inst_today = float(net.iloc[-1] / vol_today) if vol_today > 0 else 0.0
         m["chip_buy_days"], m["chip_ratio"] = days, ratio
         m["foreign_buy_days"], m["trust_buy_days"] = f_days, t_days
         m["foreign_ratio"], m["trust_ratio"] = f_ratio, t_ratio
+        m["inst_today_ratio"] = inst_today
         checks["chip_days"] = days >= ch.min_buy_days
         checks["chip_ratio"] = (not pd.isna(ratio)) and ratio >= ch.min_net_buy_ratio
 
-    # 8, 9, 10. Mode A (Breakout) vs Mode B (Pullback to 20MA support)
+    # 8, 9, 10. Mode A (Breakout / Surge Ignition) vs Mode B (Pullback to 20MA support)
+    prev_c = float(tail_df["close"].iloc[-2])
+    day_ret = (c / prev_c - 1.0) if prev_c > 0 else 0.0
+    m["day_ret"] = day_ret
+
     ph = _num(prior_high(tail_df, bo.high_window).iloc[-1])
     pch20 = _num(prior_close_high(tail_df, bo.close_high_window).iloc[-1])
     m["prior_high"] = ph if ph is not None else float("nan")
@@ -145,7 +152,8 @@ def evaluate_stock(
 
     pv = _num(prior_avg_volume(tail_df, bo.volume_window).iloc[-1])
     vol_now = float(last["volume"])
-    m["vol_ratio"] = vol_now / pv if pv else float("nan")
+    vol_r = vol_now / pv if pv else float("nan")
+    m["vol_ratio"] = vol_r
 
     cp = _num(close_position(tail_df).iloc[-1])
     m["close_pos"] = cp if cp is not None else float("nan")
@@ -174,7 +182,10 @@ def evaluate_stock(
         checks["breakout"] = True
         checks["volume"] = True
         checks["candle"] = True
-        setup = "BREAKOUT"
+        if day_ret >= 0.045 and (not pd.isna(vol_r)) and vol_r >= 1.8 and cp is not None and cp >= 0.80:
+            setup = "SURGE"
+        else:
+            setup = "BREAKOUT"
     elif pullback_ok:
         checks["breakout"] = True
         checks["volume"] = True
@@ -244,3 +255,125 @@ def funnel(results: list[StockResult]) -> list[tuple[str, int]]:
         alive = [r for r in alive if r.checks[cond]]
         out.append((cond, len(alive)))
     return out
+
+
+def scan_surge_radar(u, cfg: Config, max_items: int = 8) -> list[dict]:
+    """Scan TWSE+TPEX universe for short-term explosive surge stocks (隔日衝高 / 2~5日飆股點火雷達).
+
+    Captures Day-1 high-volume breakout ignitions (including stocks whose 10d amplitude > 15%
+    or on Day-1 of institutional turning buy) while enforcing liquidity, uptrend, and stop-loss.
+    """
+    import math
+    from .defense import floor_tw_tick
+    from .sizing import initial_stop
+
+    dispositions: set[str] = getattr(u, "dispositions", set()) or set()
+    names: dict[str, str] = getattr(u, "names", {}) or {}
+    mtypes: dict[str, str] = getattr(u, "market_type", {}) or {}
+    items: list[dict] = []
+
+    for code, df in u.prices.items():
+        if code in dispositions or len(df) < 25:
+            continue
+        tail_df = df.iloc[-25:]
+        last = tail_df.iloc[-1]
+        c = float(last["close"])
+        prev_c = float(tail_df["close"].iloc[-2])
+        if c < cfg.liquidity.min_price or prev_c <= 0:
+            continue
+        day_ret = c / prev_c - 1.0
+        if day_ret < 0.04:
+            continue
+
+        avg_turn = float(tail_df["turnover"].iloc[-cfg.liquidity.turnover_window:].mean())
+        if avg_turn < cfg.liquidity.min_avg_turnover and float(last["turnover"]) < cfg.liquidity.min_avg_turnover * 1.5:
+            continue
+
+        ma20_s = sma(tail_df["close"], 20)
+        ma20_now = _num(ma20_s.iloc[-1])
+        ma20_prev = _num(ma20_s.iloc[-2])
+        if ma20_now is None or ma20_prev is None or c <= ma20_now or ma20_now < ma20_prev:
+            continue
+
+        hi, lo, op = float(last["high"]), float(last["low"]), float(last["open"])
+        is_locked_lu = day_ret >= 0.09 and hi == lo
+        cp = 1.0 if is_locked_lu else ((c - lo) / (hi - lo) if hi > lo else 0.0)
+        if (not is_locked_lu and c <= op) or cp < 0.75:
+            continue
+
+        pv = _num(prior_avg_volume(tail_df, cfg.breakout.volume_window).iloc[-1])
+        vol_now = float(last["volume"])
+        vol_r = (vol_now / pv) if (pv and pv > 0) else 0.0
+        if vol_r < 1.5:
+            continue
+
+        ph10 = _num(prior_high(tail_df, cfg.breakout.high_window).iloc[-1])
+        pch20 = _num(prior_close_high(tail_df, cfg.breakout.close_high_window).iloc[-1])
+        if not ((ph10 is not None and c > ph10) or (pch20 is not None and c > pch20)):
+            continue
+
+        inst_df = u.inst.get(code)
+        inst1_ratio = 0.0
+        chip5_ratio = 0.0
+        if inst_df is not None and len(inst_df) >= 5:
+            itail = inst_df.iloc[-5:]
+            net5 = itail["foreign_net"] + itail["trust_net"]
+            v5 = float(tail_df["volume"].iloc[-5:].sum())
+            chip5_ratio = float(net5.sum() / v5) if v5 > 0 else 0.0
+            inst1_ratio = float(net5.iloc[-1] / vol_now) if vol_now > 0 else 0.0
+        if inst1_ratio < 0.01 and chip5_ratio < 0.01:
+            continue
+
+        rev_yoy = u.revenue_yoy.get(code)
+        if rev_yoy is not None and rev_yoy < 0.0:
+            continue
+
+        atr_val = _num(atr(df, cfg.risk.atr_window).iloc[-1])
+        if atr_val is None or atr_val <= 0:
+            continue
+
+        raw_stop = initial_stop(c, atr_val, lo, ma20_now, cfg)
+        stop_trig = floor_tw_tick(raw_stop)
+        if stop_trig >= c:
+            stop_trig = floor_tw_tick(c * 0.94)
+        limit_buy = floor_tw_tick(c + cfg.risk.gap_atr_multiple * atr_val)
+        lu_px = floor_tw_tick(c * 1.10)
+        tp20_px = floor_tw_tick(c * (1.0 + cfg.exit.surge_tp_short_pct))
+        tp30_px = floor_tw_tick(c * (1.0 + cfg.exit.surge_tp_wave_pct))
+
+        risk_per_sh = max(0.5, limit_buy - stop_trig)
+        by_risk = math.floor((cfg.capital * cfg.risk.max_risk_per_trade) / risk_per_sh)
+        by_cap = math.floor((cfg.capital * cfg.risk.max_position_pct) / limit_buy)
+        sug_sh = max(1, min(by_risk, by_cap))
+
+        surge_score = (
+            day_ret * 400.0
+            + min(vol_r, 6.0) * 8.0
+            + max(inst1_ratio, chip5_ratio) * 300.0
+            + (min(rev_yoy, 1.0) * 15.0 if rev_yoy is not None else 0.0)
+        )
+        items.append({
+            "code": code,
+            "name": names.get(code, code),
+            "industry": u.industry.get(code, "台股"),
+            "market": "上櫃" if mtypes.get(code) == "tpex" else "上市",
+            "close": round(c, 2),
+            "day_ret": round(day_ret, 4),
+            "vol_ratio": round(vol_r, 2),
+            "close_pos": round(cp, 2),
+            "inst_today_ratio": round(inst1_ratio, 4),
+            "chip_ratio_5d": round(chip5_ratio, 4),
+            "revenue_yoy": round(rev_yoy, 4) if rev_yoy is not None else None,
+            "atr14": round(atr_val, 2),
+            "limit_buy_price": limit_buy,
+            "stop_trigger_price": stop_trig,
+            "limit_up_price": lu_px,
+            "tp20_price": tp20_px,
+            "tp30_price": tp30_px,
+            "suggested_shares": sug_sh,
+            "surge_score": round(surge_score, 1),
+            "is_near_limit_up": day_ret >= 0.085,
+        })
+
+    items.sort(key=lambda x: (-x["surge_score"], x["code"]))
+    return items[:max_items]

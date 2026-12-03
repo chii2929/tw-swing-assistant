@@ -74,10 +74,10 @@ export async function savePaperPortfolio(data: PaperPortfolioData): Promise<void
   });
 }
 
-// Exact Taiwan fee/tax rules matching backend/quant/fees.py (Cathay 28% fee discount)
+// Exact Taiwan fee/tax rules matching backend/quant/fees.py (Cathay 2.8折 = 0.399‰, no NT$20 min fee)
 export function brokerFee(amount: number): number {
   if (amount <= 0) return 0;
-  return Math.max(20, Math.floor(amount * 0.001425 * 0.28 + 0.5));
+  return Math.max(1, Math.floor(amount * 0.001425 * 0.28 + 0.5));
 }
 
 export function sellTax(amount: number): number {
@@ -203,6 +203,12 @@ export function evaluatePaperPosition(
   ) {
     actionBadge = "獲利 8~30% 跌破 10MA（建議減碼一半）";
     actionTone = "warn";
+  } else if (profitPct >= 0.3) {
+    actionBadge = `🔥 已達 +30% 短線波段目標！可停利落袋或緊守 ${recStop.toFixed(2)}`;
+    actionTone = "good";
+  } else if (profitPct >= 0.2) {
+    actionBadge = `🚀 已達 +20% 短線目標！可分批鎖利或上移停損`;
+    actionTone = "good";
   } else if (recStop > pos.current_stop) {
     actionBadge = `達標可上移停損至 ${recStop.toFixed(2)}`;
     actionTone = "good";

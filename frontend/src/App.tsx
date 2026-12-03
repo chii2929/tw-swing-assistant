@@ -10,10 +10,12 @@ import {
   Download,
   PieChart,
   PlusCircle,
+  RefreshCw,
   ShieldAlert,
   Sparkles,
   TrendingUp,
   Upload,
+  Zap,
 } from "lucide-react";
 import {
   Area,
@@ -49,6 +51,7 @@ import {
   Light,
   LocalPaperPosition,
   Snapshot,
+  SurgeRadarItem,
   UserBudgetSettings,
   Verdict,
 } from "./types";
@@ -177,6 +180,64 @@ export default function App() {
       }
     })();
   }, []);
+
+  const [refreshingSnap, setRefreshingSnap] = useState(false);
+
+  const refreshSnapshotNow = async () => {
+    setRefreshingSnap(true);
+    try {
+      let res = await fetch(`./snapshot.json?t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) {
+        res = await fetch(`/api/snapshot?t=${Date.now()}`, { cache: "no-store" });
+      }
+      if (!res.ok) throw new Error("無法取得最新快照");
+      const data: Snapshot = await res.json();
+      setSnap(data);
+      notify(`已同步最新報價快照（${data.meta.trade_date} ${data.meta.stage ?? "final"}）`);
+    } catch {
+      notify("同步失敗，請稍後再試");
+    } finally {
+      setRefreshingSnap(false);
+    }
+  };
+
+  const handleQuickSurgeBuy = async (s: SurgeRadarItem, sizedShares: number) => {
+    if (paper.positions.length >= 4) {
+      notify("總持倉已達 4 檔上限");
+      return;
+    }
+    if (paper.positions.some((p) => p.code === s.code)) {
+      notify(`${s.code} 已在手動模擬持倉中`);
+      setTab("journal");
+      return;
+    }
+    if (sizedShares <= 0) {
+      notify("股數不足，請檢查波段預算");
+      return;
+    }
+    const newPos: LocalPaperPosition = {
+      id: `${Date.now()}-${s.code}`,
+      code: s.code,
+      name: s.name,
+      industry: s.industry,
+      entry_date: snap?.meta.trade_date ?? "2026-12-01",
+      entry_price: s.close,
+      shares: sizedShares,
+      initial_shares: sizedShares,
+      initial_stop: s.stop_trigger_price,
+      current_stop: s.stop_trigger_price,
+      highest_price: s.close,
+      partial_exit_done: false,
+      breakeven_done: false,
+      note: `短線飆股追蹤（+20%目標 ${s.tp20_price} / +30%目標 ${s.tp30_price}）`,
+    };
+    await updatePaper({
+      ...paper,
+      positions: [newPos, ...paper.positions],
+    });
+    notify(`已加入短線追蹤：${s.code} ${s.name} ${sizedShares} 股`);
+    setTab("journal");
+  };
 
   const updatePaper = async (next: PaperPortfolioData) => {
     setPaper(next);
@@ -480,6 +541,7 @@ export default function App() {
     candidates,
     rejected_candidates,
     resilient_candidates = [],
+    surge_radar = [],
     near_misses,
   } = snap.dashboard;
   const fwd = snap.forward_live;
@@ -536,10 +598,18 @@ export default function App() {
               </span>
             </div>
             <p className="mt-0.5 text-[11px] text-slate-400">
-              資料日 {snap.meta.trade_date} · 08:23 盤前 / 12:51 盤中尾盤 / 18:26 盤後
+              資料日 {snap.meta.trade_date} · 08:23 盤前 / 盤中每小時掃描 / 18:26 盤後
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              onClick={refreshSnapshotNow}
+              disabled={refreshingSnap}
+              className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${refreshingSnap ? "animate-spin" : ""}`} />
+              {refreshingSnap ? "同步中" : "即時刷新"}
+            </button>
             <span className="rounded-full border border-slate-700 bg-panel px-2.5 py-1 text-[11px] font-medium text-slate-200">
               {fwd.defense.label}
             </span>
@@ -713,7 +783,11 @@ export default function App() {
                             </span>
                             {c.setup_type && c.setup_type !== "NONE" && (
                               <span className="rounded bg-red-500/15 px-2 py-0.5 text-[11px] text-red-300">
-                                {c.setup_type === "PULLBACK" ? "強勢拉回支撐" : "帶量突破轉強"}
+                                {c.setup_type === "PULLBACK"
+                                  ? "強勢拉回支撐"
+                                  : c.setup_type === "SURGE"
+                                  ? "🔥 爆量飆股點火"
+                                  : "帶量突破轉強"}
                               </span>
                             )}
                             {c.ex_div_flag && (
@@ -761,6 +835,19 @@ export default function App() {
                               </div>
                             </div>
                           </div>
+                          {c.tp20_price && c.tp30_price && (
+                            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-red-500/20 pt-2 text-[11px] text-slate-300">
+                              <span>
+                                🎯 隔日漲停參考：<strong className="text-twUp">{c.limit_up_price?.toFixed(2)} 元</strong>
+                              </span>
+                              <span>
+                                🚀 短線 +20% 目標：<strong className="text-amber-300">{c.tp20_price.toFixed(2)} 元</strong>
+                              </span>
+                              <span>
+                                🏆 波段 +30% 達標：<strong className="text-red-300">{c.tp30_price.toFixed(2)} 元</strong>
+                              </span>
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
@@ -805,6 +892,122 @@ export default function App() {
                     </div>
                   );
                 })
+              )}
+            </div>
+
+            {/* Short-Term Explosive Surge Radar (TWSE + TPEX Live Ignition) */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold flex items-center gap-1.5">
+                  <Zap className="h-4 w-4 text-red-400" />
+                  🚀 短線爆量飆股雷達（上市＋上櫃即時點火追蹤，共 {surge_radar.length} 檔）
+                </h2>
+                <span className="text-[11px] text-slate-400">
+                  專抓當日強攻 +4%～漲停、量增 &ge;1.5x 且法人買進之短線強勢股
+                </span>
+              </div>
+
+              {market.bear && surge_radar.length > 0 && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  ⚠️ 目前大盤位於下彎季線之下（空頭保護期），下方為全市場逆勢爆量點火股，短線操作務必嚴守停損價、達 +20%~+30% 分批鎖利不戀戰！
+                </div>
+              )}
+
+              {surge_radar.length === 0 ? (
+                <div className="rounded-2xl border border-slate-800 bg-panel p-4 text-center text-xs text-slate-400">
+                  目前全市場上市櫃暫無同時符合「強紅 +4%↑、爆量突破、法人買進且營收正成長」之短線點火飆股。
+                </div>
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {surge_radar.map((s) => {
+                    const isSurgeOpen = expandedCode === `surge-${s.code}`;
+                    const surgeQty = suggestShares(
+                      settings.allocatedForwardBudget * Math.max(0.5, fwd.defense.risk_scale),
+                      s.limit_buy_price,
+                      s.stop_trigger_price
+                    );
+                    return (
+                      <div
+                        key={s.code}
+                        className="rounded-2xl border border-red-500/30 bg-panel p-4 space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-base font-bold text-white">{s.code}</span>
+                              <span className="text-sm font-semibold text-slate-100">{s.name}</span>
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                                {s.market} · {s.industry}
+                              </span>
+                              {s.is_near_limit_up && (
+                                <span className="rounded bg-red-500/25 border border-red-500/40 px-1.5 py-0.5 text-[10px] font-bold text-red-300">
+                                  🔥 強攻準漲停
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 text-xs text-slate-300">
+                              收盤 <strong className="text-twUp">{s.close.toFixed(2)}</strong>（
+                              <span className="text-twUp font-semibold">{fmtPct(s.day_ret)}</span>）· 量比{" "}
+                              <strong className="text-amber-300">{s.vol_ratio.toFixed(1)}x</strong> · 營收{" "}
+                              {s.revenue_yoy !== null ? fmtPct(s.revenue_yoy) : "—"}
+                            </div>
+                          </div>
+                          <span className="rounded-full bg-red-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-red-300">
+                            點火 {s.surge_score.toFixed(0)}分
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 rounded-xl bg-panelSoft p-2.5 text-xs">
+                          <div>
+                            <div className="text-[10px] text-slate-400">不追高買進上限</div>
+                            <div className="font-bold text-twUp">{s.limit_buy_price.toFixed(2)} 元</div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-400">短線嚴守停損</div>
+                            <div className="font-bold text-twDown">{s.stop_trigger_price.toFixed(2)} 元</div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-400">🎯 隔日漲停 / +20% 停利</div>
+                            <div className="font-bold text-amber-300">
+                              {s.limit_up_price.toFixed(2)} / {s.tp20_price.toFixed(2)}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-400">🏆 +30% 達標價（建議 {surgeQty} 股）</div>
+                            <div className="font-bold text-red-300">{s.tp30_price.toFixed(2)} 元</div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                          {snap.charts[s.code] && (
+                            <button
+                              onClick={() =>
+                                setExpandedCode(isSurgeOpen ? null : `surge-${s.code}`)
+                              }
+                              className="rounded-xl border border-slate-700 px-2.5 py-1 text-xs text-slate-200 hover:bg-slate-800"
+                            >
+                              {isSurgeOpen ? "收合K線" : "查看K線"}
+                            </button>
+                          )}
+                          <button
+                            onClick={() => handleQuickSurgeBuy(s, surgeQty)}
+                            className="rounded-xl bg-red-500 px-3 py-1 text-xs font-semibold text-white hover:bg-red-600"
+                          >
+                            + 加入短線追蹤
+                          </button>
+                        </div>
+
+                        {isSurgeOpen && snap.charts[s.code] && (
+                          <KLineChart
+                            bars={snap.charts[s.code]}
+                            stopPrice={s.stop_trigger_price}
+                            height={180}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
 

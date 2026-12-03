@@ -8,6 +8,10 @@ liquidity:
   min_avg_turnover: 50000000
   min_revenue_yoy: 0.15
   exdiv_lookahead_days: 3
+  min_price: 20.0
+  min_atr_pct: 0.012
+  dynamic_pool_size: 105
+  surge_fast_track_slots: 25
 
 trend:
   ma_short: 20
@@ -58,11 +62,14 @@ exit:
   trail_high_pct: 0.93
   time_stop_days: 7
   time_stop_min_profit: 0.03
+  take_profit_pct: 0.0
+  surge_tp_short_pct: 0.20
+  surge_tp_wave_pct: 0.30
 
 fees:
   rate: 0.001425
   discount: 0.28
-  min_fee: 20
+  min_fee: 1
   sell_tax: 0.003
 
 ai:

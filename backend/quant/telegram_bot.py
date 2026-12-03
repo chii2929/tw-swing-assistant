@@ -29,11 +29,27 @@ def format_morning_order_ticket_message(snapshot: dict) -> str:
     else:
         lines.append("\n🧾 今日盤中零股建議掛單明細（直接照單設限價，不追高）：")
         for c in buy_cands:
+            tp_txt = (
+                f"\n    ▸ 短線停利參考：+20% ({c['tp20_price']:.2f}) / +30% ({c['tp30_price']:.2f})｜隔日漲停 {c['limit_up_price']:.2f}"
+                if "tp20_price" in c
+                else ""
+            )
             lines.append(
                 f"  🟢 {c['code']} {c['name']} ({c['industry']})\n"
                 f"    ▸ 買進股數：{c['suggested_shares']} 股\n"
                 f"    ▸ 限價單上限：{c['limit_buy_price']:.2f} 元（開盤超過此價放棄不追）\n"
-                f"    ▸ 成交後停損：{c['stop_trigger_price']:.2f} 元（預估最大風險 NT${c['risk_amount']:.0f}）"
+                f"    ▸ 成交後停損：{c['stop_trigger_price']:.2f} 元（預估最大風險 NT${c['risk_amount']:.0f}）{tp_txt}"
+            )
+
+    surge_list = dash.get("surge_radar") or []
+    if surge_list:
+        bear_warn = "（⚠️大盤空頭期僅供極短線快進快出，嚴守停損）" if not dash["market"]["allow_new_entries"] else ""
+        lines.append(f"\n🚀 短線爆量飆股雷達{bear_warn}：")
+        for s in surge_list[:4]:
+            lu_tag = "🔥準漲停 " if s.get("is_near_limit_up") else ""
+            lines.append(
+                f"  ⚡ {lu_tag}{s['code']} {s['name']} [{s['market']}·{s['industry']}] 收 {s['close']} ({s['day_ret']*100:+.1f}%｜量 {s['vol_ratio']}x)\n"
+                f"    ▸ 不追高上限 {s['limit_buy_price']:.2f}｜停損 {s['stop_trigger_price']:.2f}｜+20%目標 {s['tp20_price']:.2f}｜+30%目標 {s['tp30_price']:.2f}"
             )
 
     if etf:
@@ -96,13 +112,31 @@ def format_daily_telegram_message(snapshot: dict, stage: str = "final") -> str:
         for c in cands[:6]:
             badge = v_icon.get(c["verdict"], c["verdict"])
             ex_note = " [⚠️3日內除權息]" if c.get("ex_div_flag") else ""
+            tp_line = (
+                f"｜+20%目標 {c['tp20_price']:.2f} / +30%目標 {c['tp30_price']:.2f}"
+                if "tp20_price" in c
+                else ""
+            )
             lines.append(
                 f"  {badge}｜{c['code']} {c['name']} ({c['industry']}){ex_note}\n"
-                f"    明日限價上限 {c['limit_buy_price']:.2f}｜停損 {c['stop_trigger_price']:.2f}｜建議 {c['suggested_shares']} 股\n"
+                f"    明日限價上限 {c['limit_buy_price']:.2f}｜停損 {c['stop_trigger_price']:.2f}｜建議 {c['suggested_shares']} 股{tp_line}\n"
                 f"    AI：{c['ai_summary']}"
             )
     if rejected_n > 0:
         lines.append(f"  🛡️ 已自動排雷隱藏 {rejected_n} 檔處置/利空股")
+
+    surge_list = dash.get("surge_radar") or []
+    if surge_list:
+        bear_warn = "（⚠️大盤空頭保護期，短線嚴守停損不戀戰）" if mkt["bear"] else ""
+        lines.append(f"\n🚀 短線爆量飆股雷達{bear_warn}：")
+        for s in surge_list[:5]:
+            lu_tag = "🔥準漲停 " if s.get("is_near_limit_up") else ""
+            lines.append(
+                f"  ⚡ {lu_tag}{s['code']} {s['name']} [{s['market']}·{s['industry']}] "
+                f"收 {s['close']} ({s['day_ret']*100:+.1f}%｜量 {s['vol_ratio']}x)\n"
+                f"    上限 {s['limit_buy_price']:.2f}｜停損 {s['stop_trigger_price']:.2f}｜"
+                f"漲停價 {s['limit_up_price']:.2f}｜+20%停利 {s['tp20_price']:.2f}｜+30%停利 {s['tp30_price']:.2f}"
+            )
 
     if etf:
         lines.append(

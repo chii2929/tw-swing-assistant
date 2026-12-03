@@ -79,7 +79,7 @@ def test_same_day_priority_stop_beats_time_stop(cfg):
 
 
 def test_partial_exit_once_and_odd_lot_fee_conservation(cfg):
-    # 155 odd-lot shares @ 100 -> initial buy fee = max(20, round(15500 * 0.000855=13.25)) = 20
+    # 155 odd-lot shares @ 100 -> initial buy fee = round(15500 * 0.001425 * 0.28 = 6.18) = 6
     p0 = _pos(shares=155, entry=100.0, stop=95.0)
     # Profit +14% (114.0), below ma10=115.0 -> sell 77 shares, keep 78, ALSO >1R so stop -> 101.0
     b1 = BarInput("2026-11-06", 115, 116, 113.5, 114.0, ma5=114.5, ma10=115.0, hold_days=4)
@@ -96,12 +96,12 @@ def test_partial_exit_once_and_odd_lot_fee_conservation(cfg):
     assert o2.position is not None and o2.position.shares == 78
     assert o2.closed_trades == []
 
-    # Final stop-out -> total buy_fee across both closed trades equals single initial buy_fee (20)
+    # Final stop-out -> total buy_fee across both closed trades equals single initial buy_fee (6)
     b3 = BarInput("2026-11-08", 101, 101.5, 100.0, 100.2, ma5=110, ma10=112, hold_days=6)
     o3 = step_position(o2.position, b3, cfg)
     assert o3.position is None
     total_bf = o1.closed_trades[0].buy_fee + o3.closed_trades[0].buy_fee
-    assert total_bf == broker_fee(100.0 * 155, cfg.fees) == 20
+    assert total_bf == broker_fee(100.0 * 155, cfg.fees) == 6
 
 
 def test_stop_never_moves_down(cfg):
@@ -166,3 +166,17 @@ def test_widened_partial_exit_boundaries_8_to_30_pct(cfg):
         cfg,
     )
     assert len(o_high.closed_trades) == 1 and o_high.closed_trades[0].exit_reason == "PARTIAL_EXIT"
+
+
+def test_optional_take_profit_target_fills_cleanly(cfg):
+    cfg_tp = cfg.model_copy(deep=True)
+    cfg_tp.exit.take_profit_pct = 0.25  # +25% short-term profit target
+    out = step_position(
+        _pos(shares=100, entry=100.0, stop=95.0),
+        BarInput("2026-11-05", 122.0, 126.5, 121.0, 124.0, ma5=118.0, ma10=115.0, hold_days=3),
+        cfg_tp,
+    )
+    assert out.position is None
+    assert len(out.closed_trades) == 1
+    assert out.closed_trades[0].exit_reason == "TAKE_PROFIT"
+    assert out.closed_trades[0].exit_price == pytest.approx(125.0)

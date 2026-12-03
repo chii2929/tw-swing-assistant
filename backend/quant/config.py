@@ -16,6 +16,10 @@ class LiquidityCfg(BaseModel):
     min_avg_turnover: float
     min_revenue_yoy: float
     exdiv_lookahead_days: int
+    min_price: float = 20.0
+    min_atr_pct: float = 0.012
+    dynamic_pool_size: int = 105
+    surge_fast_track_slots: int = 25
 
 
 class TrendCfg(BaseModel):
@@ -72,6 +76,9 @@ class ExitCfg(BaseModel):
     trail_high_pct: float
     time_stop_days: int
     time_stop_min_profit: float
+    take_profit_pct: float = 0.0
+    surge_tp_short_pct: float = 0.20
+    surge_tp_wave_pct: float = 0.30
 
 
 class FeesCfg(BaseModel):

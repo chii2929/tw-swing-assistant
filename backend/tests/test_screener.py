@@ -1,7 +1,8 @@
 import pandas as pd
 import pytest
 
-from quant.screener import CONDITIONS, evaluate_stock, funnel, score_stock_results
+from quant.mock import make_breakout_stock, make_universe
+from quant.screener import CONDITIONS, evaluate_stock, funnel, scan_surge_radar, score_stock_results
 
 
 def ev(cfg, df, inst, ret20=0.01, rev=0.25, **kw):
@@ -194,3 +195,29 @@ def test_separate_foreign_trust_and_multifactor_weighted_ranking(cfg, breakout):
     # Revenue (weight 2) + Foreign (weight 1) outweighs B's last-bar spike
     assert scores["A"] > scores["B"]
     assert r_a.metrics["composite_score"] == scores["A"]
+
+
+def test_surge_ignition_setup_and_surge_radar_targets(cfg):
+    df, inst = make_breakout_stock(base=100.0, breakout_gain=0.065)  # > +4.5% strong surge candle
+    r = evaluate_stock("3661", df, 0.01, inst, 0.30, cfg)
+    assert r.passed and r.setup_type == "SURGE"
+
+    u = make_universe(n_random=2, n_planted=0)
+    u.prices["3661"] = df
+    u.inst["3661"] = inst
+    u.revenue_yoy["3661"] = 0.35
+    u.industry["3661"] = "半導體"
+    u.names["3661"] = "測試飆股"
+
+    # Disposition stock must be excluded from surge radar
+    u.prices["9999"] = df.copy()
+    u.inst["9999"] = inst.copy()
+    u.revenue_yoy["9999"] = 0.50
+    u.dispositions.add("9999")
+
+    radar = scan_surge_radar(u, cfg)
+    codes = [x["code"] for x in radar]
+    assert "3661" in codes and "9999" not in codes
+    hit = next(x for x in radar if x["code"] == "3661")
+    assert hit["tp30_price"] > hit["tp20_price"] > hit["limit_up_price"] > hit["close"]
+    assert hit["stop_trigger_price"] < hit["close"]

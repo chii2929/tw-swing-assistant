@@ -12,8 +12,9 @@ def test_fee_golden(cfg):
 
 
 def test_min_fee_applies(cfg):
-    assert broker_fee(1_000, cfg.fees) == 20
-    assert broker_fee(30_000, cfg.fees) == 20   # 30000 * 0.001425 * 0.28 = 11.97 -> min_fee 20
+    assert broker_fee(1_000, cfg.fees) == 1     # 1000 * 0.001425 * 0.28 = 0.399 -> min_fee 1
+    assert broker_fee(10_000, cfg.fees) == 4    # 10000 * 0.000399 = 3.99 -> 4 (no NT$20 min fee!)
+    assert broker_fee(30_000, cfg.fees) == 12   # 30000 * 0.000399 = 11.97 -> 12
 
 
 def test_round_trip_golden(cfg):

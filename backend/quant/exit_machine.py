@@ -149,6 +149,19 @@ def step_position(pos: Position, bar: BarInput, cfg: Config) -> StepOutcome:
         ))
         return StepOutcome(None, events, closed)
 
+    # 1b. Optional resting limit Take-Profit target (when cfg.exit.take_profit_pct > 0)
+    if ex.take_profit_pct > 0 and bar.high >= pos.entry_price * (1.0 + ex.take_profit_pct):
+        tp_target = round(pos.entry_price * (1.0 + ex.take_profit_pct), 2)
+        tp_fill = max(bar.open, tp_target)
+        tr = _build_closed_trade(pos, bar.date, tp_fill, pos.shares, bar.hold_days, "TAKE_PROFIT", True, cfg)
+        closed.append(tr)
+        events.append(PositionEvent(
+            bar.date, "TAKE_PROFIT", price=tp_fill, shares=pos.shares,
+            stop_before=pos.current_stop, stop_after=pos.current_stop,
+            detail=f"high={bar.high:.2f}>=target={tp_target:.2f}",
+        ))
+        return StepOutcome(None, events, closed)
+
     # 2. Time stop
     profit_pct = bar.close / pos.entry_price - 1.0
     if bar.hold_days >= ex.time_stop_days and profit_pct < ex.time_stop_min_profit:
