@@ -129,5 +129,13 @@ defense:
   recovery_window: 5
   recovery_win_rate: 0.50
 
+forward:
+  initial_budget: 40000
+  reset_inception_date: "2026-12-03"
+  defer_etf_on_date: "2026-12-03"
+  enable_surge_in_bear: true
+  bear_surge_max_positions: 2
+  bear_surge_risk_scale: 0.75
+
 
 

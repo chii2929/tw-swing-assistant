@@ -10,6 +10,7 @@ interface Props {
 
 export function KLineChart({ bars, stopPrice, height = 230 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const latestDate = bars.length > 0 ? bars[bars.length - 1].time : "";
 
   useEffect(() => {
     const el = containerRef.current;
@@ -18,6 +19,10 @@ export function KLineChart({ bars, stopPrice, height = 230 }: Props) {
     const chart = createChart(el, {
       width: el.clientWidth,
       height,
+      localization: {
+        locale: "zh-TW",
+        dateFormat: "yyyy-MM-dd",
+      },
       layout: {
         background: { type: ColorType.Solid, color: "#0b1120" },
         textColor: "#94a3b8",
@@ -32,6 +37,19 @@ export function KLineChart({ bars, stopPrice, height = 230 }: Props) {
       },
       timeScale: {
         borderColor: "#1e293b",
+        tickMarkFormatter: (time: unknown) => {
+          if (typeof time === "string") {
+            // "YYYY-MM-DD" -> always show Taiwan unambiguous "MM/DD" (e.g. "12/03", never "12/26" month/year)
+            const parts = time.split("-");
+            if (parts.length === 3) return `${parts[1]}/${parts[2]}`;
+            return time;
+          }
+          if (time && typeof time === "object" && "month" in time && "day" in time) {
+            const t = time as { month: number; day: number };
+            return `${String(t.month).padStart(2, "0")}/${String(t.day).padStart(2, "0")}`;
+          }
+          return "";
+        },
       },
     });
 
@@ -107,7 +125,7 @@ export function KLineChart({ bars, stopPrice, height = 230 }: Props) {
   return (
     <div className="rounded-xl border border-slate-800 bg-[#0b1120] p-2">
       <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400 px-1">
-        <span>還原日 K（紅漲綠跌）</span>
+        <span>還原日 K（紅漲綠跌{latestDate ? ` · 最新 ${latestDate}` : ""}）</span>
         <span className="flex items-center gap-3">
           <span className="text-amber-400">━ 20MA</span>
           <span className="text-sky-400">━ 60MA</span>

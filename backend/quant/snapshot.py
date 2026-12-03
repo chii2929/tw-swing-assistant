@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from .config import Config, load_config
 from .defense import analyze_failures, floor_tw_tick
 from .etf_allocator import compute_etf_plan
 from .exit_machine import ClosedTrade, load_active_positions
+from .fees import broker_fee, round_trip_pnl
 from .forward_account import step_forward_account
 from .health import evaluate_health
 from .indicators import sma
@@ -143,6 +145,20 @@ def build_snapshot(
         lu_px = floor_tw_tick(r.metrics["close"] * 1.10)
         tp20_px = floor_tw_tick(r.metrics["close"] * (1.0 + cfg.exit.surge_tp_short_pct))
         tp30_px = floor_tw_tick(r.metrics["close"] * (1.0 + cfg.exit.surge_tp_wave_pct))
+        ref_cap = float(cfg.forward.initial_budget)
+        risk_gap = max(0.5, limit_buy - stop_trig)
+        sug_sh_40k = max(
+            1,
+            min(
+                math.floor((ref_cap * cfg.risk.max_risk_per_trade) / risk_gap),
+                math.floor((ref_cap * cfg.risk.max_position_pct) / limit_buy),
+            ),
+        )
+        est_cost = round(limit_buy * sug_sh_40k + broker_fee(limit_buy * sug_sh_40k, cfg.fees))
+        est_stop_net = round(round_trip_pnl(limit_buy, stop_trig, sug_sh_40k, cfg.fees).net)
+        est_lu_net = round(round_trip_pnl(limit_buy, lu_px, sug_sh_40k, cfg.fees).net)
+        est_tp20_net = round(round_trip_pnl(limit_buy, tp20_px, sug_sh_40k, cfg.fees).net)
+        est_tp30_net = round(round_trip_pnl(limit_buy, tp30_px, sug_sh_40k, cfg.fees).net)
 
         item = {
             "code": r.code,
@@ -156,9 +172,13 @@ def build_snapshot(
             "limit_up_price": lu_px,
             "tp20_price": tp20_px,
             "tp30_price": tp30_px,
-            "suggested_shares": plan.shares,
-            "position_cost": round(plan.cost, 0),
-            "risk_amount": round(plan.risk_amount, 0),
+            "suggested_shares": sug_sh_40k,
+            "position_cost": est_cost,
+            "risk_amount": abs(est_stop_net),
+            "est_stop_net_pnl": est_stop_net,
+            "est_lu_net_pnl": est_lu_net,
+            "est_tp20_net_pnl": est_tp20_net,
+            "est_tp30_net_pnl": est_tp30_net,
             "plan_approved": plan.approved,
             "plan_reason": plan.reason,
             "ex_div_flag": r.ex_div_flag,
@@ -186,17 +206,21 @@ def build_snapshot(
         )
     )
     buy_only = [x for x in actionable_items if x["verdict"] == "BUY"]
+    surge_items = scan_surge_radar(u, cfg)
+    for sg in surge_items:
+        chart_codes.add(sg["code"])
 
-    # ETF Core-Satellite Plan (006208 + 00631L)
+    # ETF Core-Satellite Plan (006208 + 00631L, based on live 40,000 budget)
     etf_px = getattr(u, "etf_prices", None) or {"006208": 114.55, "00631L": 238.40}
     etf_plan = compute_etf_plan(
         u.index,
         price_006208=float(etf_px.get("006208", 114.55)),
         price_00631l=float(etf_px.get("00631L", 238.40)),
         cfg=cfg,
+        existing_cash_budget=float(cfg.forward.initial_budget),
     )
 
-    # Post-inception Forward Auto-Managed Account (autonomous ETF + Stock trading)
+    # Post-inception Forward Auto-Managed Account (autonomous ETF + Stock + Surge trading)
     forward_live = step_forward_account(
         conn=conn,
         trade_date=daily.trade_date,
@@ -206,6 +230,7 @@ def build_snapshot(
         cfg=cfg,
         etf_plan=etf_plan,
         stage=stage,
+        surge_candidates=surge_items,
     )
     for fp in forward_live.get("active_positions", []):
         chart_codes.add(fp["code"])
@@ -234,10 +259,6 @@ def build_snapshot(
     ]
     for res_r in (daily.screen.bear_resilient or []):
         chart_codes.add(res_r.code)
-
-    surge_items = scan_surge_radar(u, cfg)
-    for sg in surge_items:
-        chart_codes.add(sg["code"])
 
     pos_payload = build_positions_payload(conn, u)
     for ap in pos_payload["active"]:

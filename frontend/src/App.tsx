@@ -39,6 +39,8 @@ import {
   buildClosedTrade,
   computeLocalTradeStats,
   DEFAULT_USER_SETTINGS,
+  estimateNetPnl,
+  estimateOrderCost,
   evaluatePaperPosition,
   loadPaperPortfolio,
   PaperPortfolioData,
@@ -152,18 +154,28 @@ export default function App() {
   };
 
   useEffect(() => {
-    loadPaperPortfolio().then((loaded) =>
+    loadPaperPortfolio().then((loaded) => {
+      const ls = loaded.settings;
+      const isOldDemoDefault =
+        ls &&
+        ls.existingCashBudget === 100000 &&
+        ls.allocatedForwardBudget === 50000 &&
+        ls.held006208Shares === 120 &&
+        ls.held00631LShares === 150;
+      const mergedSettings = isOldDemoDefault
+        ? DEFAULT_USER_SETTINGS
+        : { ...DEFAULT_USER_SETTINGS, ...(ls || {}) };
       setPaper({
         positions: loaded.positions || [],
         closedTrades: loaded.closedTrades || [],
-        settings: { ...DEFAULT_USER_SETTINGS, ...(loaded.settings || {}) },
+        settings: mergedSettings,
         ledger: loaded.ledger || [],
         watchlist: loaded.watchlist || [],
         appSim: loaded.appSim,
         finmindToken: loaded.finmindToken || "",
         geminiApiKey: loaded.geminiApiKey || "",
-      })
-    );
+      });
+    });
     (async () => {
       try {
         let res = await fetch("./snapshot.json", { cache: "no-store" });
@@ -762,9 +774,21 @@ export default function App() {
                     c.limit_buy_price,
                     c.stop_trigger_price
                   );
-                  const riskNtd = Math.round(
-                    (c.limit_buy_price - c.stop_trigger_price) * customQty
+                  const orderCostNtd = estimateOrderCost(c.limit_buy_price, customQty);
+                  const stopLossNtd = estimateNetPnl(
+                    c.limit_buy_price,
+                    c.stop_trigger_price,
+                    customQty
                   );
+                  const luProfitNtd = c.limit_up_price
+                    ? estimateNetPnl(c.limit_buy_price, c.limit_up_price, customQty)
+                    : 0;
+                  const tp20ProfitNtd = c.tp20_price
+                    ? estimateNetPnl(c.limit_buy_price, c.tp20_price, customQty)
+                    : 0;
+                  const tp30ProfitNtd = c.tp30_price
+                    ? estimateNetPnl(c.limit_buy_price, c.tp30_price, customQty)
+                    : 0;
 
                   return (
                     <div
@@ -811,15 +835,18 @@ export default function App() {
                           </div>
                           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs">
                             <div>
-                              <div className="text-[11px] text-slate-400">建議掛單上限價</div>
+                              <div className="text-[11px] text-slate-400">建議掛單買進價</div>
                               <div className="text-base font-bold text-twUp">
-                                {c.limit_buy_price.toFixed(2)} 元
+                                &le; {c.limit_buy_price.toFixed(2)} 元
                               </div>
                             </div>
                             <div>
-                              <div className="text-[11px] text-slate-400">建議買進股數</div>
+                              <div className="text-[11px] text-slate-400">建議股數（投入本金）</div>
                               <div className="text-base font-bold text-slate-100">
-                                {customQty.toLocaleString()} 股
+                                {customQty.toLocaleString()} 股{" "}
+                                <span className="text-xs font-normal text-slate-300">
+                                  (NT${orderCostNtd.toLocaleString()})
+                                </span>
                               </div>
                             </div>
                             <div>
@@ -829,23 +856,38 @@ export default function App() {
                               </div>
                             </div>
                             <div>
-                              <div className="text-[11px] text-slate-400">預估最大風險</div>
-                              <div className="text-base font-bold text-amber-300">
-                                NT${riskNtd.toLocaleString()}
+                              <div className="text-[11px] text-slate-400">萬一停損最大虧損</div>
+                              <div className="text-base font-bold text-twDown">
+                                {fmtNtd(stopLossNtd)}
                               </div>
                             </div>
                           </div>
                           {c.tp20_price && c.tp30_price && (
-                            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-red-500/20 pt-2 text-[11px] text-slate-300">
-                              <span>
-                                🎯 隔日漲停參考：<strong className="text-twUp">{c.limit_up_price?.toFixed(2)} 元</strong>
-                              </span>
-                              <span>
-                                🚀 短線 +20% 目標：<strong className="text-amber-300">{c.tp20_price.toFixed(2)} 元</strong>
-                              </span>
-                              <span>
-                                🏆 波段 +30% 達標：<strong className="text-red-300">{c.tp30_price.toFixed(2)} 元</strong>
-                              </span>
+                            <div className="mt-2.5 grid grid-cols-1 gap-1.5 sm:grid-cols-3 border-t border-red-500/20 pt-2.5 text-xs">
+                              <div className="rounded-lg bg-slate-900/60 px-2.5 py-1.5">
+                                <div className="text-[10px] text-slate-400">
+                                  🎯 隔日漲停賣出 ({c.limit_up_price?.toFixed(2)} 元)
+                                </div>
+                                <div className="font-bold text-twUp">
+                                  扣稅實賺 {fmtNtd(luProfitNtd)}
+                                </div>
+                              </div>
+                              <div className="rounded-lg bg-slate-900/60 px-2.5 py-1.5">
+                                <div className="text-[10px] text-slate-400">
+                                  🚀 短線 +20% 賣出 ({c.tp20_price.toFixed(2)} 元)
+                                </div>
+                                <div className="font-bold text-amber-300">
+                                  扣稅實賺 {fmtNtd(tp20ProfitNtd)}
+                                </div>
+                              </div>
+                              <div className="rounded-lg bg-slate-900/60 px-2.5 py-1.5">
+                                <div className="text-[10px] text-slate-400">
+                                  🏆 波段 +30% 賣出 ({c.tp30_price.toFixed(2)} 元)
+                                </div>
+                                <div className="font-bold text-red-300">
+                                  扣稅實賺 {fmtNtd(tp30ProfitNtd)}
+                                </div>
+                              </div>
                             </div>
                           )}
                         </div>
@@ -922,10 +964,15 @@ export default function App() {
                   {surge_radar.map((s) => {
                     const isSurgeOpen = expandedCode === `surge-${s.code}`;
                     const surgeQty = suggestShares(
-                      settings.allocatedForwardBudget * Math.max(0.5, fwd.defense.risk_scale),
+                      settings.allocatedForwardBudget * Math.max(0.75, fwd.defense.risk_scale),
                       s.limit_buy_price,
                       s.stop_trigger_price
                     );
+                    const sCostNtd = estimateOrderCost(s.limit_buy_price, surgeQty);
+                    const sStopNtd = estimateNetPnl(s.limit_buy_price, s.stop_trigger_price, surgeQty);
+                    const sLuNtd = estimateNetPnl(s.limit_buy_price, s.limit_up_price, surgeQty);
+                    const sTp20Ntd = estimateNetPnl(s.limit_buy_price, s.tp20_price, surgeQty);
+                    const sTp30Ntd = estimateNetPnl(s.limit_buy_price, s.tp30_price, surgeQty);
                     return (
                       <div
                         key={s.code}
@@ -959,22 +1006,32 @@ export default function App() {
 
                         <div className="grid grid-cols-2 gap-2 rounded-xl bg-panelSoft p-2.5 text-xs">
                           <div>
-                            <div className="text-[10px] text-slate-400">不追高買進上限</div>
-                            <div className="font-bold text-twUp">{s.limit_buy_price.toFixed(2)} 元</div>
+                            <div className="text-[10px] text-slate-400">建議掛單買進價（不追高）</div>
+                            <div className="font-bold text-twUp">&le; {s.limit_buy_price.toFixed(2)} 元</div>
                           </div>
                           <div>
-                            <div className="text-[10px] text-slate-400">短線嚴守停損</div>
-                            <div className="font-bold text-twDown">{s.stop_trigger_price.toFixed(2)} 元</div>
-                          </div>
-                          <div>
-                            <div className="text-[10px] text-slate-400">🎯 隔日漲停 / +20% 停利</div>
-                            <div className="font-bold text-amber-300">
-                              {s.limit_up_price.toFixed(2)} / {s.tp20_price.toFixed(2)}
+                            <div className="text-[10px] text-slate-400">建議股數（預估投入本金）</div>
+                            <div className="font-bold text-slate-100">
+                              {surgeQty} 股 <span className="text-[11px] font-normal text-slate-300">(NT${sCostNtd.toLocaleString()})</span>
                             </div>
                           </div>
                           <div>
-                            <div className="text-[10px] text-slate-400">🏆 +30% 達標價（建議 {surgeQty} 股）</div>
-                            <div className="font-bold text-red-300">{s.tp30_price.toFixed(2)} 元</div>
+                            <div className="text-[10px] text-slate-400">短線停損價（最多虧損）</div>
+                            <div className="font-bold text-twDown">
+                              {s.stop_trigger_price.toFixed(2)} 元 ({fmtNtd(sStopNtd)})
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-400">🎯 隔日漲停 ({s.limit_up_price.toFixed(2)}) 實賺</div>
+                            <div className="font-bold text-twUp">{fmtNtd(sLuNtd)}</div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-400">🚀 漲 +20% ({s.tp20_price.toFixed(2)}) 扣稅實賺</div>
+                            <div className="font-bold text-amber-300">{fmtNtd(sTp20Ntd)}</div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] text-slate-400">🏆 漲 +30% ({s.tp30_price.toFixed(2)}) 扣稅實賺</div>
+                            <div className="font-bold text-red-300">{fmtNtd(sTp30Ntd)}</div>
                           </div>
                         </div>
 

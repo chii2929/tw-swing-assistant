@@ -49,7 +49,12 @@ def ensure_forward_account(
     return dict(row)
 
 
-def restore_forward_from_snapshot(conn: sqlite3.Connection, prev_fwd: dict) -> None:
+def restore_forward_from_snapshot(
+    conn: sqlite3.Connection,
+    prev_fwd: dict,
+    min_inception_date: str = "",
+    expected_budget: Optional[float] = None,
+) -> None:
     """Seed SQLite tables from previously deployed `snapshot['forward_live']` on stateless CI."""
     if not prev_fwd or not prev_fwd.get("inception_date"):
         return
@@ -59,6 +64,10 @@ def restore_forward_from_snapshot(conn: sqlite3.Connection, prev_fwd: dict) -> N
 
     inc = str(prev_fwd["inception_date"])
     bud = float(prev_fwd.get("allocated_budget", 100000))
+    if min_inception_date and inc < min_inception_date:
+        return
+    if expected_budget is not None and abs(bud - expected_budget) > 1.0:
+        return
     cash = float(prev_fwd.get("cash", bud))
     peak = float(max(bud, prev_fwd.get("peak_equity", prev_fwd.get("equity", bud))))
     upd = str(prev_fwd.get("updated_at", inc))
@@ -295,17 +304,20 @@ def _auto_rebalance_etfs(
 
 
 def _size_for_forward(
+    total_budget: float,
     swing_budget: float,
     cash: float,
     entry_ref: float,
     stop_price: float,
     defense: DefenseStatus,
     cfg: Config,
+    extra_risk_scale: float = 1.0,
 ) -> int:
-    if defense.risk_scale <= 0 or stop_price >= entry_ref:
+    eff_scale = defense.risk_scale * extra_risk_scale
+    if eff_scale <= 0 or stop_price >= entry_ref:
         return 0
-    risk_budget = swing_budget * cfg.risk.max_risk_per_trade * defense.risk_scale
-    pos_cap = swing_budget * cfg.risk.max_position_pct
+    risk_budget = max(swing_budget, total_budget) * cfg.risk.max_risk_per_trade * eff_scale
+    pos_cap = max(swing_budget * 0.45, total_budget * cfg.risk.max_position_pct)
     by_risk = math.floor(risk_budget / (entry_ref - stop_price))
     by_cap = math.floor(pos_cap / entry_ref)
     shares = min(by_risk, by_cap)
@@ -324,9 +336,10 @@ def step_forward_account(
     default_budget: Optional[float] = None,
     etf_plan: Optional[ETFAllocationPlan] = None,
     stage: str = "final",
+    surge_candidates: Optional[list[dict]] = None,
 ) -> dict:
-    """Autonomously manage ETF + Swing Stock virtual portfolio across morning / midday / final."""
-    total_budget = float(default_budget if default_budget is not None else cfg.capital)
+    """Autonomously manage ETF + Swing/Surge Stock virtual portfolio across morning / midday / final."""
+    total_budget = float(default_budget if default_budget is not None else cfg.forward.initial_budget)
     acct = ensure_forward_account(conn, trade_date, total_budget)
     cash = float(acct["cash"])
     peak_eq = float(acct["peak_equity"])
@@ -456,18 +469,20 @@ def step_forward_account(
                      int(up.partial_exit_done), int(up.breakeven_done), pos.id),
                 )
 
-    # Step 3: Autonomous ETF allocation / rebalancing (runs even on Day-1 inception!)
+    # Step 3: Autonomous ETF allocation / rebalancing
+    # When defer_etf_on_date matches tonight's reset date, wait until tomorrow morning open to buy ETFs!
+    defer_etf_today = (default_budget is None) and (trade_date == cfg.forward.defer_etf_on_date)
     cur_positions = _load_forward_positions(conn)
     stock_mkt_val = sum(
         (float(u.prices[p.code]["close"].iloc[-1]) if p.code in u.prices else p.entry_price) * p.shares
         for p, _, _ in cur_positions
     )
-    if etf_plan is not None:
+    if etf_plan is not None and not defer_etf_today:
         cash = _auto_rebalance_etfs(
             conn, trade_date, session_tag, cash, stock_mkt_val, etf_plan, cfg
         )
 
-    # Step 4: Midday (12:51) immediate execution OR EOD (18:26) queue tomorrow's PENDING orders
+    # Step 4: Midday immediate execution OR EOD queue tomorrow's PENDING orders (including Surge Radar!)
     etf_holdings = _load_etf_holdings(conn)
     etf_px_map = getattr(u, "etf_prices", None) or {"006208": 114.55, "00631L": 238.40}
     etf_mkt_val = sum(
@@ -483,11 +498,40 @@ def step_forward_account(
     held_codes = {p.code for p, _, _ in cur_positions}
     held_inds = [ind for _, _, ind in cur_positions]
 
-    if market_allows_entry and defense.max_positions > len(held_codes):
-        slots = defense.max_positions - len(held_codes)
+    # Merge AI BUY candidates + Surge Radar candidates
+    combined_cands: list[dict] = list(buy_candidates)
+    seen_cands = {c["code"] for c in combined_cands}
+    for sc in (surge_candidates or []):
+        if sc["code"] not in seen_cands:
+            combined_cands.append({
+                "code": sc["code"],
+                "name": sc["name"],
+                "industry": sc["industry"],
+                "close": sc["close"],
+                "atr14": sc["atr14"],
+                "stop_price": sc["stop_trigger_price"],
+                "is_surge": True,
+            })
+            seen_cands.add(sc["code"])
+
+    can_enter_stocks = market_allows_entry or (cfg.forward.enable_surge_in_bear and bool(surge_candidates))
+    eff_max_pos = (
+        defense.max_positions
+        if market_allows_entry
+        else min(defense.max_positions, cfg.forward.bear_surge_max_positions)
+    )
+    extra_scale = 1.0 if market_allows_entry else cfg.forward.bear_surge_risk_scale
+
+    if can_enter_stocks and eff_max_pos > len(held_codes) and combined_cands:
+        slots = eff_max_pos - len(held_codes)
+        # Reserve planned ETF cash if ETFs are deferred until tomorrow morning open
+        reserved_etf_cash = (
+            budget * (etf_plan.etf_006208.target_weight + etf_plan.etf_00631l.target_weight)
+            if (defer_etf_today and etf_plan is not None and not etf_holdings)
+            else 0.0
+        )
         if stage == "midday":
-            # Midday 12:51 window: AI auto-executes buy at live midday price!
-            for c in buy_candidates:
+            for c in combined_cands:
                 if slots <= 0:
                     break
                 code, ind = c["code"], c["industry"]
@@ -495,7 +539,10 @@ def step_forward_account(
                     continue
                 px_now = float(c["close"])
                 stop_px = floor_tw_tick(c["stop_price"])
-                qty = _size_for_forward(swing_budget, cash, px_now, stop_px, defense, cfg)
+                avail_stock_cash = max(0.0, cash - reserved_etf_cash)
+                qty = _size_for_forward(
+                    budget, swing_budget, avail_stock_cash, px_now, stop_px, defense, cfg, extra_scale
+                )
                 if qty <= 0:
                     continue
                 fee = broker_fee(px_now * qty, cfg.fees)
@@ -517,16 +564,16 @@ def step_forward_account(
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'FILLED', ?, ?, ?)
                        ON CONFLICT(signal_date, code) DO NOTHING""",
                     (trade_date, code, c["name"], ind, px_now, px_now, stop_px, qty,
-                     trade_date, px_now, f"12:51 盤中尾盤自動成交 {qty} 股 @ {px_now:.2f}"),
+                     trade_date, px_now, f"盤中自動成交 {qty} 股 @ {px_now:.2f}"),
                 )
                 _log_bot_action(
                     conn, trade_date, "12:51盤中", "STOCK_BUY", code, c["name"],
-                    qty, px_now, fee, f"盤中突破/拉回訊號自動買進（停損 {stop_px:.2f}）",
+                    qty, px_now, fee, f"盤中飆股/突破訊號自動買進（停損 {stop_px:.2f}）",
                 )
         else:
             # Post-market: queue tomorrow morning's PENDING limit orders
-            sim_cash = cash
-            for c in buy_candidates:
+            sim_cash = max(0.0, cash - reserved_etf_cash)
+            for c in combined_cands:
                 if slots <= 0:
                     break
                 code, ind = c["code"], c["industry"]
@@ -534,12 +581,15 @@ def step_forward_account(
                     continue
                 limit_px = floor_tw_tick(c["close"] + cfg.risk.gap_atr_multiple * c["atr14"])
                 stop_px = floor_tw_tick(c["stop_price"])
-                qty = _size_for_forward(swing_budget, sim_cash, limit_px, stop_px, defense, cfg)
+                qty = _size_for_forward(
+                    budget, swing_budget, sim_cash, limit_px, stop_px, defense, cfg, extra_scale
+                )
                 if qty <= 0:
                     continue
                 sim_cash -= limit_px * qty + broker_fee(limit_px * qty, cfg.fees)
                 slots -= 1
                 held_inds.append(ind)
+                tag_str = "短線飆股" if c.get("is_surge") else "量化選股"
                 conn.execute(
                     """INSERT INTO forward_orders(
                            signal_date, code, name, industry, ref_close, limit_price,
@@ -549,7 +599,7 @@ def step_forward_account(
                            limit_price=excluded.limit_price, stop_price=excluded.stop_price,
                            planned_shares=excluded.planned_shares, detail=excluded.detail""",
                     (trade_date, code, c["name"], ind, c["close"], limit_px, stop_px, qty,
-                     f"明日開盤限價 <= {limit_px:.2f} 自動買進 {qty} 股（停損 {stop_px:.2f}）"),
+                     f"[{tag_str}] 明日開盤限價 <= {limit_px:.2f} 自動買進 {qty} 股（停損 {stop_px:.2f}）"),
                 )
 
     # Recompute final mark-to-market after any midday buys

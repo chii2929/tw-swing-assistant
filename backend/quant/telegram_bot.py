@@ -29,36 +29,46 @@ def format_morning_order_ticket_message(snapshot: dict) -> str:
     else:
         lines.append("\n🧾 今日盤中零股建議掛單明細（直接照單設限價，不追高）：")
         for c in buy_cands:
-            tp_txt = (
-                f"\n    ▸ 短線停利參考：+20% ({c['tp20_price']:.2f}) / +30% ({c['tp30_price']:.2f})｜隔日漲停 {c['limit_up_price']:.2f}"
-                if "tp20_price" in c
+            cost_txt = f"（投入約 NT${c['position_cost']:,.0f}）" if "position_cost" in c else ""
+            pnl_txt = (
+                f"\n    ▸ 預估扣稅費實賺：漲停({c['limit_up_price']:.2f}) +NT${c['est_lu_net_pnl']:,.0f}｜"
+                f"+20%({c['tp20_price']:.2f}) +NT${c['est_tp20_net_pnl']:,.0f}｜"
+                f"+30%({c['tp30_price']:.2f}) +NT${c['est_tp30_net_pnl']:,.0f}"
+                if "est_tp20_net_pnl" in c
                 else ""
             )
             lines.append(
                 f"  🟢 {c['code']} {c['name']} ({c['industry']})\n"
-                f"    ▸ 買進股數：{c['suggested_shares']} 股\n"
-                f"    ▸ 限價單上限：{c['limit_buy_price']:.2f} 元（開盤超過此價放棄不追）\n"
-                f"    ▸ 成交後停損：{c['stop_trigger_price']:.2f} 元（預估最大風險 NT${c['risk_amount']:.0f}）{tp_txt}"
+                f"    ▸ 限價單上限（建議掛單價）：<= {c['limit_buy_price']:.2f} 元 × {c['suggested_shares']} 股{cost_txt}\n"
+                f"    ▸ 成交後停損：{c['stop_trigger_price']:.2f} 元（萬一停損最多賠 -NT${c['risk_amount']:,.0f}）{pnl_txt}"
             )
 
     surge_list = dash.get("surge_radar") or []
     if surge_list:
-        bear_warn = "（⚠️大盤空頭期僅供極短線快進快出，嚴守停損）" if not dash["market"]["allow_new_entries"] else ""
+        bear_warn = "（⚠️大盤空頭期僅供短線快進快出，嚴守停損）" if not dash["market"]["allow_new_entries"] else ""
         lines.append(f"\n🚀 短線爆量飆股雷達{bear_warn}：")
         for s in surge_list[:4]:
             lu_tag = "🔥準漲停 " if s.get("is_near_limit_up") else ""
+            cost_s = f"（約 NT${s['est_cost']:,.0f}）" if "est_cost" in s else ""
+            pnl_s = (
+                f"\n    ▸ 扣稅費預估淨賺：漲停({s['limit_up_price']:.2f}) +NT${s['est_lu_net_pnl']:,.0f}｜"
+                f"+20%({s['tp20_price']:.2f}) +NT${s['est_tp20_net_pnl']:,.0f}｜"
+                f"+30%({s['tp30_price']:.2f}) +NT${s['est_tp30_net_pnl']:,.0f}"
+                if "est_tp20_net_pnl" in s
+                else ""
+            )
             lines.append(
                 f"  ⚡ {lu_tag}{s['code']} {s['name']} [{s['market']}·{s['industry']}] 收 {s['close']} ({s['day_ret']*100:+.1f}%｜量 {s['vol_ratio']}x)\n"
-                f"    ▸ 不追高上限 {s['limit_buy_price']:.2f}｜停損 {s['stop_trigger_price']:.2f}｜+20%目標 {s['tp20_price']:.2f}｜+30%目標 {s['tp30_price']:.2f}"
+                f"    ▸ 建議掛單價 <= {s['limit_buy_price']:.2f} 元 × {s['suggested_shares']} 股{cost_s}｜停損 {s['stop_trigger_price']:.2f} ({s.get('est_stop_net_pnl', 0):+,.0f}){pnl_s}"
             )
 
     if etf:
         e62 = etf["etf_006208"]
         e63 = etf["etf_00631l"]
         lines.append(
-            f"\n🏦 ETF 核心池提示：\n"
-            f"  • 006208 ({e62['price']})：{e62['signal_label']}\n"
-            f"  • 00631L ({e63['price']})：{e63['signal_label']}"
+            f"\n🏦 ETF 核心池配置（總預算 NT${etf.get('total_capital', 40000):,.0f}）：\n"
+            f"  • 006208 ({e62['price']})：{e62['signal_label']}（目標 {e62['target_weight']*100:.0f}% ≈ {e62['rebalance_delta_shares']:+d} 股）\n"
+            f"  • 00631L ({e63['price']})：{e63['signal_label']}（目標 {e63['target_weight']*100:.0f}% ≈ {e63['rebalance_delta_shares']:+d} 股）"
         )
 
     lines.append(f"\nℹ️ {meta['disclaimer']}")
@@ -112,14 +122,14 @@ def format_daily_telegram_message(snapshot: dict, stage: str = "final") -> str:
         for c in cands[:6]:
             badge = v_icon.get(c["verdict"], c["verdict"])
             ex_note = " [⚠️3日內除權息]" if c.get("ex_div_flag") else ""
-            tp_line = (
-                f"｜+20%目標 {c['tp20_price']:.2f} / +30%目標 {c['tp30_price']:.2f}"
-                if "tp20_price" in c
+            pnl_line = (
+                f"\n    預估扣稅實賺：漲停 +NT${c['est_lu_net_pnl']:,.0f}｜+20%({c['tp20_price']:.2f}) +NT${c['est_tp20_net_pnl']:,.0f}｜+30%({c['tp30_price']:.2f}) +NT${c['est_tp30_net_pnl']:,.0f}"
+                if "est_tp20_net_pnl" in c
                 else ""
             )
             lines.append(
                 f"  {badge}｜{c['code']} {c['name']} ({c['industry']}){ex_note}\n"
-                f"    明日限價上限 {c['limit_buy_price']:.2f}｜停損 {c['stop_trigger_price']:.2f}｜建議 {c['suggested_shares']} 股{tp_line}\n"
+                f"    掛單價 <= {c['limit_buy_price']:.2f} × {c['suggested_shares']} 股（約 NT${c.get('position_cost', 0):,.0f}）｜停損 {c['stop_trigger_price']:.2f} (-NT${c.get('risk_amount', 0):,.0f}){pnl_line}\n"
                 f"    AI：{c['ai_summary']}"
             )
     if rejected_n > 0:
@@ -131,11 +141,18 @@ def format_daily_telegram_message(snapshot: dict, stage: str = "final") -> str:
         lines.append(f"\n🚀 短線爆量飆股雷達{bear_warn}：")
         for s in surge_list[:5]:
             lu_tag = "🔥準漲停 " if s.get("is_near_limit_up") else ""
+            pnl_s = (
+                f"\n    預估實賺：漲停({s['limit_up_price']:.2f}) +NT${s['est_lu_net_pnl']:,.0f}｜"
+                f"+20%({s['tp20_price']:.2f}) +NT${s['est_tp20_net_pnl']:,.0f}｜"
+                f"+30%({s['tp30_price']:.2f}) +NT${s['est_tp30_net_pnl']:,.0f}"
+                if "est_tp20_net_pnl" in s
+                else ""
+            )
             lines.append(
                 f"  ⚡ {lu_tag}{s['code']} {s['name']} [{s['market']}·{s['industry']}] "
                 f"收 {s['close']} ({s['day_ret']*100:+.1f}%｜量 {s['vol_ratio']}x)\n"
-                f"    上限 {s['limit_buy_price']:.2f}｜停損 {s['stop_trigger_price']:.2f}｜"
-                f"漲停價 {s['limit_up_price']:.2f}｜+20%停利 {s['tp20_price']:.2f}｜+30%停利 {s['tp30_price']:.2f}"
+                f"    掛單價 <= {s['limit_buy_price']:.2f} × {s['suggested_shares']} 股（約 NT${s.get('est_cost', 0):,.0f}）｜"
+                f"停損 {s['stop_trigger_price']:.2f} ({s.get('est_stop_net_pnl', 0):+,.0f}){pnl_s}"
             )
 
     if etf:

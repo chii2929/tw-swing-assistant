@@ -113,7 +113,12 @@ def execute_daily(
             if r_prev.status_code == 200:
                 prev_data = r_prev.json()
                 if prev_data.get("meta", {}).get("mode") == ("LIVE" if use_live else "MOCK"):
-                    restore_forward_from_snapshot(conn, prev_data.get("forward_live") or {})
+                    restore_forward_from_snapshot(
+                        conn,
+                        prev_data.get("forward_live") or {},
+                        min_inception_date=cfg.forward.reset_inception_date,
+                        expected_budget=float(cfg.forward.initial_budget),
+                    )
         except Exception:
             pass
 

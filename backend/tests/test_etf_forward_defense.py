@@ -157,3 +157,60 @@ def test_autonomous_etf_and_midday_execution_plus_stateless_restore(cfg):
     assert len(fwd2["active_positions"]) == 1
     assert any(lg["action"] == "STOCK_BUY" and "12:51" in lg["session"] for lg in fwd2["ledger_logs"])
 
+
+def test_40k_reset_defers_etf_to_tomorrow_open_and_executes_surge_plus_etf(cfg):
+    u_full = make_backtest_universe(n=160)
+    # Re-index last two bars to 2026-12-03 (tonight) and 2026-12-04 (tomorrow open)
+    new_idx = list(u_full.index.index[:-2]) + [pd.Timestamp("2026-12-03"), pd.Timestamp("2026-12-04")]
+    u_full.index.index = pd.DatetimeIndex(new_idx)
+    for k in u_full.prices:
+        u_full.prices[k].index = pd.DatetimeIndex(new_idx)
+    u_full.etf_prices = {"006208": 223.25, "00631L": 29.02}
+
+    u_tonight = make_backtest_universe(n=160)
+    u_tonight.index = u_full.index.iloc[:-1]
+    u_tonight.prices = {k: v.iloc[:-1] for k, v in u_full.prices.items()}
+    u_tonight.etf_prices = {"006208": 223.25, "00631L": 29.02}
+
+    conn = connect()
+    migrate(conn)
+
+    # Old 50k snapshot from 2026-12-01 MUST be ignored by reset guard
+    restore_forward_from_snapshot(
+        conn,
+        {"inception_date": "2026-12-01", "allocated_budget": 50000, "cash": 27000},
+        min_inception_date=cfg.forward.reset_inception_date,
+        expected_budget=float(cfg.forward.initial_budget),
+    )
+
+    plan_40k = compute_etf_plan(
+        u_tonight.index, price_006208=223.25, price_00631l=29.02, cfg=cfg,
+        existing_cash_budget=float(cfg.forward.initial_budget),
+    )
+    surge_cands = [{
+        "code": "3000", "name": "晶創光電", "industry": "半導體",
+        "close": float(u_tonight.prices["3000"]["close"].iloc[-1]),
+        "atr14": 2.0,
+        "stop_trigger_price": float(u_tonight.prices["3000"]["close"].iloc[-1]) - 5.0,
+    }]
+
+    # Tonight (2026-12-03, even if market_allows_entry=False): cash stays 40,000, queues PENDING surge order!
+    fwd_tonight = step_forward_account(
+        conn, "2026-12-03", u_tonight, [], False, cfg,
+        etf_plan=plan_40k, stage="final", surge_candidates=surge_cands,
+    )
+    assert fwd_tonight["allocated_budget"] == 40_000
+    assert fwd_tonight["cash"] == 40_000
+    assert fwd_tonight["etf_holdings"] == []
+    assert len(fwd_tonight["orders"]) == 1 and fwd_tonight["orders"][0]["status"] == "PENDING"
+
+    # Tomorrow morning (2026-12-04): fills BOTH queued surge stock AND 006208/00631L ETFs within 40,000!
+    u_full.prices["3000"].iloc[-1, u_full.prices["3000"].columns.get_loc("open")] = surge_cands[0]["close"]
+    fwd_tomorrow = step_forward_account(
+        conn, "2026-12-04", u_full, [], False, cfg,
+        etf_plan=plan_40k, stage="final", surge_candidates=[],
+    )
+    assert len(fwd_tomorrow["active_positions"]) == 1
+    assert {"006208", "00631L"} <= {h["code"] for h in fwd_tomorrow["etf_holdings"]}
+    assert fwd_tomorrow["cash"] >= 0
+

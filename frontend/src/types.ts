@@ -29,6 +29,10 @@ export interface Candidate {
   suggested_shares: number;
   position_cost: number;
   risk_amount: number;
+  est_stop_net_pnl?: number;
+  est_lu_net_pnl?: number;
+  est_tp20_net_pnl?: number;
+  est_tp30_net_pnl?: number;
   plan_approved: boolean;
   plan_reason: string;
   ex_div_flag: boolean;
@@ -61,6 +65,11 @@ export interface SurgeRadarItem {
   tp20_price: number;
   tp30_price: number;
   suggested_shares: number;
+  est_cost?: number;
+  est_stop_net_pnl?: number;
+  est_lu_net_pnl?: number;
+  est_tp20_net_pnl?: number;
+  est_tp30_net_pnl?: number;
   surge_score: number;
   is_near_limit_up: boolean;
 }

@@ -93,8 +93,8 @@ export function AppSimPanel({
 
   const defaultSim: AppSimPortfolio = {
     inceptionDate: tradeDate,
-    initialCapital: 100000,
-    cash: 100000,
+    initialCapital: 40000,
+    cash: 40000,
     shares006208: 0,
     avg006208: 0,
     shares00631L: 0,

@@ -12,15 +12,15 @@ const DB_NAME = "tw_swing_paper_db";
 const DB_VERSION = 1;
 
 export const DEFAULT_USER_SETTINGS: UserBudgetSettings = {
-  existingCashBudget: 100000,
-  monthlyNewBudget: 10000,
-  allocatedForwardBudget: 50000,
-  held006208Shares: 120,
-  avgCost006208: 215.0,
-  held00631LShares: 150,
-  avgCost00631L: 27.5,
+  existingCashBudget: 40000,
+  monthlyNewBudget: 5000,
+  allocatedForwardBudget: 40000,
+  held006208Shares: 0,
+  avgCost006208: 223.25,
+  held00631LShares: 0,
+  avgCost00631L: 29.02,
   allocationMode: "AI_AUTO",
-  customWeight00631L: 0.20,
+  customWeight00631L: 0.15,
   customWeightSwing: 0.50,
 };
 
@@ -90,10 +90,29 @@ export function suggestShares(
   entry: number,
   stop: number
 ): number {
-  if (entry <= 0 || stop >= entry) return 0;
+  if (entry <= 0 || stop >= entry || capital < entry) return 0;
   const byRisk = Math.floor((capital * 0.015) / (entry - stop));
   const byCap = Math.floor((capital * 0.3) / entry);
-  return Math.max(0, Math.min(byRisk, byCap));
+  return Math.max(1, Math.min(Math.max(1, byRisk), Math.max(1, byCap)));
+}
+
+export function estimateOrderCost(entryPrice: number, shares: number): number {
+  if (entryPrice <= 0 || shares <= 0) return 0;
+  const amt = entryPrice * shares;
+  return Math.round(amt + brokerFee(amt));
+}
+
+export function estimateNetPnl(
+  entryPrice: number,
+  exitPrice: number,
+  shares: number
+): number {
+  if (entryPrice <= 0 || exitPrice <= 0 || shares <= 0) return 0;
+  const buyAmt = entryPrice * shares;
+  const sellAmt = exitPrice * shares;
+  return Math.round(
+    sellAmt - buyAmt - brokerFee(buyAmt) - brokerFee(sellAmt) - sellTax(sellAmt)
+  );
 }
 
 export function buildClosedTrade(

@@ -147,6 +147,15 @@ class DefenseCfg(BaseModel):
     recovery_win_rate: float
 
 
+class ForwardCfg(BaseModel):
+    initial_budget: int = 40000
+    reset_inception_date: str = "2026-12-03"
+    defer_etf_on_date: str = "2026-12-03"
+    enable_surge_in_bear: bool = True
+    bear_surge_max_positions: int = 2
+    bear_surge_risk_scale: float = 0.75
+
+
 class Config(BaseModel):
     capital: int
     market_filter: MarketFilterCfg
@@ -163,6 +172,7 @@ class Config(BaseModel):
     evaluation: EvaluationCfg
     etf: ETFCfg
     defense: DefenseCfg
+    forward: ForwardCfg = ForwardCfg()
 
 
 DEFAULT_PATH = Path(__file__).resolve().parent.parent / "config.yaml"

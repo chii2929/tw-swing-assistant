@@ -265,11 +265,13 @@ def scan_surge_radar(u, cfg: Config, max_items: int = 8) -> list[dict]:
     """
     import math
     from .defense import floor_tw_tick
+    from .fees import broker_fee, round_trip_pnl
     from .sizing import initial_stop
 
     dispositions: set[str] = getattr(u, "dispositions", set()) or set()
     names: dict[str, str] = getattr(u, "names", {}) or {}
     mtypes: dict[str, str] = getattr(u, "market_type", {}) or {}
+    ref_cap = float(cfg.forward.initial_budget)
     items: list[dict] = []
 
     for code, df in u.prices.items():
@@ -342,9 +344,14 @@ def scan_surge_radar(u, cfg: Config, max_items: int = 8) -> list[dict]:
         tp30_px = floor_tw_tick(c * (1.0 + cfg.exit.surge_tp_wave_pct))
 
         risk_per_sh = max(0.5, limit_buy - stop_trig)
-        by_risk = math.floor((cfg.capital * cfg.risk.max_risk_per_trade) / risk_per_sh)
-        by_cap = math.floor((cfg.capital * cfg.risk.max_position_pct) / limit_buy)
+        by_risk = math.floor((ref_cap * cfg.risk.max_risk_per_trade) / risk_per_sh)
+        by_cap = math.floor((ref_cap * cfg.risk.max_position_pct) / limit_buy)
         sug_sh = max(1, min(by_risk, by_cap))
+        est_cost = round(limit_buy * sug_sh + broker_fee(limit_buy * sug_sh, cfg.fees))
+        est_stop_loss = round(round_trip_pnl(limit_buy, stop_trig, sug_sh, cfg.fees).net)
+        est_lu_net = round(round_trip_pnl(limit_buy, lu_px, sug_sh, cfg.fees).net)
+        est_tp20_net = round(round_trip_pnl(limit_buy, tp20_px, sug_sh, cfg.fees).net)
+        est_tp30_net = round(round_trip_pnl(limit_buy, tp30_px, sug_sh, cfg.fees).net)
 
         surge_score = (
             day_ret * 400.0
@@ -371,6 +378,11 @@ def scan_surge_radar(u, cfg: Config, max_items: int = 8) -> list[dict]:
             "tp20_price": tp20_px,
             "tp30_price": tp30_px,
             "suggested_shares": sug_sh,
+            "est_cost": est_cost,
+            "est_stop_net_pnl": est_stop_loss,
+            "est_lu_net_pnl": est_lu_net,
+            "est_tp20_net_pnl": est_tp20_net,
+            "est_tp30_net_pnl": est_tp30_net,
             "surge_score": round(surge_score, 1),
             "is_near_limit_up": day_ret >= 0.085,
         })
