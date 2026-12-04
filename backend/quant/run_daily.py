@@ -85,28 +85,13 @@ def execute_daily(
                 send_telegram_message(tg_token, tg_chat, msg)
             return snapshot
 
-    if use_live:
-        u = fetch_live_universe(cfg, token=finmind_token, include_intraday=(stage == "midday"))
-    else:
-        u = make_backtest_universe()
-
-    llm = (
-        make_gemini_callable(gemini_key, cfg.ai.model, fallback_models=cfg.ai.fallback_models)
-        if (use_live and gemini_key)
-        else None
-    )
-    news_fn = (
-        (lambda code, name, as_of: fetch_google_news(f"{code} {name} 台股", as_of, cfg))
-        if use_live
-        else None
-    )
-
     db_file = Path(db_path)
     db_file.parent.mkdir(parents=True, exist_ok=True)
     conn = connect(str(db_file))
     migrate(conn)
 
-    # Restore persistent AI forward account state across stateless GitHub Actions runs
+    # Restore persistent AI forward account state BEFORE fetching universe so
+    # existing PENDING orders and open positions are ALWAYS fetched for fills/exits!
     if prev_snapshot_url:
         try:
             r_prev = httpx.get(prev_snapshot_url, follow_redirects=True, timeout=12.0)
@@ -121,6 +106,34 @@ def execute_daily(
                     )
         except Exception:
             pass
+
+    must_rows = conn.execute(
+        """SELECT DISTINCT code FROM forward_orders WHERE status = 'PENDING'
+           UNION
+           SELECT DISTINCT code FROM forward_positions"""
+    ).fetchall()
+    must_include_codes = [str(r["code"]) for r in must_rows if r["code"]]
+
+    if use_live:
+        u = fetch_live_universe(
+            cfg,
+            token=finmind_token,
+            include_intraday=(stage == "midday"),
+            must_include_codes=must_include_codes,
+        )
+    else:
+        u = make_backtest_universe()
+
+    llm = (
+        make_gemini_callable(gemini_key, cfg.ai.model, fallback_models=cfg.ai.fallback_models)
+        if (use_live and gemini_key)
+        else None
+    )
+    news_fn = (
+        (lambda code, name, as_of: fetch_google_news(f"{code} {name} 台股", as_of, cfg))
+        if use_live
+        else None
+    )
 
     job = run_daily_job(conn, u, cfg, llm=llm, news_fetcher=news_fn)
     snapshot = build_snapshot(conn, u, cfg, job=job, stage=stage)

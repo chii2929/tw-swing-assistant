@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Optional
@@ -67,15 +68,26 @@ def finmind_get(
     headers = {"Authorization": f"Bearer {token}"} if token else {}
 
     own = client is None
-    http = client or httpx.Client(timeout=25.0)
+    http = client or httpx.Client(timeout=30.0)
     try:
-        resp = http.get(FINMIND_URL, params=params, headers=headers)
-        if resp.status_code in (402, 429):
-            return pd.DataFrame()
-        resp.raise_for_status()
-        payload = resp.json()
-        rows = payload.get("data") or []
-        return pd.DataFrame(rows)
+        for attempt in range(1, 4):
+            try:
+                resp = http.get(FINMIND_URL, params=params, headers=headers)
+                if resp.status_code in (402, 429):
+                    return pd.DataFrame()
+                if resp.status_code >= 500 and attempt < 3:
+                    time.sleep(1.5 * attempt)
+                    continue
+                resp.raise_for_status()
+                payload = resp.json()
+                rows = payload.get("data") or []
+                return pd.DataFrame(rows)
+            except (httpx.TimeoutException, httpx.TransportError):
+                if attempt < 3:
+                    time.sleep(1.5 * attempt)
+                    continue
+                return pd.DataFrame()
+        return pd.DataFrame()
     finally:
         if own:
             http.close()
@@ -355,6 +367,7 @@ def fetch_live_universe(
     as_of: Optional[str] = None,
     codes_limit: Optional[int] = None,
     include_intraday: bool = False,
+    must_include_codes: Optional[list[str]] = None,
 ) -> LiveUniverse:
     """Fetch Taiwan market universe (TWSE + TPEX 2-stage audition) + optional Yahoo live bar."""
     eff_limit = codes_limit if codes_limit is not None else cfg.liquidity.dynamic_pool_size
@@ -410,13 +423,17 @@ def fetch_live_universe(
         if "type" in eq_df.columns:
             eq_df = eq_df[eq_df["type"].astype(str).str.lower().isin(["twse", "tpex"])]
         by_id = eq_df.set_index(eq_df["stock_id"].astype(str))
-        ordered_codes = fetch_twse_tpex_audition_codes(by_id, disp_codes, cfg, eff_limit)
+        must_set = {str(c).strip() for c in (must_include_codes or []) if str(c).strip()}
+        ordered_codes: list[str] = [c for c in (must_include_codes or []) if c in by_id.index]
+        for ac in fetch_twse_tpex_audition_codes(by_id, disp_codes, cfg, eff_limit):
+            if ac not in ordered_codes:
+                ordered_codes.append(ac)
         for extra in by_id.index:
-            if len(ordered_codes) >= eff_limit:
+            if len(ordered_codes) >= eff_limit + len(must_set):
                 break
             if extra not in ordered_codes:
                 ordered_codes.append(extra)
-        ordered_codes = ordered_codes[:eff_limit]
+        ordered_codes = ordered_codes[: eff_limit + len(must_set)]
 
         prices: dict[str, pd.DataFrame] = {}
         inst: dict[str, pd.DataFrame] = {}
@@ -427,6 +444,7 @@ def fetch_live_universe(
         market_types: dict[str, str] = {}
 
         for code in ordered_codes:
+            is_must = code in must_set
             row = by_id.loc[code]
             if isinstance(row, pd.DataFrame):
                 row = row.iloc[0]
@@ -434,14 +452,14 @@ def fetch_live_universe(
             industry[code] = str(row.get("industry_category", "未分類"))
             market_types[code] = str(row.get("type", "twse")).lower()
             px_raw = finmind_get("TaiwanStockPrice", s_str, e_str, code, token=token, client=client)
-            if px_raw.empty or len(px_raw) < 62:
+            if px_raw.empty or (not is_must and len(px_raw) < 62):
                 continue
             last_raw_close = float(px_raw["close"].astype(float).iloc[-1])
-            if last_raw_close < cfg.liquidity.min_price:
+            if not is_must and last_raw_close < cfg.liquidity.min_price:
                 continue
             # Only skip illiquid stocks that never reached 80% of turnover floor across window
             max_turn20 = px_raw["Trading_money"].astype(float).rolling(20).mean().max()
-            if pd.isna(max_turn20) or float(max_turn20) < cfg.liquidity.min_avg_turnover * 0.8:
+            if not is_must and (pd.isna(max_turn20) or float(max_turn20) < cfg.liquidity.min_avg_turnover * 0.8):
                 prices[code] = parse_price_frame(px_raw)
                 continue
 
