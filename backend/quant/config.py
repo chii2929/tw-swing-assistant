@@ -121,6 +121,10 @@ class EvaluationCfg(BaseModel):
     mc_mdd95_green: float
     mc_mdd95_yellow: float
     recent_winrate_yellow: float
+    slippage_bps: float = 20.0
+    limit_lock_pct: float = 0.095
+    walk_forward_segments: int = 4
+    etf_2x_annual_drag: float = 0.015
 
 
 class ETFCfg(BaseModel):
@@ -173,6 +177,7 @@ class Config(BaseModel):
     etf: ETFCfg
     defense: DefenseCfg
     forward: ForwardCfg = ForwardCfg()
+    watchlist: list[str] = []
 
 
 DEFAULT_PATH = Path(__file__).resolve().parent.parent / "config.yaml"

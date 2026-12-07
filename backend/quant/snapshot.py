@@ -11,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 
 from .backtest import run_backtest
+from .blind_benchmark import run_blind_benchmark
 from .config import Config, load_config
 from .defense import analyze_failures, floor_tw_tick
 from .etf_allocator import compute_etf_plan
@@ -18,7 +19,7 @@ from .exit_machine import ClosedTrade, load_active_positions
 from .fees import broker_fee, round_trip_pnl
 from .forward_account import step_forward_account
 from .health import evaluate_health
-from .indicators import sma
+from .indicators import atr as calc_atr, sma
 from .montecarlo import run_monte_carlo
 from .pipeline import DailyJobOutput, run_daily_job
 from .screener import scan_surge_radar
@@ -106,16 +107,116 @@ def build_paper_journal_payload(conn: sqlite3.Connection, cfg: Config) -> dict:
     }
 
 
+def _build_watchlist_updates(
+    u,
+    cfg: Config,
+    watchlist_codes: list[str],
+    masters: dict[str, dict],
+    directory: dict[str, list[str]],
+    market_allows_entry: bool,
+) -> list[dict]:
+    """Compute daily update + suggested shares for custom watchlist codes."""
+    updates: list[dict] = []
+    ref_cap = float(cfg.forward.initial_budget)
+    for raw_code in watchlist_codes:
+        code = str(raw_code).strip().upper()
+        df = u.prices.get(code)
+        if df is None or len(df) < 15:
+            continue
+        close = float(df["close"].iloc[-1])
+        prev_close = float(df["close"].iloc[-2]) if len(df) >= 2 else close
+        day_ret = (close / prev_close - 1.0) if prev_close > 0 else 0.0
+        low = float(df["low"].iloc[-1])
+        ma10_s = sma(df["close"], 10)
+        ma20_s = sma(df["close"], 20)
+        ma60_s = sma(df["close"], 60)
+        atr_s = calc_atr(df, cfg.risk.atr_window)
+        ma10 = None if pd.isna(ma10_s.iloc[-1]) else round(float(ma10_s.iloc[-1]), 2)
+        ma20 = None if pd.isna(ma20_s.iloc[-1]) else round(float(ma20_s.iloc[-1]), 2)
+        ma60 = None if pd.isna(ma60_s.iloc[-1]) else round(float(ma60_s.iloc[-1]), 2)
+        atr14 = float(atr_s.iloc[-1]) if not pd.isna(atr_s.iloc[-1]) else close * 0.03
+
+        raw_stop = max(
+            close - cfg.risk.atr_stop_multiple * atr14,
+            min(low, ma20 if ma20 is not None else low),
+        )
+        stop_trig = floor_tw_tick(raw_stop)
+        if stop_trig >= close:
+            stop_trig = floor_tw_tick(close * 0.95)
+        limit_buy = floor_tw_tick(close + cfg.risk.gap_atr_multiple * atr14)
+        risk_gap = max(0.5, limit_buy - stop_trig)
+        sug_shares = max(
+            1,
+            min(
+                math.floor((ref_cap * cfg.risk.max_risk_per_trade) / risk_gap),
+                math.floor((ref_cap * cfg.risk.max_position_pct) / limit_buy),
+            ),
+        )
+        est_cost = round(limit_buy * sug_shares + broker_fee(limit_buy * sug_shares, cfg.fees))
+
+        trend_ok = (
+            ma20 is not None
+            and ma60 is not None
+            and close > ma20
+            and ma20 > ma60
+        )
+        if trend_ok and market_allows_entry:
+            verdict_badge = "🟢 多頭偏強（可依限價布局）"
+            verdict_tone = "buy"
+            action_plan = f"建議限價 <= {limit_buy:.2f} 元買進 {sug_shares} 股（約 NT${est_cost:,}），停損 {stop_trig:.2f} 元。"
+        elif trend_ok:
+            verdict_badge = "🟡 逆勢多頭（大盤空頭期僅小倉）"
+            verdict_tone = "warn"
+            action_plan = f"個股走強但大盤偏空，若切入限價 <= {limit_buy:.2f} 元、建議 {sug_shares} 股內嚴守停損 {stop_trig:.2f}。"
+        elif ma60 is not None and close > ma60:
+            verdict_badge = "🟡 季線上整理（等轉強）"
+            verdict_tone = "warn"
+            action_plan = f"暫不追價，觀察站回 20MA ({ma20 or close:.2f}) 再評估，參考建議股數 {sug_shares} 股。"
+        else:
+            verdict_badge = "🔴 趨勢偏弱（空手觀望）"
+            verdict_tone = "sell"
+            action_plan = f"收盤低於月/季線支撐，建議觀望不接刀，待站穩 20MA 再追蹤。"
+
+        m_info = masters.get(code, {})
+        dir_info = directory.get(code)
+        name = m_info.get("name") or (dir_info[0] if dir_info else code)
+        industry = m_info.get("industry") or (dir_info[1] if dir_info else u.industry.get(code, "台股"))
+        dt_str = str(df.index[-1].date()) if hasattr(df.index[-1], "date") else str(df.index[-1])
+
+        updates.append({
+            "code": code,
+            "name": name,
+            "industry": industry,
+            "trade_date": dt_str,
+            "close": round(close, 2),
+            "day_ret": round(day_ret, 4),
+            "ma10": ma10,
+            "ma20": ma20,
+            "ma60": ma60,
+            "atr14": round(atr14, 2),
+            "limit_buy_price": limit_buy,
+            "stop_trigger_price": stop_trig,
+            "suggested_shares": sug_shares,
+            "est_cost": est_cost,
+            "verdict_badge": verdict_badge,
+            "verdict_tone": verdict_tone,
+            "action_plan": action_plan,
+        })
+    return updates
+
+
 def build_snapshot(
     conn: sqlite3.Connection,
     u,
     cfg: Config,
     job: DailyJobOutput | None = None,
     stage: str = "final",
+    watchlist_codes: list[str] | None = None,
 ) -> dict:
     """Run (or reuse) daily job + ETF plan + Forward Live Account + Historical Backtest."""
     daily = job or run_daily_job(conn, u, cfg)
     bt = run_backtest(u, cfg)
+    blind_bm = run_blind_benchmark(u, cfg)
     c_stats = compute_curve_stats(bt.initial_capital, bt.equity_curve, cfg)
     t_stats = compute_trade_stats(bt.closed_trades, cfg)
     mc = run_monte_carlo(bt.closed_trades, cfg)
@@ -264,6 +365,17 @@ def build_snapshot(
     for ap in pos_payload["active"]:
         chart_codes.add(ap["code"])
 
+    wl_codes = list(
+        dict.fromkeys(
+            [str(c).strip().upper() for c in (watchlist_codes if watchlist_codes is not None else cfg.watchlist) if str(c).strip()]
+        )
+    )
+    watchlist_updates = _build_watchlist_updates(
+        u, cfg, wl_codes, masters, directory, daily.market.allow_new_entries
+    )
+    for wu in watchlist_updates:
+        chart_codes.add(wu["code"])
+
     charts = {"TAIEX": _df_chart_bars(u.index, tail=80)}
     for code in sorted(chart_codes):
         if code in u.prices:
@@ -289,6 +401,7 @@ def build_snapshot(
             "surge_radar": surge_items,
             "near_misses": near_items,
         },
+        "watchlist_updates": watchlist_updates,
         "etf": asdict(etf_plan),
         "forward_live": forward_live,
         "positions": pos_payload,
@@ -303,6 +416,7 @@ def build_snapshot(
             "equity_curve": [asdict(pt) for pt in bt.equity_curve],
             "system_trades": [asdict(t) for t in bt.closed_trades],
             "skipped_gaps": bt.skipped_gaps,
+            "blind_benchmark": blind_bm,
         },
         "paper_journal": build_paper_journal_payload(conn, cfg),
         "stock_directory": directory,

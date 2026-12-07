@@ -106,6 +106,10 @@ evaluation:
   mc_mdd95_green: 0.20
   mc_mdd95_yellow: 0.28
   recent_winrate_yellow: 0.30
+  slippage_bps: 20
+  limit_lock_pct: 0.095
+  walk_forward_segments: 4
+  etf_2x_annual_drag: 0.015
 
 etf:
   core_pool_pct: 0.50
@@ -136,6 +140,9 @@ forward:
   enable_surge_in_bear: true
   bear_surge_max_positions: 2
   bear_surge_risk_scale: 0.75
+
+# 自選觀察清單（也可透過 GitHub Actions Variable/Secret `WATCHLIST_CODES` 如 "2330,2603" 設定，每日定時更新並推播建議股數）
+watchlist: []
 
 
 

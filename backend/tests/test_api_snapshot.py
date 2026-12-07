@@ -7,7 +7,8 @@ from fastapi.routing import APIRoute
 from quant.api import PaperBuyRequest, PaperCloseRequest, create_app
 from quant.db import connect, migrate
 from quant.mock import make_backtest_universe
-from quant.snapshot import export_snapshot_file
+from quant.snapshot import build_snapshot, export_snapshot_file
+from quant.telegram_bot import format_daily_telegram_message, format_morning_order_ticket_message
 
 
 def _route_map(app):
@@ -96,3 +97,24 @@ def test_export_snapshot_json_file(tmp_path, cfg):
     assert {"meta", "dashboard", "etf", "forward_live", "positions", "evaluation", "paper_journal", "charts"} <= set(data.keys())
     assert "TAIEX" in data["charts"]
     assert "3000" in data["charts"]
+
+
+def test_watchlist_updates_and_telegram_push(cfg):
+    conn = connect()
+    migrate(conn)
+    u = make_backtest_universe()
+    snap = build_snapshot(conn, u, cfg, watchlist_codes=["3000", "3001"])
+    wl = snap["watchlist_updates"]
+    assert len(wl) == 2
+    assert {w["code"] for w in wl} == {"3000", "3001"}
+    for w in wl:
+        assert w["suggested_shares"] >= 1
+        assert w["limit_buy_price"] > w["stop_trigger_price"]
+        assert w["code"] in snap["charts"]
+
+    morning_msg = format_morning_order_ticket_message(snap)
+    daily_msg = format_daily_telegram_message(snap, stage="final")
+    assert "我的自選觀察每日更新" in morning_msg
+    assert "3000" in morning_msg
+    assert "我的自選觀察更新" in daily_msg
+    assert "3001" in daily_msg

@@ -1,0 +1,134 @@
+name: Cloud AI Issue Developer (Mobile Remote Coding)
+
+on:
+  issues:
+    types: [opened, labeled]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: "ai-issue-${{ github.event.issue.number }}"
+  cancel-in-progress: false
+
+jobs:
+  ai-dev:
+    runs-on: ubuntu-latest
+    # Security guard: ONLY allow the repository owner to trigger cloud AI edits!
+    if: >-
+      (
+        github.event_name == 'issues' &&
+        github.event.issue.user.login == github.repository_owner &&
+        (
+          startsWith(github.event.issue.title, '[AI]') ||
+          startsWith(github.event.issue.title, 'AI:') ||
+          contains(github.event.issue.labels.*.name, 'ai')
+        )
+      ) || (
+        github.event_name == 'issue_comment' &&
+        !github.event.issue.pull_request &&
+        github.event.comment.user.login == github.repository_owner &&
+        startsWith(github.event.comment.body, '/ai')
+      )
+
+    steps:
+      - name: Acknowledge request on Issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE_NUM" --body "🤖 雲端 AI 已收到你的手機指令，正在閱讀程式碼、進行修改並執行自動測試（pytest + 前端 build），完成後會在此回覆並建立 PR…"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "backend/requirements.txt"
+
+      - name: Install backend & AI SDK dependencies
+        run: pip install -r backend/requirements.txt google-genai
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: "frontend/package-lock.json"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Collect full Issue conversation context
+        id: ctx
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+        run: |
+          gh issue view "$ISSUE_NUM" --json comments --jq '.comments | map(.author.login + ": " + .body) | join("\n---\n")' > issue_comments.txt || true
+
+      - name: Run Cloud AI Issue Agent (Plan -> Edit -> Test -> Self-Fix)
+        id: agent
+        continue-on-error: true
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          export ISSUE_COMMENTS="$(cat issue_comments.txt)"
+          python .github/scripts/ai_issue_agent.py
+
+      - name: Create or update PR if tests passed with code changes
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          AGENT_OUTCOME: ${{ steps.agent.outcome }}
+        run: |
+          if [ "$AGENT_OUTCOME" = "success" ] && [ -n "$(git status --porcelain backend frontend)" ]; then
+            BRANCH="ai/issue-${ISSUE_NUM}"
+            git config user.name "antigravity-cloud-bot"
+            git config user.email "bot@users.noreply.github.com"
+            git checkout -B "$BRANCH"
+            git add backend frontend
+            git commit -m "feat(ai): resolve issue #${ISSUE_NUM}"
+            git push origin "$BRANCH" --force-with-lease
+
+            EXISTING_PR=$(gh pr list --head "$BRANCH" --state open --json url --jq '.[0].url')
+            if [ -n "$EXISTING_PR" ]; then
+              PR_URL="$EXISTING_PR"
+            else
+              PR_URL=$(gh pr create \
+                --base main \
+                --head "$BRANCH" \
+                --title "🤖 AI: ${ISSUE_TITLE} (#${ISSUE_NUM})" \
+                --body "$(cat ai_summary.md)\n\nCloses #${ISSUE_NUM}")
+            fi
+            echo "pr_url=$PR_URL" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Post final reply on Issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+          PR_URL: ${{ steps.pr.outputs.pr_url }}
+        run: |
+          if [ ! -f ai_summary.md ]; then
+            echo "❌ 雲端 AI 執行發生未預期錯誤，請至 Actions 日誌查看詳情。" > ai_summary.md
+          fi
+          if [ -n "$PR_URL" ]; then
+            printf "\n\n---\n🚀 **已自動建立 Pull Request**：%s\n👉 在手機 GitHub App 點進去按 **Merge pull request** 即可自動部署新版至你的 iPhone PWA！" "$PR_URL" >> ai_summary.md
+          fi
+          gh issue comment "$ISSUE_NUM" --body-file ai_summary.md

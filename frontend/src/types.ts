@@ -301,6 +301,7 @@ export interface Snapshot {
     surge_radar?: SurgeRadarItem[];
     near_misses: NearMiss[];
   };
+  watchlist_updates?: WatchlistDailyUpdate[];
   etf: ETFPlan;
   forward_live: ForwardLive;
   evaluation: {
@@ -348,6 +349,7 @@ export interface Snapshot {
       open_positions: number;
     }[];
     system_trades: TradeRecord[];
+    blind_benchmark?: BlindBenchmarkReport;
   };
   charts: Record<string, ChartBar[]>;
   stock_directory?: Record<string, string[]>;
@@ -384,6 +386,75 @@ export interface AppSimPortfolio {
   stockPositions: LocalPaperPosition[];
   closedTrades: TradeRecord[];
   logs: string[];
+}
+
+export interface BlindStrategySummary {
+  final_equity: number;
+  total_return: number;
+  cagr: number;
+  max_drawdown: number;
+  sharpe: number;
+}
+
+export interface WalkForwardSegment {
+  segment: number;
+  start_date: string;
+  end_date: string;
+  trading_days: number;
+  benchmark_return: number;
+  swing_return: number;
+  dual_pool_return: number;
+  swing_alpha: number;
+  dual_pool_alpha: number;
+  swing_beat_benchmark: boolean;
+  dual_beat_benchmark: boolean;
+}
+
+export interface BlindBenchmarkReport {
+  slippage_bps: number;
+  limit_lock_pct: number;
+  start_date: string;
+  end_date: string;
+  trading_days: number;
+  benchmark: BlindStrategySummary;
+  swing_blind: BlindStrategySummary;
+  dual_pool_blind: BlindStrategySummary;
+  swing_alpha: number;
+  dual_pool_alpha: number;
+  swing_trade_stats: TradeStats;
+  blocked_limit_up_entries: number;
+  deferred_limit_down_exits: number;
+  walk_forward_segments: WalkForwardSegment[];
+  curve: {
+    date: string;
+    benchmark_equity: number;
+    swing_equity: number;
+    dual_pool_equity: number;
+    benchmark_dd: number;
+    swing_dd: number;
+    dual_pool_dd: number;
+  }[];
+  audit_notes: string[];
+}
+
+export interface WatchlistDailyUpdate {
+  code: string;
+  name: string;
+  industry: string;
+  trade_date: string;
+  close: number;
+  day_ret: number;
+  ma10: number | null;
+  ma20: number | null;
+  ma60: number | null;
+  atr14: number;
+  limit_buy_price: number;
+  stop_trigger_price: number;
+  suggested_shares: number;
+  est_cost: number;
+  verdict_badge: string;
+  verdict_tone: "buy" | "hold" | "warn" | "sell";
+  action_plan: string;
 }
 
 export interface UserBudgetSettings {

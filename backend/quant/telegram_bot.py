@@ -1,10 +1,19 @@
 """Telegram Bot push notification formatter & sender (08:30 order ticket + 18:30 EOD)."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import httpx
 
+TW_TZ = timezone(timedelta(hours=8))
 
-def format_morning_order_ticket_message(snapshot: dict) -> str:
+
+def _now_tw_hhmm(now_tw: datetime | None = None) -> str:
+    dt = now_tw.astimezone(TW_TZ) if now_tw is not None else datetime.now(TW_TZ)
+    return dt.strftime("%H:%M")
+
+
+def format_morning_order_ticket_message(snapshot: dict, now_tw: datetime | None = None) -> str:
     """08:30 Pre-market concrete limit-order & share count notification."""
     meta = snapshot["meta"]
     dash = snapshot["dashboard"]
@@ -12,10 +21,11 @@ def format_morning_order_ticket_message(snapshot: dict) -> str:
     etf = snapshot.get("etf", {})
     fwd = snapshot.get("forward_live", {})
     def_info = fwd.get("defense", {})
+    hhmm = _now_tw_hhmm(now_tw)
 
     buy_cands = [c for c in dash.get("candidates", []) if c["verdict"] == "BUY"]
     lines = [
-        f"⏰ 08:30 開盤前掛單小幫手（基準日 {meta['trade_date']}）",
+        f"⏰ {hhmm} 開盤前掛單小幫手（基準日 {meta['trade_date']}）",
         f"• 實操防禦檔位：{def_info.get('label', '🟢 正常標準檔位')}",
         f"• 隔夜美股環境：{gm['score']} 分 ({gm['regime']})",
     ]
@@ -62,6 +72,15 @@ def format_morning_order_ticket_message(snapshot: dict) -> str:
                 f"    ▸ 建議掛單價 <= {s['limit_buy_price']:.2f} 元 × {s['suggested_shares']} 股{cost_s}｜停損 {s['stop_trigger_price']:.2f} ({s.get('est_stop_net_pnl', 0):+,.0f}){pnl_s}"
             )
 
+    wl_updates = snapshot.get("watchlist_updates") or []
+    if wl_updates:
+        lines.append("\n👀 我的自選觀察每日更新（含建議股數）：")
+        for w in wl_updates[:8]:
+            lines.append(
+                f"  • {w['code']} {w['name']} 收 {w['close']:.2f} ({w['day_ret']*100:+.1f}%)｜{w['verdict_badge']}\n"
+                f"    ▸ 限價 <= {w['limit_buy_price']:.2f} × {w['suggested_shares']} 股（約 NT${w['est_cost']:,}）｜停損 {w['stop_trigger_price']:.2f}"
+            )
+
     if etf:
         e62 = etf["etf_006208"]
         e63 = etf["etf_00631l"]
@@ -75,9 +94,11 @@ def format_morning_order_ticket_message(snapshot: dict) -> str:
     return "\n".join(lines)
 
 
-def format_daily_telegram_message(snapshot: dict, stage: str = "final") -> str:
+def format_daily_telegram_message(
+    snapshot: dict, stage: str = "final", now_tw: datetime | None = None
+) -> str:
     if stage == "morning":
-        return format_morning_order_ticket_message(snapshot)
+        return format_morning_order_ticket_message(snapshot, now_tw=now_tw)
 
     meta = snapshot["meta"]
     dash = snapshot["dashboard"]
@@ -87,12 +108,19 @@ def format_daily_telegram_message(snapshot: dict, stage: str = "final") -> str:
     fwd = snapshot.get("forward_live", {})
     fwd_stats = fwd.get("stats", {})
 
+    dt_tw = now_tw.astimezone(TW_TZ) if now_tw is not None else datetime.now(TW_TZ)
+    hhmm = dt_tw.strftime("%H:%M")
+    midday_label = (
+        f"🕛 {hhmm} 盤中尾盤決策"
+        if (dt_tw.hour * 60 + dt_tw.minute) >= 12 * 60 + 20
+        else f"📈 {hhmm} 盤中即時更新"
+    )
     stage_map = {
-        "midday": "🕛 12:51 盤中尾盤決策",
-        "pre": "15:41 價量初篩",
-        "final": "18:26 盤後定稿",
+        "midday": midday_label,
+        "pre": f"{hhmm} 價量初篩",
+        "final": f"{hhmm} 盤後定稿",
     }
-    stage_tag = stage_map.get(stage, "18:26 盤後定稿")
+    stage_tag = stage_map.get(stage, f"{hhmm} 盤後定稿")
     mkt_badge = "🔴 空頭保護（暫停新進場）" if mkt["bear"] else "🟢 多頭可進場"
     gm_icon = {"BULLISH": "🟢", "NEUTRAL": "🟡", "CAUTION": "🔴", "INCOMPLETE": "⚪"}.get(gm["regime"], "⚪")
 
@@ -153,6 +181,15 @@ def format_daily_telegram_message(snapshot: dict, stage: str = "final") -> str:
                 f"收 {s['close']} ({s['day_ret']*100:+.1f}%｜量 {s['vol_ratio']}x)\n"
                 f"    掛單價 <= {s['limit_buy_price']:.2f} × {s['suggested_shares']} 股（約 NT${s.get('est_cost', 0):,.0f}）｜"
                 f"停損 {s['stop_trigger_price']:.2f} ({s.get('est_stop_net_pnl', 0):+,.0f}){pnl_s}"
+            )
+
+    wl_updates = snapshot.get("watchlist_updates") or []
+    if wl_updates:
+        lines.append("\n👀 我的自選觀察更新（含建議股數）：")
+        for w in wl_updates[:8]:
+            lines.append(
+                f"  • {w['code']} {w['name']} 收 {w['close']:.2f} ({w['day_ret']*100:+.1f}%)｜{w['verdict_badge']}\n"
+                f"    限價 <= {w['limit_buy_price']:.2f} × {w['suggested_shares']} 股（約 NT${w['est_cost']:,}）｜停損 {w['stop_trigger_price']:.2f}"
             )
 
     if etf:

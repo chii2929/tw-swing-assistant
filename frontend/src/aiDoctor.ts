@@ -17,6 +17,7 @@ export interface StockDiagnosisReport {
   name: string;
   industry: string;
   close: number;
+  dayChangePct?: number;
   ma10: number;
   ma20: number;
   ma60: number;
@@ -30,6 +31,8 @@ export interface StockDiagnosisReport {
   limitBuyPrice: number;
   stopPrice: number;
   suggestedShares: number;
+  suggestedAction?: "BUY" | "HOLD" | "ADD" | "REDUCE" | "EXIT" | "WAIT";
+  suggestedReducePct?: number; // 0..100 AI risk-based reduction recommendation
   verdictBadge: string;
   verdictTone: "buy" | "hold" | "warn" | "sell";
   aiSource: string;
@@ -174,6 +177,8 @@ export async function diagnoseStockOnDemand(
 
   const lastIdx = n - 1;
   const close = closes[lastIdx];
+  const prevClose = lastIdx >= 1 ? closes[lastIdx - 1] : close;
+  const dayChangePct = prevClose > 0 ? close / prevClose - 1 : 0;
   const low = lows[lastIdx];
   const ma5 = rollingMean(closes, lastIdx, 5) ?? close;
   const ma10 = rollingMean(closes, lastIdx, 10) ?? close;
@@ -289,34 +294,68 @@ export async function diagnoseStockOnDemand(
     },
   ];
 
-  // Baseline deterministic quant diagnosis
+  // Baseline deterministic quant diagnosis (dynamic risk-based reduction instead of fixed 50%)
   let verdictBadge = "🟡 觀望等待";
   let verdictTone: StockDiagnosisReport["verdictTone"] = "warn";
+  let suggestedAction: StockDiagnosisReport["suggestedAction"] = "WAIT";
+  let suggestedReducePct = 0;
   let summary = "";
   let actionPlan = "";
 
   if (isDisposition) {
     verdictBadge = "🔴 處置股強制避開";
     verdictTone = "sell";
+    suggestedAction = item.mode === "HOLDING" ? "EXIT" : "WAIT";
+    suggestedReducePct = item.mode === "HOLDING" ? 100 : 0;
     summary = "目前處於證交所處置分盤交易期間，流動性受限且波動風險極高。";
     actionPlan =
       item.mode === "HOLDING"
-        ? "禁止加碼，嚴守停損線，若跌破支撐建議優先減碼退場。"
+        ? "禁止加碼，嚴守停損線，若跌破支撐建議優先大幅減碼或全數退場。"
         : "系統硬性規則強制剔除（REJECT），絕對不新建倉。";
   } else if (item.mode === "HOLDING" && item.avgPrice > 0) {
+    const atrPct = close > 0 ? atr / close : 0.03;
     if (close <= holdStop || close < ma20 * 0.985) {
       verdictBadge = "🔴 破線建議停損/出場";
       verdictTone = "sell";
+      suggestedAction = "EXIT";
+      suggestedReducePct = 100;
       summary = `目前收盤 ${close.toFixed(2)} 已跌破月線或動態防守價 ${holdStop.toFixed(2)}（帳面 ${(holdPnlPct * 100).toFixed(1)}%）。`;
-      actionPlan = `建議嚴守紀律於反彈或次日開盤執行停損/停利出場，收回資金保護本金。`;
-    } else if (holdPnlPct >= 0.08 && holdPnlPct <= 0.3 && close < ma10) {
-      verdictBadge = "🟡 跌破10MA建議減碼一半";
+      actionPlan = `建議嚴守紀律於反彈或次日開盤全數出場 (100%)，收回資金保護本金。`;
+    } else if (holdPnlPct >= 0.08 && close < ma10) {
+      // Risk-based dynamic reduction percentage (25% ~ 70%)
+      let riskPts = 0;
+      if (close < ma20) riskPts += 2;
+      if (atrPct >= 0.04) riskPts += 1;
+      if (chipBuyDays5 <= 1) riskPts += 1;
+      if (dayChangePct <= -0.03) riskPts += 1;
+      if (holdPnlPct >= 0.25) riskPts += 1;
+      suggestedReducePct = riskPts >= 4 ? 65 : riskPts >= 3 ? 50 : riskPts >= 2 ? 35 : 25;
+      const trimSh = Math.max(1, Math.round((item.shares * suggestedReducePct) / 100));
+      verdictBadge = `🟡 跌破10MA建議減碼 ${suggestedReducePct}%`;
       verdictTone = "warn";
-      summary = `帳面獲利 ${(holdPnlPct * 100).toFixed(1)}% 但短線跌破 10MA (${ma10.toFixed(2)})。`;
-      actionPlan = `建議先減碼賣出一半（約 ${Math.floor(item.shares / 2)} 股）鎖住獲利，剩餘部位防守線設 ${holdStop.toFixed(2)} 元。`;
+      suggestedAction = "REDUCE";
+      summary = `帳面獲利 ${(holdPnlPct * 100).toFixed(1)}% 但短線跌破 10MA (${ma10.toFixed(2)})，依波動與籌碼風險評估建議減碼 ${suggestedReducePct}%。`;
+      actionPlan = `建議先減碼 ${suggestedReducePct}%（約 ${trimSh} 股）鎖住部分獲利，剩餘部位防守線設 ${holdStop.toFixed(2)} 元。`;
+    } else if (holdPnlPct >= 0.2 && close >= ma10) {
+      suggestedReducePct = holdPnlPct >= 0.3 ? 35 : 25;
+      const trimSh = Math.max(1, Math.round((item.shares * suggestedReducePct) / 100));
+      verdictBadge = `🚀 獲利達標建議先減碼 ${suggestedReducePct}% 鎖利`;
+      verdictTone = "hold";
+      suggestedAction = "REDUCE";
+      summary = `帳面已獲利 +${(holdPnlPct * 100).toFixed(1)}% 且維持多頭，適合分批落袋並拉高移動停損。`;
+      actionPlan = `可先減碼 ${suggestedReducePct}%（約 ${trimSh} 股）鎖利，剩餘部位以 ${holdStop.toFixed(2)} 元移動防守。`;
+    } else if (holdPnlPct >= 0.05 && trendPass && chipPass && dayChangePct >= 0.015) {
+      verdictBadge = "🟢 強勢續攻（可評估小幅加碼）";
+      verdictTone = "hold";
+      suggestedAction = "ADD";
+      suggestedReducePct = 0;
+      summary = `股價脫離成本區（+${(holdPnlPct * 100).toFixed(1)}%）且均線多頭、法人近5日買超 ${chipBuyDays5} 天。`;
+      actionPlan = `趨勢強勁，可續抱或小幅加碼約 25%（不追高於 ${limitBuyPrice.toFixed(2)}），停損上移至 ${holdStop.toFixed(2)} 元。`;
     } else {
       verdictBadge = "🟢 趨勢正常續抱";
       verdictTone = "hold";
+      suggestedAction = "HOLD";
+      suggestedReducePct = 0;
       summary = `股價守穩月線支撐之上（帳面 ${(holdPnlPct * 100).toFixed(1)}%），法人近5日買超 ${chipBuyDays5} 天。`;
       actionPlan = `建議續抱，並將移動停損/保本線設定於 ${holdStop.toFixed(2)} 元（只升不降）。`;
     }
@@ -324,16 +363,19 @@ export async function diagnoseStockOnDemand(
     if (trendPass && chipPass && liqPass) {
       verdictBadge = "🟢 趨勢籌碼俱佳（可掛單）";
       verdictTone = "buy";
+      suggestedAction = "BUY";
       summary = `均線呈多頭排列（收盤 > 20MA > 60MA），且外資投信近5日買超 ${chipBuyDays5} 天（佔量 ${(chipRatio5 * 100).toFixed(1)}%）。`;
       actionPlan = `若大盤允許進場，建議盤中零股限價 <= ${limitBuyPrice.toFixed(2)} 元買進 ${suggestedShares} 股（不追高），成交後停損設 ${stopPrice.toFixed(2)} 元。`;
     } else if (close > ma60 && close >= ma20 * 0.98) {
       verdictBadge = "🟡 多頭整理（等轉強/拉回）";
       verdictTone = "warn";
+      suggestedAction = "WAIT";
       summary = `長線仍在季線之上，但短線籌碼或營收尚未全面共振。`;
       actionPlan = `暫不追價，可觀察拉回 20MA（約 ${ma20.toFixed(2)} 元）止跌且法人轉買時再行布局。`;
     } else {
       verdictBadge = "🔴 趨勢偏弱不建議買進";
       verdictTone = "sell";
+      suggestedAction = "WAIT";
       summary = `股價位於月線/季線下方或均線下彎，買盤動能不足，容易陷入盤跌耗損。`;
       actionPlan = `建議空手觀望，等待重新站穩 20MA (${ma20.toFixed(2)} 元) 且放量轉強再評估。`;
     }
@@ -341,22 +383,22 @@ export async function diagnoseStockOnDemand(
 
   let aiSource = "量化引擎即時診斷";
 
-  // Optional Gemini 3.8 Flash qualitative enhancement if user pasted key on iPhone
+  // Optional Gemini qualitative enhancement if user pasted key on iPhone
   if (geminiApiKey && geminiApiKey.trim() && !isDisposition) {
     try {
       const rolePrompt =
         item.mode === "HOLDING"
-          ? `使用者目前持有此股 ${item.shares} 股，買進均價 ${item.avgPrice} 元（帳面 ${(holdPnlPct * 100).toFixed(1)}%），動態防守價 ${holdStop} 元。請評估該續抱、減碼還是出場。`
+          ? `使用者目前持有此股 ${item.shares} 股，買進均價 ${item.avgPrice} 元（帳面 ${(holdPnlPct * 100).toFixed(1)}%），動態防守價 ${holdStop} 元。請依波動、籌碼、均線風險評估該續抱(HOLD)、加碼(ADD)、減碼(REDUCE)還是出場(EXIT)，若建議減碼請給出最適當的減倉百分比 suggested_reduce_pct (例如 20~70，不要死板固定 50%)。`
           : `使用者尚未持有，正在觀察是否買進。系統算出的不追高限價上限為 ${limitBuyPrice} 元、初始停損 ${stopPrice} 元、建議 ${suggestedShares} 股。請評估現在是否適合進場。`;
 
       const prompt = `你是專業台股波段風控顧問，請針對 ${code} ${stockName} (${industry}) 給出精準繁體中文診斷：
-- 最新收盤：${close}｜10MA：${ma10.toFixed(2)}｜20MA：${ma20.toFixed(2)}｜60MA：${ma60.toFixed(2)}｜ATR14：${atr.toFixed(2)}
+- 最新收盤：${close}（日漲跌 ${(dayChangePct * 100).toFixed(2)}%）｜10MA：${ma10.toFixed(2)}｜20MA：${ma20.toFixed(2)}｜60MA：${ma60.toFixed(2)}｜ATR14：${atr.toFixed(2)}
 - 近20日報酬：${(ret20 * 100).toFixed(1)}%｜當日量比：${volRatio5.toFixed(2)}x
 - 外資+投信近5日買超天數：${chipBuyDays5}/5 天（累計佔量 ${(chipRatio5 * 100).toFixed(2)}%）
 - 最新已公布單月營收 YoY：${revenueYoY !== null ? (revenueYoY * 100).toFixed(1) + "%" : "未知"}
 - 情境：${rolePrompt}
 
-請只回傳 JSON 格式：{"badge":"簡短結論(如🟢 續抱上移停損 / 🟢 可限價布局 / 🟡 等拉回月線 / 🔴 破線建議停損)","tone":"buy或hold或warn或sell","summary":"60字內技術與籌碼風險綜合分析","action_plan":"60字內具體操作價位與紀律建議"}`;
+請只回傳 JSON 格式：{"badge":"簡短結論(如🟢 續抱上移停損 / 🟡 建議減碼30% / 🟢 可限價布局 / 🔴 破線建議停損)","tone":"buy或hold或warn或sell","action":"BUY或HOLD或ADD或REDUCE或EXIT或WAIT","suggested_reduce_pct":0到100整數,"summary":"60字內技術與籌碼風險綜合分析","action_plan":"65字內具體操作價位、減碼比例與紀律建議"}`;
 
       const models = [
         "gemini-4-neon",
@@ -391,6 +433,12 @@ export async function diagnoseStockOnDemand(
             if (["buy", "hold", "warn", "sell"].includes(parsed.tone)) {
               verdictTone = parsed.tone;
             }
+            if (["BUY", "HOLD", "ADD", "REDUCE", "EXIT", "WAIT"].includes(parsed.action)) {
+              suggestedAction = parsed.action;
+            }
+            if (typeof parsed.suggested_reduce_pct === "number" && !Number.isNaN(parsed.suggested_reduce_pct)) {
+              suggestedReducePct = Math.max(0, Math.min(100, Math.round(parsed.suggested_reduce_pct)));
+            }
             summary = String(parsed.summary);
             actionPlan = String(parsed.action_plan);
             aiSource = `${modelName} AI 深度診斷`;
@@ -409,6 +457,7 @@ export async function diagnoseStockOnDemand(
     name: stockName,
     industry,
     close: Number(close.toFixed(2)),
+    dayChangePct: Number(dayChangePct.toFixed(4)),
     ma10: Number(ma10.toFixed(2)),
     ma20: Number(ma20.toFixed(2)),
     ma60: Number(ma60.toFixed(2)),
@@ -422,6 +471,8 @@ export async function diagnoseStockOnDemand(
     limitBuyPrice,
     stopPrice: item.mode === "HOLDING" ? holdStop : stopPrice,
     suggestedShares,
+    suggestedAction,
+    suggestedReducePct,
     verdictBadge,
     verdictTone,
     aiSource,
@@ -430,4 +481,37 @@ export async function diagnoseStockOnDemand(
     checks,
     bars: bars.slice(-60),
   };
+}
+
+/** Lightweight OHLCV bar fetcher for live price updates on custom simulated positions */
+export async function fetchLatestBarsForCode(
+  code: string,
+  finmindToken?: string
+): Promise<ChartBar[]> {
+  const clean = code.trim().toUpperCase();
+  if (!clean) return [];
+  const pxRows = await finmindFetch(
+    "TaiwanStockPrice",
+    { data_id: clean, start_date: isoDaysAgo(105) },
+    finmindToken
+  );
+  if (!pxRows.length) return [];
+  const sorted = [...pxRows].sort((a, b) =>
+    String(a.date) < String(b.date) ? -1 : 1
+  );
+  const closes = sorted.map((r) => Number(r.close));
+  return sorted
+    .map((r, i) => ({
+      time: String(r.date),
+      open: Number(Number(r.open).toFixed(2)),
+      high: Number(Number(r.max).toFixed(2)),
+      low: Number(Number(r.min).toFixed(2)),
+      close: Number(closes[i].toFixed(2)),
+      volume: Math.round(Number(r.Trading_Volume)),
+      ma5: rollingMean(closes, i, 5),
+      ma10: rollingMean(closes, i, 10),
+      ma20: rollingMean(closes, i, 20),
+      ma60: rollingMean(closes, i, 60),
+    }))
+    .slice(-60);
 }

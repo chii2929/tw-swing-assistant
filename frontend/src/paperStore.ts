@@ -162,9 +162,26 @@ export function buildClosedTrade(
   };
 }
 
+export interface MarketRiskContext {
+  bear?: boolean;
+  globalRegime?: "BULLISH" | "NEUTRAL" | "CAUTION" | "INCOMPLETE";
+}
+
+export interface PositionRiskAdvice {
+  action: "HOLD" | "ADD" | "REDUCE" | "EXIT";
+  riskLevel: "LOW" | "MEDIUM" | "HIGH";
+  reducePct: number; // 0..100
+  reduceShares: number;
+  addShares: number;
+  reason: string;
+}
+
 export interface EvaluatedPosition {
   pos: LocalPaperPosition;
   currentPrice: number;
+  prevClose: number;
+  dayChangePct: number;
+  latestDate: string;
   unrealizedPnl: number;
   unrealizedPct: number;
   holdDays: number;
@@ -172,22 +189,30 @@ export interface EvaluatedPosition {
   distanceToStopPct: number;
   actionBadge: string;
   actionTone: "danger" | "warn" | "good" | "neutral";
+  advice: PositionRiskAdvice;
 }
 
 export function evaluatePaperPosition(
   pos: LocalPaperPosition,
-  bars?: ChartBar[]
+  bars?: ChartBar[],
+  marketCtx?: MarketRiskContext
 ): EvaluatedPosition {
   const latest = bars && bars.length > 0 ? bars[bars.length - 1] : null;
+  const prevBar = bars && bars.length >= 2 ? bars[bars.length - 2] : null;
   const hasNewBar = latest !== null && latest.time > pos.entry_date;
-  const currentPrice = hasNewBar && latest ? latest.close : pos.entry_price;
+  const currentPrice = latest ? latest.close : pos.entry_price;
+  const prevClose = prevBar ? prevBar.close : pos.entry_price;
+  const dayChangePct = prevClose > 0 ? currentPrice / prevClose - 1 : 0;
+  const latestDate = latest ? latest.time : pos.entry_date;
+
   const holdDays = bars
     ? bars.filter((b) => b.time > pos.entry_date).length
     : 0;
   const postEntryBars = bars ? bars.filter((b) => b.time > pos.entry_date) : [];
-  const peakHigh = postEntryBars.length > 0
-    ? Math.max(pos.highest_price, ...postEntryBars.map((b) => b.high))
-    : Math.max(pos.highest_price, currentPrice);
+  const peakHigh =
+    postEntryBars.length > 0
+      ? Math.max(pos.highest_price, ...postEntryBars.map((b) => b.high))
+      : Math.max(pos.highest_price, currentPrice);
 
   let recStop = pos.current_stop;
   const riskUnit = pos.entry_price - pos.initial_stop;
@@ -201,45 +226,179 @@ export function evaluatePaperPosition(
     recStop = Math.max(recStop, Number(Math.max(ma5, trailHigh).toFixed(2)));
   }
 
-  const profitPct = currentPrice / pos.entry_price - 1;
+  const profitPct = pos.entry_price > 0 ? currentPrice / pos.entry_price - 1 : 0;
+  const distanceToStopPct =
+    currentPrice > 0 ? (currentPrice - pos.current_stop) / currentPrice : 0;
+  const isBear = Boolean(marketCtx?.bear);
+  const isCaution = marketCtx?.globalRegime === "CAUTION";
+  const belowMa5 =
+    latest?.ma5 !== null && latest?.ma5 !== undefined && currentPrice < latest.ma5;
+  const belowMa10 =
+    latest?.ma10 !== null && latest?.ma10 !== undefined && currentPrice < latest.ma10;
+  const belowMa20 =
+    latest?.ma20 !== null && latest?.ma20 !== undefined && currentPrice < latest.ma20;
+  const pullbackFromPeak = peakHigh > 0 ? (peakHigh - currentPrice) / peakHigh : 0;
+
   let actionBadge = "續抱監控中";
   let actionTone: EvaluatedPosition["actionTone"] = "neutral";
+  let advice: PositionRiskAdvice = {
+    action: "HOLD",
+    riskLevel: isBear || isCaution ? "MEDIUM" : "LOW",
+    reducePct: 0,
+    reduceShares: 0,
+    addShares: 0,
+    reason: "趨勢與停損距離健康，維持原部位續抱觀察。",
+  };
+
+  const calcReduceShares = (pct: number) => {
+    if (pct >= 100) return pos.shares;
+    if (pct <= 0 || pos.shares <= 0) return 0;
+    return Math.min(pos.shares, Math.max(1, Math.round((pos.shares * pct) / 100)));
+  };
 
   const checkLow = hasNewBar && latest ? latest.low : currentPrice;
   if (checkLow <= pos.current_stop) {
-    actionBadge = "觸及停損！應執行全數出場";
+    actionBadge = "🔴 觸及停損！建議全數出場 (100%)";
     actionTone = "danger";
+    advice = {
+      action: "EXIT",
+      riskLevel: "HIGH",
+      reducePct: 100,
+      reduceShares: pos.shares,
+      addShares: 0,
+      reason: `盤中低點 ${checkLow.toFixed(2)} 已跌破停損線 ${pos.current_stop.toFixed(2)}，嚴守紀律全數出場保護本金。`,
+    };
   } else if (holdDays >= 7 && profitPct < 0.03) {
-    actionBadge = `持有滿 ${holdDays} 日獲利未達 3%（時間停損）`;
+    const pct = profitPct < -0.02 || isBear ? 100 : 60;
+    actionBadge = `⚠️ 持有滿 ${holdDays} 日動能不足（AI 建議減碼 ${pct}%）`;
     actionTone = "warn";
-  } else if (
-    !pos.partial_exit_done &&
-    profitPct >= 0.08 &&
-    profitPct <= 0.3 &&
-    latest?.ma10 !== null &&
-    latest?.ma10 !== undefined &&
-    currentPrice < latest.ma10
-  ) {
-    actionBadge = "獲利 8~30% 跌破 10MA（建議減碼一半）";
+    advice = {
+      action: pct === 100 ? "EXIT" : "REDUCE",
+      riskLevel: pct === 100 ? "HIGH" : "MEDIUM",
+      reducePct: pct,
+      reduceShares: calcReduceShares(pct),
+      addShares: 0,
+      reason: `持有 ${holdDays} 個交易日獲利僅 ${(profitPct * 100).toFixed(1)}% 未達 3%，資金效率偏低，建議減碼 ${pct}% 釋放資金。`,
+    };
+  } else if (belowMa20 && profitPct < 0.05) {
+    const pct = isBear || distanceToStopPct < 0.03 ? 70 : 50;
+    actionBadge = `🟠 跌破月線 20MA（AI 建議減碼 ${pct}%）`;
     actionTone = "warn";
+    advice = {
+      action: "REDUCE",
+      riskLevel: "HIGH",
+      reducePct: pct,
+      reduceShares: calcReduceShares(pct),
+      addShares: 0,
+      reason: `收盤跌破 20MA 且獲利緩衝有限（距停損 ${(distanceToStopPct * 100).toFixed(1)}%），先減碼 ${pct}% 降低回撤風險。`,
+    };
+  } else if (profitPct >= 0.08 && belowMa10) {
+    // Dynamic risk-based reduction instead of fixed 50%
+    let riskPts = 0;
+    if (isBear) riskPts += 2;
+    if (isCaution) riskPts += 1;
+    if (belowMa20) riskPts += 2;
+    if (pullbackFromPeak >= 0.06) riskPts += 1;
+    if (profitPct >= 0.22) riskPts += 1;
+    if (dayChangePct <= -0.03) riskPts += 1;
+
+    const pct =
+      riskPts >= 5 ? 70 : riskPts >= 3 ? 50 : riskPts >= 2 ? 40 : 25;
+    const riskLevel: PositionRiskAdvice["riskLevel"] =
+      riskPts >= 4 ? "HIGH" : riskPts >= 2 ? "MEDIUM" : "LOW";
+    actionBadge = `🟡 獲利 ${(profitPct * 100).toFixed(1)}% 跌破10MA（AI 建議減碼 ${pct}%）`;
+    actionTone = "warn";
+    advice = {
+      action: "REDUCE",
+      riskLevel,
+      reducePct: pct,
+      reduceShares: calcReduceShares(pct),
+      addShares: 0,
+      reason:
+        riskLevel === "HIGH"
+          ? `大盤偏弱或自高點回吐 ${(pullbackFromPeak * 100).toFixed(1)}%，AI 評估風險偏高，建議先鎖利減碼 ${pct}%。`
+          : riskLevel === "MEDIUM"
+          ? `短線跌破 10MA 但中期結構尚存，AI 建議分批減碼 ${pct}% 鎖定獲利並保留波段部位。`
+          : `大盤偏多且仍守月線支撐，屬溫和拉回，AI 建議小幅減碼 ${pct}% 保留多數籌碼續拚波段。`,
+    };
   } else if (profitPct >= 0.3) {
-    actionBadge = `🔥 已達 +30% 短線波段目標！可停利落袋或緊守 ${recStop.toFixed(2)}`;
+    const pct = belowMa5 || isBear ? 60 : 35;
+    actionBadge = `🔥 已達 +30% 目標！（AI 建議分批減碼 ${pct}% 或緊守 ${recStop.toFixed(2)}）`;
     actionTone = "good";
+    advice = {
+      action: "REDUCE",
+      riskLevel: belowMa5 || isBear ? "MEDIUM" : "LOW",
+      reducePct: pct,
+      reduceShares: calcReduceShares(pct),
+      addShares: 0,
+      reason: `帳面獲利已達 +${(profitPct * 100).toFixed(1)}%，建議先落袋減碼 ${pct}%，其餘部位以移動停損 ${recStop.toFixed(2)} 續抱。`,
+    };
   } else if (profitPct >= 0.2) {
-    actionBadge = `🚀 已達 +20% 短線目標！可分批鎖利或上移停損`;
+    const pct = belowMa5 || isBear ? 40 : 25;
+    actionBadge = `🚀 已達 +20% 目標（AI 建議先減碼 ${pct}% 鎖利）`;
     actionTone = "good";
+    advice = {
+      action: "REDUCE",
+      riskLevel: "LOW",
+      reducePct: pct,
+      reduceShares: calcReduceShares(pct),
+      addShares: 0,
+      reason: `已達短線 +20% 獲利區，建議先減碼 ${pct}% 鎖定部分利潤並上移停損保護。`,
+    };
+  } else if (
+    !isBear &&
+    !isCaution &&
+    profitPct >= 0.05 &&
+    profitPct < 0.18 &&
+    !belowMa5 &&
+    !belowMa10 &&
+    dayChangePct >= 0.015 &&
+    distanceToStopPct >= 0.04
+  ) {
+    const addSh = Math.max(1, Math.round(pos.shares * 0.25));
+    actionBadge = `📈 多頭續強（AI 評估可小幅加碼約 ${addSh} 股）`;
+    actionTone = "good";
+    advice = {
+      action: "ADD",
+      riskLevel: "LOW",
+      reducePct: 0,
+      reduceShares: 0,
+      addShares: addSh,
+      reason: `已脫離成本區 (+${(profitPct * 100).toFixed(1)}%) 且站穩 5MA/10MA、今日走強 ${(dayChangePct * 100).toFixed(1)}%，可考慮加碼約 25% (${addSh}股) 並同步上移停損。`,
+    };
   } else if (recStop > pos.current_stop) {
-    actionBadge = `達標可上移停損至 ${recStop.toFixed(2)}`;
+    actionBadge = `🛡️ 達標可上移停損至 ${recStop.toFixed(2)}`;
     actionTone = "good";
+    advice = {
+      action: "HOLD",
+      riskLevel: "LOW",
+      reducePct: 0,
+      reduceShares: 0,
+      addShares: 0,
+      reason: `獲利已達 1R 以上，建議將停損上移至 ${recStop.toFixed(2)} 鎖定保本續抱。`,
+    };
+  } else if (isBear && profitPct < 0 && distanceToStopPct < 0.035) {
+    const pct = 35;
+    actionBadge = `⚠️ 空頭環境逼近停損（AI 建議先減碼 ${pct}%）`;
+    actionTone = "warn";
+    advice = {
+      action: "REDUCE",
+      riskLevel: "HIGH",
+      reducePct: pct,
+      reduceShares: calcReduceShares(pct),
+      addShares: 0,
+      reason: `大盤處於空頭保護期且距停損僅 ${(distanceToStopPct * 100).toFixed(1)}%，可先減碼 ${pct}% 降低單筆虧損衝擊。`,
+    };
   }
 
   const unrealizedPnl = Math.round((currentPrice - pos.entry_price) * pos.shares);
-  const distanceToStopPct =
-    currentPrice > 0 ? (currentPrice - pos.current_stop) / currentPrice : 0;
 
   return {
     pos: { ...pos, highest_price: peakHigh },
     currentPrice,
+    prevClose,
+    dayChangePct,
+    latestDate,
     unrealizedPnl,
     unrealizedPct: profitPct,
     holdDays,
@@ -247,6 +406,7 @@ export function evaluatePaperPosition(
     distanceToStopPct,
     actionBadge,
     actionTone,
+    advice,
   };
 }
 

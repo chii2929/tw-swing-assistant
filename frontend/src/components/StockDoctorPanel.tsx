@@ -1,8 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
+  Bell,
   CheckCircle2,
   KeyRound,
   Loader2,
+  PlusCircle,
   RefreshCw,
   Sparkles,
   Trash2,
@@ -14,6 +16,7 @@ import {
 } from "../aiDoctor";
 import { HoldingSummary } from "../ledger";
 import { lookupStockSync } from "../stockLookup";
+import { WatchlistDailyUpdate } from "../types";
 import { KLineChart } from "./KLineChart";
 
 interface Props {
@@ -23,8 +26,11 @@ interface Props {
   finmindToken: string;
   geminiApiKey: string;
   stockDirectory?: Record<string, string[]>;
+  tradeDate?: string;
+  watchlistUpdates?: WatchlistDailyUpdate[];
   onChangeWatchlist: (next: WatchStockItem[]) => void;
   onSaveKeys: (finmind: string, gemini: string) => void;
+  onSimBuy?: (item: WatchStockItem) => void;
   notify: (msg: string) => void;
 }
 
@@ -35,8 +41,11 @@ export function StockDoctorPanel({
   finmindToken,
   geminiApiKey,
   stockDirectory,
+  tradeDate,
+  watchlistUpdates,
   onChangeWatchlist,
   onSaveKeys,
+  onSimBuy,
   notify,
 }: Props) {
   const [code, setCode] = useState("");
@@ -44,10 +53,12 @@ export function StockDoctorPanel({
   const [shares, setShares] = useState("");
   const [avgPrice, setAvgPrice] = useState("");
   const [runningId, setRunningId] = useState<string | null>(null);
+  const [refreshingAll, setRefreshingAll] = useState(false);
   const [showKeyBox, setShowKeyBox] = useState(false);
   const [fmKeyInput, setFmKeyInput] = useState(finmindToken);
   const [gmKeyInput, setGmKeyInput] = useState(geminiApiKey);
   const [openChartId, setOpenChartId] = useState<string | null>(null);
+  const autoRefreshedDateRef = useRef<string>("");
 
   const runDiagnosis = async (target: WatchStockItem, listSnapshot: WatchStockItem[]) => {
     setRunningId(target.id);
@@ -69,6 +80,65 @@ export function StockDoctorPanel({
       notify(e instanceof Error ? e.message : "評估失敗，請稍後再試");
     } finally {
       setRunningId(null);
+    }
+  };
+
+  const runRefreshAll = async (silent = false) => {
+    if (!watchlist.length || refreshingAll) return;
+    setRefreshingAll(true);
+    try {
+      let current = [...watchlist];
+      let okCount = 0;
+      for (const item of watchlist) {
+        try {
+          const report = await diagnoseStockOnDemand(
+            item,
+            swingBudget,
+            finmindToken,
+            geminiApiKey
+          );
+          current = current.map((w) =>
+            w.id === item.id ? { ...w, name: report.name, lastReport: report } : w
+          );
+          okCount += 1;
+        } catch {
+          // Continue updating remaining items
+        }
+      }
+      onChangeWatchlist(current);
+      if (!silent) {
+        notify(`已自動更新 ${okCount}/${watchlist.length} 檔自選觀察與建議股數！`);
+      }
+    } finally {
+      setRefreshingAll(false);
+    }
+  };
+
+  // Auto-refresh stale watchlist items once when a new tradeDate arrives
+  useEffect(() => {
+    if (!tradeDate || !watchlist.length) return;
+    if (autoRefreshedDateRef.current === tradeDate) return;
+    const hasStale = watchlist.some(
+      (w) => !w.lastReport || w.lastReport.evaluatedAt < tradeDate
+    );
+    autoRefreshedDateRef.current = tradeDate;
+    if (hasStale) {
+      void runRefreshAll(true);
+    }
+  }, [tradeDate, watchlist.length]);
+
+  const handleCopyWatchlistForTelegram = async () => {
+    const codes = Array.from(new Set(watchlist.map((w) => w.code.trim().toUpperCase()).filter(Boolean)));
+    if (!codes.length) {
+      notify("請先加入至少 1 檔自選觀察股");
+      return;
+    }
+    const joined = codes.join(",");
+    try {
+      await navigator.clipboard.writeText(joined);
+      notify(`已複製 ${joined}！貼至 GitHub Repo Variable WATCHLIST_CODES 即可每日定時推播`);
+    } catch {
+      window.prompt("複製以下代號貼至 GitHub Variable WATCHLIST_CODES（每日定時推播）：", joined);
     }
   };
 
@@ -144,7 +214,29 @@ export function StockDoctorPanel({
             輸入任何台股代號（持有中或想買進），即時抓取真實價量、法人籌碼與營收，評估該買進、續抱或停損。
           </p>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {watchlist.length > 0 && (
+            <>
+              <button
+                type="button"
+                disabled={refreshingAll || runningId !== null}
+                onClick={() => runRefreshAll(false)}
+                className="flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshingAll ? "animate-spin" : ""}`} />
+                {refreshingAll ? "更新中…" : "全部更新"}
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyWatchlistForTelegram}
+                title="複製代號貼至 GitHub WATCHLIST_CODES，每日 08:23/12:51/18:26 自動推播"
+                className="flex items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-800"
+              >
+                <Bell className="h-3 w-3 text-sky-400" />
+                同步推播
+              </button>
+            </>
+          )}
           {ledgerHoldings.length > 0 && (
             <button
               type="button"
@@ -272,6 +364,38 @@ export function StockDoctorPanel({
         )}
       </form>
 
+      {/* Cloud Daily Watchlist Updates (from WATCHLIST_CODES / config.yaml) */}
+      {watchlistUpdates && watchlistUpdates.length > 0 && (
+        <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between text-[11px] font-semibold text-sky-300">
+            <span>🔔 雲端排程每日自動追蹤更新（同步推播 Telegram）</span>
+            <span>{watchlistUpdates[0]?.trade_date}</span>
+          </div>
+          <div className="space-y-1">
+            {watchlistUpdates.map((wu) => (
+              <div
+                key={wu.code}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bgDeep/70 px-2.5 py-1.5"
+              >
+                <div>
+                  <strong className="text-slate-100">
+                    {wu.code} {wu.name}
+                  </strong>{" "}
+                  <span className={wu.day_ret >= 0 ? "text-twUp" : "text-twDown"}>
+                    {wu.close} ({wu.day_ret >= 0 ? "+" : ""}
+                    {(wu.day_ret * 100).toFixed(1)}%)
+                  </span>{" "}
+                  <span className="text-[11px] text-slate-400">
+                    · 限價 &le;{wu.limit_buy_price} × {wu.suggested_shares}股 · 停損 {wu.stop_trigger_price}
+                  </span>
+                </div>
+                <span className="text-[11px] text-amber-300">{wu.verdict_badge}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Evaluated Watchlist / Holdings Cards */}
       {watchlist.length > 0 && (
         <div className="space-y-2.5 pt-1">
@@ -296,7 +420,22 @@ export function StockDoctorPanel({
                     </strong>
                     {rep && (
                       <span className="ml-1.5 text-[11px] text-slate-400">
-                        現價 {rep.close} ({rep.evaluatedAt})
+                        現價 {rep.close}
+                        {typeof rep.dayChangePct === "number" && (
+                          <span
+                            className={`ml-1 font-semibold ${
+                              rep.dayChangePct > 0
+                                ? "text-twUp"
+                                : rep.dayChangePct < 0
+                                ? "text-twDown"
+                                : "text-slate-400"
+                            }`}
+                          >
+                            ({rep.dayChangePct >= 0 ? "+" : ""}
+                            {(rep.dayChangePct * 100).toFixed(1)}%)
+                          </span>
+                        )}{" "}
+                        · {rep.evaluatedAt}
                       </span>
                     )}
                   </div>
@@ -366,20 +505,40 @@ export function StockDoctorPanel({
                       ))}
                     </div>
 
-                    <div className="flex items-center justify-between pt-0.5 text-[11px] text-slate-400">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-400">
                       <span>
-                        參考不追高上限 <strong className="text-twUp">{rep.limitBuyPrice}</strong> ·
-                        防守停損線 <strong className="text-twDown">{rep.stopPrice}</strong>
+                        限價 <strong className="text-twUp">&le;{rep.limitBuyPrice}</strong> ·
+                        建議 <strong className="text-slate-100">{rep.suggestedShares} 股</strong> ·
+                        停損 <strong className="text-twDown">{rep.stopPrice}</strong>
+                        {w.mode === "HOLDING" &&
+                          rep.suggestedReducePct &&
+                          rep.suggestedReducePct > 0 && (
+                            <span className="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                              AI建議減碼 {rep.suggestedReducePct}%
+                            </span>
+                          )}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setOpenChartId(showChart ? null : w.id)
-                        }
-                        className="text-amber-400 hover:underline"
-                      >
-                        {showChart ? "收合 K 線" : "查看 K 線"}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        {onSimBuy && (
+                          <button
+                            type="button"
+                            onClick={() => onSimBuy(w)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[11px] font-semibold text-red-300 hover:bg-red-500/25"
+                          >
+                            <PlusCircle className="h-3 w-3" />
+                            加入模擬下單
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenChartId(showChart ? null : w.id)
+                          }
+                          className="text-amber-400 hover:underline"
+                        >
+                          {showChart ? "收合 K 線" : "查看 K 線"}
+                        </button>
+                      </div>
                     </div>
 
                     {showChart && rep.bars.length > 0 && (

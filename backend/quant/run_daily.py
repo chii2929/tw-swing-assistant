@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -40,6 +41,37 @@ def _load_dotenv_if_present() -> None:
             os.environ[k] = v
 
 
+TW_TZ = timezone(timedelta(hours=8))
+
+
+def is_stage_within_tw_window(stage: str, now_tw: datetime | None = None) -> tuple[bool, str]:
+    """Check whether current Taiwan time matches the scheduled stage window.
+
+    Prevents delayed GitHub Actions cron runs (sometimes 2-9 hrs late) from sending
+    'morning pre-open' in the afternoon or 'midday intraday' late at night.
+    """
+    dt = now_tw.astimezone(TW_TZ) if now_tw is not None else datetime.now(TW_TZ)
+    mins = dt.hour * 60 + dt.minute
+    hhmm = dt.strftime("%H:%M")
+
+    if stage == "morning":
+        # Valid Taiwan 07:30 ~ 09:15
+        if 7 * 60 + 30 <= mins <= 9 * 60 + 15:
+            return True, f"TW {hhmm} within morning window (07:30-09:15)"
+        return False, f"TW {hhmm} outside morning window (07:30-09:15)"
+    if stage == "midday":
+        # Valid Taiwan 09:00 ~ 13:35
+        if 9 * 60 <= mins <= 13 * 60 + 35:
+            return True, f"TW {hhmm} within midday window (09:00-13:35)"
+        return False, f"TW {hhmm} outside midday window (09:00-13:35)"
+    if stage == "final":
+        # Valid Taiwan 15:00 ~ 23:59
+        if mins >= 15 * 60:
+            return True, f"TW {hhmm} within final EOD window (15:00-23:59)"
+        return False, f"TW {hhmm} outside final EOD window (15:00-23:59)"
+    return True, f"TW {hhmm} allowed for stage={stage}"
+
+
 def execute_daily(
     mode: str = "auto",
     stage: str = "final",
@@ -47,6 +79,7 @@ def execute_daily(
     out_path: str | Path = DEFAULT_OUT,
     notify: bool | None = None,
     prev_snapshot_url: str = "",
+    respect_window: bool = False,
 ) -> dict:
     _load_dotenv_if_present()
     cfg = load_config()
@@ -55,6 +88,13 @@ def execute_daily(
     tg_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     tg_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     out_file = Path(out_path)
+
+    window_ok, window_reason = is_stage_within_tw_window(stage)
+    if respect_window and not window_ok:
+        print(f"[SKIPPED_STALE_CRON] stage={stage} | {window_reason}")
+        if out_file.exists():
+            return json.loads(out_file.read_text(encoding="utf-8"))
+        return {"meta": {"trade_date": "", "stage": stage, "skipped": True}, "dashboard": {"candidates": [], "rejected_candidates": []}}
 
     use_live = mode == "live" or (mode == "auto" and bool(finmind_token))
 
@@ -112,7 +152,21 @@ def execute_daily(
            UNION
            SELECT DISTINCT code FROM forward_positions"""
     ).fetchall()
-    must_include_codes = [str(r["code"]) for r in must_rows if r["code"]]
+    env_watchlist_raw = os.getenv("WATCHLIST_CODES", "").strip()
+    env_watchlist = [
+        c.strip().upper()
+        for c in env_watchlist_raw.replace("，", ",").replace(" ", ",").split(",")
+        if c.strip()
+    ]
+    watchlist_codes: list[str] = []
+    for c in [*(cfg.watchlist or []), *env_watchlist]:
+        cc = str(c).strip().upper()
+        if cc and cc not in watchlist_codes:
+            watchlist_codes.append(cc)
+
+    must_include_codes = list(
+        dict.fromkeys([str(r["code"]) for r in must_rows if r["code"]] + watchlist_codes)
+    )
 
     if use_live:
         u = fetch_live_universe(
@@ -136,7 +190,9 @@ def execute_daily(
     )
 
     job = run_daily_job(conn, u, cfg, llm=llm, news_fetcher=news_fn)
-    snapshot = build_snapshot(conn, u, cfg, job=job, stage=stage)
+    snapshot = build_snapshot(
+        conn, u, cfg, job=job, stage=stage, watchlist_codes=watchlist_codes
+    )
     snapshot["meta"]["mode"] = "LIVE" if use_live else "MOCK"
     snapshot["meta"]["stage"] = stage
 
@@ -160,6 +216,11 @@ def main() -> None:
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     parser.add_argument("--prev-url", default="")
     parser.add_argument("--notify", action="store_true", help="Force Telegram notification")
+    parser.add_argument(
+        "--respect-window",
+        action="store_true",
+        help="Skip stale delayed cron runs outside their valid Taiwan time window",
+    )
     args = parser.parse_args()
 
     snap = execute_daily(
@@ -169,6 +230,7 @@ def main() -> None:
         out_path=args.out,
         notify=True if args.notify else None,
         prev_snapshot_url=args.prev_url,
+        respect_window=args.respect_window,
     )
     print(
         f"[{snap['meta'].get('mode', 'MOCK')}:{args.stage}] date={snap['meta']['trade_date']} "

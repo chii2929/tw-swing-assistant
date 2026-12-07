@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from "react";
-import { Bot, Hand, RefreshCw, ShieldCheck, Trophy, Zap } from "lucide-react";
+import { Bot, Eye, Hand, RefreshCw, ShieldCheck, Trophy, Zap } from "lucide-react";
+import { WatchStockItem } from "../aiDoctor";
 import {
   brokerFee,
   buildClosedTrade,
   computeLocalTradeStats,
   evaluatePaperPosition,
+  MarketRiskContext,
   suggestShares,
 } from "../paperStore";
 import { lookupStockAsync, lookupStockSync } from "../stockLookup";
@@ -23,7 +25,13 @@ interface Props {
   etfPlan: ETFPlan;
   forwardLive: ForwardLive;
   candidates: Candidate[];
+  watchlist: WatchStockItem[];
+  marketContext: MarketRiskContext;
   charts: Record<string, ChartBar[]>;
+  liveCharts?: Record<string, ChartBar[]>;
+  refreshingCharts?: boolean;
+  onRefreshLiveCharts?: (codes: string[]) => void;
+  onAddToWatchlist?: (code: string, name: string) => void;
   stockDirectory?: Record<string, string[]>;
   finmindToken?: string;
   allocationMode: "AI_AUTO" | "CUSTOM";
@@ -80,7 +88,13 @@ export function AppSimPanel({
   etfPlan,
   forwardLive,
   candidates,
+  watchlist,
+  marketContext,
   charts,
+  liveCharts,
+  refreshingCharts,
+  onRefreshLiveCharts,
+  onAddToWatchlist,
   stockDirectory,
   finmindToken,
   allocationMode,
@@ -126,8 +140,11 @@ export function AppSimPanel({
   const aiWSwing = Math.max(0, Number((1 - aiW6208 - aiW631l).toFixed(4)));
 
   const evalStocks = useMemo(
-    () => sim.stockPositions.map((p) => evaluatePaperPosition(p, charts[p.code])),
-    [sim.stockPositions, charts]
+    () =>
+      sim.stockPositions.map((p) =>
+        evaluatePaperPosition(p, liveCharts?.[p.code] ?? charts[p.code], marketContext)
+      ),
+    [sim.stockPositions, charts, liveCharts, marketContext]
   );
 
   const val6208 = sim.shares006208 * px6208;
@@ -432,6 +449,141 @@ export function AppSimPanel({
       ].slice(0, 30),
     });
     notify(`手動模擬平倉 ${pos.code}，淨損益 ${fmtNtd(tr.net_pnl)}`);
+  };
+
+  const handleSimBuyWatchlist = (w: WatchStockItem) => {
+    const rep = w.lastReport;
+    const bars = liveCharts?.[w.code] ?? charts[w.code];
+    const latestClose = rep?.close ?? (bars?.length ? bars[bars.length - 1].close : w.avgPrice);
+    if (!latestClose || latestClose <= 0) {
+      notify(`${w.code} 尚未有報價，請先至「今日決策」自選診斷室評估一次`);
+      return;
+    }
+    const px = latestClose;
+    const stop = rep?.stopPrice && rep.stopPrice < px ? rep.stopPrice : Number((px * 0.94).toFixed(2));
+    let qty = suggestShares(
+      Math.max(20000, swingTargetBudget) * forwardLive.defense.risk_scale,
+      px,
+      stop
+    );
+    while (qty > 0 && qty * px + brokerFee(qty * px) > sim.cash) qty--;
+    if (qty <= 0) {
+      notify("手動模擬可用現金不足以買進該自選股");
+      return;
+    }
+    const cost = qty * px + brokerFee(qty * px);
+    const newPos: LocalPaperPosition = {
+      id: `${Date.now()}-${w.code}`,
+      code: w.code,
+      name: rep?.name || w.name,
+      industry: rep?.industry || lookupStockSync(w.code, stockDirectory)?.industry || "自選觀察",
+      entry_date: tradeDate,
+      entry_price: px,
+      shares: qty,
+      initial_shares: qty,
+      initial_stop: stop,
+      current_stop: stop,
+      highest_price: px,
+      partial_exit_done: false,
+      breakeven_done: false,
+      session: "MIDDAY",
+      note: "自選觀察轉模擬下單",
+    };
+    onChangeSim({
+      ...sim,
+      cash: Math.round(sim.cash - cost),
+      stockPositions: [newPos, ...sim.stockPositions],
+      logs: [
+        `${tradeDate} [自選轉模擬] 買進 ${w.code} ${newPos.name} ${qty}股 @ ${px}`,
+        ...sim.logs,
+      ].slice(0, 30),
+    });
+    notify(`已從自選模擬買進 ${w.code} ${newPos.name} ${qty} 股 @ ${px}`);
+  };
+
+  const handleSimReduceStock = (
+    pos: LocalPaperPosition,
+    sellQty: number,
+    exitPx: number,
+    reasonLabel: string
+  ) => {
+    const qty = Math.min(pos.shares, Math.max(1, Math.floor(sellQty)));
+    if (qty >= pos.shares) {
+      handleSimCloseStock(pos, exitPx);
+      return;
+    }
+    const tr = buildClosedTrade(
+      pos,
+      tradeDate,
+      exitPx,
+      qty,
+      1,
+      "PARTIAL_EXIT",
+      false,
+      reasonLabel
+    );
+    const proceeds = exitPx * qty - tr.sell_fee - tr.tax;
+    onChangeSim({
+      ...sim,
+      cash: Math.round(sim.cash + proceeds),
+      stockPositions: sim.stockPositions.map((x) =>
+        x.id === pos.id
+          ? { ...x, shares: x.shares - qty, partial_exit_done: true }
+          : x
+      ),
+      closedTrades: [tr, ...sim.closedTrades],
+      logs: [
+        `${tradeDate} ${reasonLabel} ${pos.code} ${pos.name} 賣出 ${qty}股 @ ${exitPx} (${fmtNtd(tr.net_pnl)})`,
+        ...sim.logs,
+      ].slice(0, 30),
+    });
+    notify(`已減碼 ${pos.code} ${qty} 股（剩 ${pos.shares - qty} 股），淨損益 ${fmtNtd(tr.net_pnl)}`);
+  };
+
+  const handleSimAddStock = (pos: LocalPaperPosition, addQty: number, buyPx: number) => {
+    let qty = Math.floor(addQty);
+    if (qty <= 0 || buyPx <= 0) return;
+    while (qty > 0 && qty * buyPx + brokerFee(qty * buyPx) > sim.cash) qty--;
+    if (qty <= 0) {
+      notify("手動模擬可用現金不足以加碼");
+      return;
+    }
+    const cost = qty * buyPx + brokerFee(qty * buyPx);
+    const newShares = pos.shares + qty;
+    const newAvg = Number(((pos.entry_price * pos.shares + buyPx * qty) / newShares).toFixed(2));
+    onChangeSim({
+      ...sim,
+      cash: Math.round(sim.cash - cost),
+      stockPositions: sim.stockPositions.map((x) =>
+        x.id === pos.id
+          ? {
+              ...x,
+              shares: newShares,
+              initial_shares: x.initial_shares + qty,
+              entry_price: newAvg,
+              highest_price: Math.max(x.highest_price, buyPx),
+            }
+          : x
+      ),
+      logs: [
+        `${tradeDate} 手動模擬加碼 ${pos.code} ${pos.name} +${qty}股 @ ${buyPx}（均價 ${newAvg}）`,
+        ...sim.logs,
+      ].slice(0, 30),
+    });
+    notify(`已加碼 ${pos.code} +${qty} 股（新均價 ${newAvg}）`);
+  };
+
+  const handleSimRaiseStop = (posId: string, newStop: number) => {
+    onChangeSim({
+      ...sim,
+      stockPositions: sim.stockPositions.map((x) =>
+        x.id === posId && newStop > x.current_stop
+          ? { ...x, current_stop: newStop, breakeven_done: true }
+          : x
+      ),
+      logs: [`${tradeDate} 上移模擬停損至 ${newStop.toFixed(2)}`, ...sim.logs].slice(0, 30),
+    });
+    notify(`已上移停損至 ${newStop.toFixed(2)}（停損只升不降）`);
   };
 
   const codeHint = lookupStockSync(simCode, stockDirectory);
@@ -920,6 +1072,51 @@ export function AppSimPanel({
               </div>
             )}
 
+            {watchlist.length > 0 && (
+              <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
+                <div className="flex items-center gap-1 text-[11px] font-semibold text-amber-300">
+                  <Eye className="h-3.5 w-3.5" />
+                  從我的自選觀察清單一鍵模擬下單（{watchlist.length} 檔）：
+                </div>
+                {watchlist.map((w) => {
+                  const rep = w.lastReport;
+                  return (
+                    <div
+                      key={w.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panelSoft px-3 py-2 text-xs"
+                    >
+                      <div>
+                        <strong>
+                          {w.code} {rep?.name || w.name}
+                        </strong>{" "}
+                        {rep ? (
+                          <span className="text-[11px] text-slate-400">
+                            · 現價 {rep.close}
+                            {typeof rep.dayChangePct === "number" && (
+                              <span className={`ml-1 ${twColor(rep.dayChangePct)}`}>
+                                ({rep.dayChangePct >= 0 ? "+" : ""}
+                                {(rep.dayChangePct * 100).toFixed(1)}%)
+                              </span>
+                            )}{" "}
+                            · 建議 {rep.suggestedShares}股 · 停損 {rep.stopPrice}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">· 尚無報價（點擊買進前請先診斷）</span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSimBuyWatchlist(w)}
+                        className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                      >
+                        自選模擬買進
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             <form
               onSubmit={handleSimManualOrder}
               className="grid grid-cols-2 gap-2 sm:grid-cols-6 text-xs"
@@ -978,46 +1175,181 @@ export function AppSimPanel({
 
             {/* Active Manual Simulated Stock Positions */}
             {evalStocks.length > 0 && (
-              <div className="space-y-2 pt-1 text-xs">
-                <div className="text-[11px] text-slate-400">我的手動模擬持倉中個股：</div>
-                {evalStocks.map((ev) => (
-                  <div
-                    key={ev.pos.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panelSoft p-3"
-                  >
-                    <div>
-                      <strong>
-                        {ev.pos.code} {ev.pos.name}
-                      </strong>{" "}
-                      <span className="text-slate-400">
-                        ({ev.pos.industry} · {ev.pos.shares}股 @ {ev.pos.entry_price})
-                      </span>
-                      <div className="text-[11px] text-slate-400">
-                        停損 {ev.pos.current_stop} · 狀態：{ev.actionBadge}
+              <div className="space-y-2.5 pt-2 text-xs border-t border-slate-800">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-200">
+                    我的手動模擬持倉中個股（自動追蹤漲跌 ＆ AI 風險加減碼建議）：
+                  </span>
+                  {onRefreshLiveCharts && (
+                    <button
+                      type="button"
+                      disabled={refreshingCharts}
+                      onClick={() =>
+                        onRefreshLiveCharts(sim.stockPositions.map((p) => p.code))
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${refreshingCharts ? "animate-spin" : ""}`} />
+                      {refreshingCharts ? "更新報價中…" : "刷新即時報價"}
+                    </button>
+                  )}
+                </div>
+                {evalStocks.map((ev) => {
+                  const inWatchlist = watchlist.some((w) => w.code === ev.pos.code);
+                  const riskBadgeCls =
+                    ev.advice.riskLevel === "HIGH"
+                      ? "bg-red-500/20 text-red-300 border-red-500/40"
+                      : ev.advice.riskLevel === "MEDIUM"
+                      ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                      : "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
+                  return (
+                    <div
+                      key={ev.pos.id}
+                      className="rounded-xl border border-slate-800 bg-panelSoft p-3 space-y-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <strong className="text-sm text-slate-100">
+                            {ev.pos.code} {ev.pos.name}
+                          </strong>{" "}
+                          <span className="text-slate-400">
+                            ({ev.pos.industry} · {ev.pos.shares}股 @ {ev.pos.entry_price})
+                          </span>
+                          <div className="mt-0.5 text-[11px] text-slate-300">
+                            現價 <strong>{ev.currentPrice.toFixed(2)}</strong>{" "}
+                            <span className={`font-semibold ${twColor(ev.dayChangePct)}`}>
+                              (日 {ev.dayChangePct >= 0 ? "+" : ""}
+                              {(ev.dayChangePct * 100).toFixed(2)}%)
+                            </span>{" "}
+                            · 停損 <strong className="text-twDown">{ev.pos.current_stop.toFixed(2)}</strong> · 更新{" "}
+                            {ev.latestDate}
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className={`text-sm font-bold ${twColor(ev.unrealizedPnl)}`}>
+                            {fmtNtd(ev.unrealizedPnl)} ({ev.unrealizedPct >= 0 ? "+" : ""}
+                            {(ev.unrealizedPct * 100).toFixed(2)}%)
+                          </div>
+                          <span
+                            className={`inline-block mt-0.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${riskBadgeCls}`}
+                          >
+                            {ev.actionBadge}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg bg-bgDeep/70 px-2.5 py-1.5 text-[11px] text-slate-300">
+                        🤖 AI 風險建議：{ev.advice.reason}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        {ev.recommendedStop > ev.pos.current_stop && (
+                          <button
+                            type="button"
+                            onClick={() => handleSimRaiseStop(ev.pos.id, ev.recommendedStop)}
+                            className="rounded-lg bg-amber-500/20 border border-amber-500/40 px-2.5 py-1 text-[11px] font-semibold text-amber-300"
+                          >
+                            上移停損 {ev.recommendedStop.toFixed(2)}
+                          </button>
+                        )}
+                        {ev.advice.action === "REDUCE" &&
+                          ev.advice.reducePct > 0 &&
+                          ev.advice.reducePct < 100 &&
+                          ev.pos.shares >= 2 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleSimReduceStock(
+                                  ev.pos,
+                                  ev.advice.reduceShares,
+                                  ev.currentPrice,
+                                  `AI依風險建議減碼 ${ev.advice.reducePct}%`
+                                )
+                              }
+                              className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                            >
+                              依AI減碼 {ev.advice.reducePct}% ({ev.advice.reduceShares}股)
+                            </button>
+                          )}
+                        {ev.advice.action === "ADD" && ev.advice.addShares > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSimAddStock(ev.pos, ev.advice.addShares, ev.currentPrice)
+                            }
+                            className="rounded-lg bg-red-500/20 border border-red-500/40 px-2.5 py-1 text-[11px] font-semibold text-red-300"
+                          >
+                            依AI加碼 +{ev.advice.addShares}股
+                          </button>
+                        )}
+                        {ev.pos.shares >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const raw = window.prompt(
+                                `輸入 ${ev.pos.code} 減碼比例 %（例如 30 代表減碼 30%，目前持有 ${ev.pos.shares} 股）：`,
+                                String(ev.advice.reducePct > 0 && ev.advice.reducePct < 100 ? ev.advice.reducePct : 30)
+                              );
+                              const pct = Number(raw);
+                              if (pct > 0 && pct < 100) {
+                                const qty = Math.max(1, Math.round((ev.pos.shares * pct) / 100));
+                                handleSimReduceStock(
+                                  ev.pos,
+                                  qty,
+                                  ev.currentPrice,
+                                  `自訂減碼 ${pct}%`
+                                );
+                              }
+                            }}
+                            className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                          >
+                            自訂減碼%
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const raw = window.prompt(
+                              `輸入 ${ev.pos.code} 模擬加碼股數（現價 ${ev.currentPrice.toFixed(2)}）：`,
+                              String(Math.max(1, Math.round(ev.pos.shares * 0.25)))
+                            );
+                            const q = Math.floor(Number(raw));
+                            if (q > 0) {
+                              handleSimAddStock(ev.pos, q, ev.currentPrice);
+                            }
+                          }}
+                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                        >
+                          +加碼
+                        </button>
+                        {!inWatchlist && onAddToWatchlist && (
+                          <button
+                            type="button"
+                            onClick={() => onAddToWatchlist(ev.pos.code, ev.pos.name)}
+                            className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-300"
+                          >
+                            +自選追蹤
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const raw = window.prompt(
+                              `輸入 ${ev.pos.code} 手動模擬平倉成交價：`,
+                              String(ev.currentPrice)
+                            );
+                            if (raw && Number(raw) > 0) {
+                              handleSimCloseStock(ev.pos, Number(raw));
+                            }
+                          }}
+                          className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white"
+                        >
+                          平倉結算
+                        </button>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className={`font-bold ${twColor(ev.unrealizedPnl)}`}>
-                        {fmtNtd(ev.unrealizedPnl)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const raw = window.prompt(
-                            `輸入 ${ev.pos.code} 手動模擬平倉成交價：`,
-                            String(ev.currentPrice)
-                          );
-                          if (raw && Number(raw) > 0) {
-                            handleSimCloseStock(ev.pos, Number(raw));
-                          }
-                        }}
-                        className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white"
-                      >
-                        平倉結算
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
 

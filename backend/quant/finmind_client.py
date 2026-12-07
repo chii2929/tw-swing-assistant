@@ -454,26 +454,12 @@ def fetch_live_universe(
             px_raw = finmind_get("TaiwanStockPrice", s_str, e_str, code, token=token, client=client)
             if px_raw.empty or (not is_must and len(px_raw) < 62):
                 continue
-            last_raw_close = float(px_raw["close"].astype(float).iloc[-1])
-            if not is_must and last_raw_close < cfg.liquidity.min_price:
-                continue
-            # Only skip illiquid stocks that never reached 80% of turnover floor across window
-            max_turn20 = px_raw["Trading_money"].astype(float).rolling(20).mean().max()
-            if not is_must and (pd.isna(max_turn20) or float(max_turn20) < cfg.liquidity.min_avg_turnover * 0.8):
-                prices[code] = parse_price_frame(px_raw)
-                continue
 
             div_raw = finmind_get("TaiwanStockDividend", rev_start, e_str, code, token=token, client=client)
             px_df = parse_price_frame(px_raw, div_raw)
             if px_df.empty:
                 continue
             prices[code] = px_df
-
-            # Skip dead low-volatility stocks (ATR% < min_atr_pct) to save FinMind quota
-            atr_last = atr(px_df.iloc[-60:], cfg.risk.atr_window).iloc[-1]
-            c_last = float(px_df["close"].iloc[-1])
-            if c_last > 0 and pd.notna(atr_last) and (float(atr_last) / c_last) < cfg.liquidity.min_atr_pct:
-                continue
 
             inst_raw = finmind_get(
                 "TaiwanStockInstitutionalInvestorsBuySell",
