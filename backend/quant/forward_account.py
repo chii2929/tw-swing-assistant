@@ -511,6 +511,9 @@ def step_forward_account(
                 "atr14": sc["atr14"],
                 "stop_price": sc["stop_trigger_price"],
                 "is_surge": True,
+                "day_ret": sc.get("day_ret", 0.0),
+                "is_locked_limit_up": bool(sc.get("is_locked_limit_up", False)),
+                "surge_stage": sc.get("surge_stage", "PRE_IGNITION"),
             })
             seen_cands.add(sc["code"])
 
@@ -536,6 +539,9 @@ def step_forward_account(
                     break
                 code, ind = c["code"], c["industry"]
                 if code in held_codes or held_inds.count(ind) >= cfg.risk.max_per_industry:
+                    continue
+                # Cannot buy a stock that is already locked at limit-up intraday (zero ask liquidity)
+                if c.get("is_locked_limit_up") or float(c.get("day_ret", 0.0)) >= cfg.surge.locked_limit_up_ret:
                     continue
                 px_now = float(c["close"])
                 stop_px = floor_tw_tick(c["stop_price"])

@@ -1,0 +1,863 @@
+import React, { useMemo, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  Bell,
+  Bot,
+  Clock,
+  Eye,
+  PlusCircle,
+  Radio,
+  RefreshCw,
+  Settings2,
+  ShieldAlert,
+  Zap,
+} from "lucide-react";
+import { WatchStockItem } from "../aiDoctor";
+import {
+  AiIntradaySimItem,
+  buildSession5mFromDailyBar,
+  IntradayQuoteSnapshot,
+} from "../intradayMonitor";
+import {
+  computeOrderSuggestion,
+  TaiwanMarketSession,
+} from "../paperStore";
+import { lookupStockSync } from "../stockLookup";
+import {
+  Candidate,
+  ChartBar,
+  IntradayBar,
+  LocalPaperPosition,
+  SimPendingOrder,
+  StopLossAlertEvent,
+  SurgeRadarItem,
+  TradeMode,
+  TradeSide,
+} from "../types";
+import { KLineChart } from "./KLineChart";
+
+export interface UnifiedRadarTarget {
+  code: string;
+  name: string;
+  industry: string;
+  sources: string[];
+  isUserTracked: boolean;
+  isAiRecommended: boolean;
+  heldShares: number;
+  heldEntryPrice: number;
+  activeStopPrice: number;
+  tradeMode: TradeMode;
+  side: TradeSide;
+  candidate?: Candidate;
+  surge?: SurgeRadarItem;
+}
+
+interface Props {
+  marketSession: TaiwanMarketSession;
+  marketBear: boolean;
+  budget: number;
+  availableSimCash: number;
+  candidates: Candidate[];
+  resilientCandidates: {
+    code: string;
+    name: string;
+    industry: string;
+    close: number;
+    setup_type: string;
+    ret20: number;
+  }[];
+  surgeRadar: SurgeRadarItem[];
+  watchlist: WatchStockItem[];
+  simPositions: LocalPaperPosition[];
+  pendingOrders: SimPendingOrder[];
+  manualPositions: LocalPaperPosition[];
+  dailyCharts: Record<string, ChartBar[]>;
+  intradayCharts: Record<string, IntradayBar[]>;
+  liveQuotes: Record<string, IntradayQuoteSnapshot>;
+  aiSimItems: AiIntradaySimItem[];
+  aiSimLogs: string[];
+  stopAlerts: StopLossAlertEvent[];
+  autoRefreshEnabled: boolean;
+  secondsUntilRefresh: number;
+  lastRefreshedAt: string;
+  isRefreshing: boolean;
+  telegramBotToken: string;
+  telegramChatId: string;
+  stockDirectory?: Record<string, string[]>;
+  onToggleAutoRefresh: () => void;
+  onManualRefreshNow: () => void;
+  onQuickAddWatchCode: (code: string) => void;
+  onPlaceSimOrder: (order: {
+    code: string;
+    name: string;
+    industry: string;
+    tradeMode: TradeMode;
+    side: TradeSide;
+    entryPrice: number;
+    stopPrice: number;
+    takeProfitPrice?: number;
+    customShares?: number;
+    note: string;
+  }) => void;
+  onSaveTelegramConfig: (botToken: string, chatId: string) => void;
+  onClearAlerts: () => void;
+  notify: (msg: string) => void;
+}
+
+function twColor(val: number): string {
+  if (val > 0) return "text-twUp";
+  if (val < 0) return "text-twDown";
+  return "text-slate-300";
+}
+
+function fmtNtd(val: number): string {
+  const sign = val > 0 ? "+" : "";
+  return `${sign}NT$${Math.round(val).toLocaleString()}`;
+}
+
+export function LiveRadarPanel({
+  marketSession,
+  marketBear,
+  budget,
+  availableSimCash,
+  candidates,
+  resilientCandidates,
+  surgeRadar,
+  watchlist,
+  simPositions,
+  pendingOrders,
+  manualPositions,
+  dailyCharts,
+  intradayCharts,
+  liveQuotes,
+  aiSimItems,
+  aiSimLogs,
+  stopAlerts,
+  autoRefreshEnabled,
+  secondsUntilRefresh,
+  lastRefreshedAt,
+  isRefreshing,
+  telegramBotToken,
+  telegramChatId,
+  stockDirectory,
+  onToggleAutoRefresh,
+  onManualRefreshNow,
+  onQuickAddWatchCode,
+  onPlaceSimOrder,
+  onSaveTelegramConfig,
+  onClearAlerts,
+  notify,
+}: Props) {
+  const [filterTab, setFilterTab] = useState<"ALL" | "USER" | "AI" | "DANGER">("ALL");
+  const [quickCode, setQuickCode] = useState("");
+  const [showAlertConfig, setShowAlertConfig] = useState(false);
+  const [tgTokenInput, setTgTokenInput] = useState(telegramBotToken);
+  const [tgChatInput, setTgChatInput] = useState(telegramChatId);
+
+  // Per-card interactive controls: chart expansion, mode (SWING vs DAY_TRADE), custom share input
+  const [openCharts, setOpenCharts] = useState<Record<string, boolean>>({});
+  const [cardMode, setCardMode] = useState<Record<string, { mode: TradeMode; side: TradeSide }>>({});
+  const [cardShares, setCardShares] = useState<Record<string, string>>({});
+
+  // Build unified deduplicated target list combining User Tracked + AI Recommended
+  const unifiedTargets: UnifiedRadarTarget[] = useMemo(() => {
+    const map = new Map<string, UnifiedRadarTarget>();
+
+    const ensure = (code: string, name: string, industry: string): UnifiedRadarTarget => {
+      const c = code.trim().toUpperCase();
+      let item = map.get(c);
+      if (!item) {
+        const dir = lookupStockSync(c, stockDirectory);
+        item = {
+          code: c,
+          name: name && name !== c ? name : dir?.name ?? c,
+          industry: industry && industry !== "未分類" ? industry : dir?.industry ?? "台股",
+          sources: [],
+          isUserTracked: false,
+          isAiRecommended: false,
+          heldShares: 0,
+          heldEntryPrice: 0,
+          activeStopPrice: 0,
+          tradeMode: "SWING",
+          side: "LONG",
+        };
+        map.set(c, item);
+      }
+      return item;
+    };
+
+    // 1. User simulated active positions (highest priority for stop-loss protection!)
+    simPositions.forEach((p) => {
+      const it = ensure(p.code, p.name, p.industry);
+      it.isUserTracked = true;
+      it.heldShares += p.shares;
+      it.heldEntryPrice = p.entry_price;
+      it.activeStopPrice = p.current_stop;
+      it.tradeMode = p.trade_mode ?? "SWING";
+      it.side = p.side ?? "LONG";
+      const tag = p.trade_mode === "DAY_TRADE" ? `模擬當沖(${p.shares}股)` : `模擬持倉(${p.shares}股)`;
+      if (!it.sources.includes(tag)) it.sources.push(tag);
+    });
+
+    // 2. User manual tracked positions
+    manualPositions.forEach((p) => {
+      const it = ensure(p.code, p.name, p.industry);
+      it.isUserTracked = true;
+      if (it.heldShares === 0) {
+        it.heldShares = p.shares;
+        it.heldEntryPrice = p.entry_price;
+      }
+      if (it.activeStopPrice === 0) it.activeStopPrice = p.current_stop;
+      if (!it.sources.includes("手動覆盤追蹤")) it.sources.push("手動覆盤追蹤");
+    });
+
+    // 3. User pending next-day orders
+    pendingOrders
+      .filter((o) => o.status === "PENDING")
+      .forEach((o) => {
+        const it = ensure(o.code, o.name, o.industry);
+        it.isUserTracked = true;
+        if (it.activeStopPrice === 0) it.activeStopPrice = o.stopPrice;
+        const tag = `預約掛單(${o.targetTradeDate})`;
+        if (!it.sources.includes(tag)) it.sources.push(tag);
+      });
+
+    // 4. User watchlist
+    watchlist.forEach((w) => {
+      const it = ensure(w.code, w.lastReport?.name || w.name, w.lastReport?.industry || "自選觀察");
+      it.isUserTracked = true;
+      if (it.activeStopPrice === 0 && w.lastReport?.stopPrice) {
+        it.activeStopPrice = w.lastReport.stopPrice;
+      }
+      const tag = w.mode === "HOLDING" ? `自選持股(${w.shares}股)` : "自選觀察";
+      if (!it.sources.includes(tag)) it.sources.push(tag);
+    });
+
+    // 5. AI Wave Candidates (BUY / WATCH)
+    candidates.forEach((c) => {
+      const it = ensure(c.code, c.name, c.industry);
+      it.isAiRecommended = true;
+      it.candidate = c;
+      if (it.activeStopPrice === 0) it.activeStopPrice = c.stop_trigger_price;
+      const tag = c.verdict === "BUY" ? "🤖 AI波段推薦BUY" : "🤖 AI波段觀察";
+      if (!it.sources.includes(tag)) it.sources.push(tag);
+    });
+
+    // 6. Bear Resilient Candidates
+    resilientCandidates.forEach((rc) => {
+      const it = ensure(rc.code, rc.name, rc.industry);
+      it.isAiRecommended = true;
+      if (!it.sources.includes("🛡️ 逆勢強股")) it.sources.push("🛡️ 逆勢強股");
+    });
+
+    // 7. Surge Radar
+    surgeRadar.forEach((s) => {
+      const it = ensure(s.code, s.name, s.industry);
+      it.isAiRecommended = true;
+      it.surge = s;
+      if (it.activeStopPrice === 0) it.activeStopPrice = s.stop_trigger_price;
+      const tag =
+        s.surge_stage === "PRE_IGNITION" ? "🚀 AI起漲卡位" : "🔥 AI強勢飆股";
+      if (!it.sources.includes(tag)) it.sources.push(tag);
+    });
+
+    return Array.from(map.values());
+  }, [
+    simPositions,
+    manualPositions,
+    pendingOrders,
+    watchlist,
+    candidates,
+    resilientCandidates,
+    surgeRadar,
+    stockDirectory,
+  ]);
+
+  const aiMap = useMemo(
+    () => new Map(aiSimItems.map((x) => [x.code, x])),
+    [aiSimItems]
+  );
+
+  const filteredTargets = useMemo(() => {
+    return unifiedTargets.filter((t) => {
+      if (filterTab === "USER") return t.isUserTracked;
+      if (filterTab === "AI") return t.isAiRecommended;
+      if (filterTab === "DANGER") {
+        const q = liveQuotes[t.code];
+        const px = q?.close ?? t.candidate?.close ?? t.surge?.close ?? 0;
+        const stop = t.activeStopPrice;
+        if (px <= 0 || stop <= 0) return false;
+        const dist = t.side === "SHORT" ? (stop - px) / px : (px - stop) / px;
+        return dist <= 0.03;
+      }
+      return true;
+    });
+  }, [unifiedTargets, filterTab, liveQuotes]);
+
+  const mm = String(Math.floor(secondsUntilRefresh / 60)).padStart(2, "0");
+  const ss = String(secondsUntilRefresh % 60).padStart(2, "0");
+
+  const notifGranted =
+    typeof window !== "undefined" &&
+    "Notification" in window &&
+    Notification.permission === "granted";
+
+  const requestBrowserNotif = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      notify("此瀏覽器不支援系統通知，建議搭配 Telegram 停損推播");
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm === "granted") {
+      notify("已開啟本機停損觸價通知！（平時 5 分鐘刷新保持靜默不打擾）");
+    } else {
+      notify("瀏覽器通知權限未開啟，可設定 Telegram Token 接收停損警報");
+    }
+  };
+
+  const quickHint = lookupStockSync(quickCode, stockDirectory);
+
+  return (
+    <div className="space-y-4">
+      {/* Top Stop-Loss Breach Alert Banner (ONLY shown when a stock hits stop-loss!) */}
+      {stopAlerts.length > 0 && (
+        <div className="rounded-2xl border-2 border-red-500 bg-red-500/15 p-4 space-y-2 shadow-lg">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-extrabold text-red-300">
+              <AlertTriangle className="h-5 w-5 text-red-400 animate-pulse" />
+              🚨 盤中停損觸價警報（共 {stopAlerts.length} 筆觸發 · 已發送警報通知）
+            </div>
+            <button
+              type="button"
+              onClick={onClearAlerts}
+              className="rounded-lg border border-red-400/40 px-2.5 py-1 text-[11px] text-red-200 hover:bg-red-500/20"
+            >
+              已知悉清除
+            </button>
+          </div>
+          <div className="space-y-1.5 text-xs">
+            {stopAlerts.slice(0, 6).map((al) => (
+              <div
+                key={al.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-bgDeep/80 px-3 py-2"
+              >
+                <div>
+                  <strong className="text-red-300">
+                    [{al.triggeredAt}] {al.code} {al.name}
+                  </strong>{" "}
+                  <span className="text-slate-300">
+                    ({al.source} · {al.tradeMode === "DAY_TRADE" ? "當沖" : "波段"})
+                  </span>
+                  <div className="text-[11px] text-slate-300">
+                    最新價 <strong>{al.currentPrice.toFixed(2)}</strong>（盤中極值{" "}
+                    {al.extremePrice.toFixed(2)}）已觸及停損價{" "}
+                    <strong className="text-twDown">{al.stopPrice.toFixed(2)}</strong>
+                  </div>
+                </div>
+                <span className="rounded-full bg-red-500/25 px-2.5 py-0.5 text-[10.5px] font-bold text-red-200">
+                  {al.telegramSent ? "✅ 已推播 Telegram + 本機" : "🔔 本機警報已觸發"}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Control Header: 5-Min Silent Refresh Timer + Market Session + Stop-Loss Notification Setup */}
+      <div className="rounded-2xl border border-sky-500/30 bg-panel p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-100">
+                <Radio className="h-4 w-4 text-sky-400 animate-pulse" />
+                盤中 5 分鐘即時戰情室（手動追蹤 ＆ AI 推薦同步監控）
+              </h2>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  marketSession.isIntraday
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                }`}
+              >
+                {marketSession.isIntraday ? `🟢 盤中即時 (${marketSession.timeTw})` : `🌙 盤後/休市 (${marketSession.timeTw})`}
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              每 5 分鐘自動靜默刷新 K 線、盤中 5 分 K 棒、建議股數與停損（平時不傳訊息打擾；
+              <strong className="text-red-300">唯獨觸及停損價時立即發送警報通知</strong>，同時 AI 同步執行盤中篩選模擬）。
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <button
+              type="button"
+              onClick={onToggleAutoRefresh}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-semibold transition ${
+                autoRefreshEnabled
+                  ? "border-sky-500/50 bg-sky-500/15 text-sky-300"
+                  : "border-slate-700 bg-panelSoft text-slate-400"
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              {autoRefreshEnabled ? `自動刷新 ON (${mm}:${ss})` : "自動刷新已暫停"}
+            </button>
+            <button
+              type="button"
+              disabled={isRefreshing}
+              onClick={onManualRefreshNow}
+              className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+              {isRefreshing ? "刷新中…" : "立即刷新"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAlertConfig((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-panelSoft px-2.5 py-1.5 text-slate-200 hover:bg-slate-800"
+            >
+              <Bell className="h-3.5 w-3.5 text-red-400" />
+              停損通知設定
+            </button>
+          </div>
+        </div>
+
+        {/* Status Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panelSoft px-3 py-2 text-[11px] text-slate-300">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>
+              📡 監控總數：<strong>{unifiedTargets.length} 檔</strong>（我的追蹤{" "}
+              {unifiedTargets.filter((t) => t.isUserTracked).length} · AI 推薦{" "}
+              {unifiedTargets.filter((t) => t.isAiRecommended).length}）
+            </span>
+            <span>
+              🕒 上次靜默更新：<strong>{lastRefreshedAt || "載入快照基準"}</strong>
+            </span>
+          </div>
+          <span className="text-amber-300">{marketSession.label}</span>
+        </div>
+
+        {/* Collapsible Stop-Loss Alert Channel Settings */}
+        {showAlertConfig && (
+          <div className="rounded-xl border border-slate-700 bg-panelSoft p-3 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-slate-100 flex items-center gap-1.5">
+                <Settings2 className="h-4 w-4 text-amber-400" />
+                停損觸價專屬通知管道（平時每 5 分鐘刷新絕不發訊息，僅跌破/突破停損時推播）
+              </div>
+              <button
+                type="button"
+                onClick={requestBrowserNotif}
+                className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                  notifGranted
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    : "bg-amber-500 text-slate-950"
+                }`}
+              >
+                {notifGranted ? "✅ 瀏覽器系統通知已啟用" : "🔔 點此開啟瀏覽器通知"}
+              </button>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <input
+                type="password"
+                value={tgTokenInput}
+                onChange={(e) => setTgTokenInput(e.target.value)}
+                placeholder="Telegram Bot Token（選填，本機儲存）"
+                className="rounded-xl border border-slate-700 bg-bgDeep px-3 py-2 text-slate-100"
+              />
+              <input
+                value={tgChatInput}
+                onChange={(e) => setTgChatInput(e.target.value)}
+                placeholder="Telegram Chat ID（選填，若後端已設 .env 可免填）"
+                className="rounded-xl border border-slate-700 bg-bgDeep px-3 py-2 text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  onSaveTelegramConfig(tgTokenInput.trim(), tgChatInput.trim());
+                  setShowAlertConfig(false);
+                  notify("已儲存停損通知設定！");
+                }}
+                className="rounded-xl bg-red-500 py-2 font-semibold text-white hover:bg-red-600"
+              >
+                儲存停損推播設定
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Quick Add Any Stock to 5-Min Live Radar + Filter Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap gap-1.5 text-xs">
+            {[
+              { key: "ALL", label: `全部監控 (${unifiedTargets.length})` },
+              {
+                key: "USER",
+                label: `📌 我的追蹤＆持倉 (${unifiedTargets.filter((t) => t.isUserTracked).length})`,
+              },
+              {
+                key: "AI",
+                label: `🤖 AI 推薦＆飆股 (${unifiedTargets.filter((t) => t.isAiRecommended).length})`,
+              },
+              { key: "DANGER", label: "🚨 逼近/觸及停損" },
+            ].map((tb) => (
+              <button
+                key={tb.key}
+                type="button"
+                onClick={() => setFilterTab(tb.key as typeof filterTab)}
+                className={`rounded-xl px-3 py-1.5 font-semibold transition ${
+                  filterTab === tb.key
+                    ? "bg-red-500 text-white"
+                    : "border border-slate-700 bg-panelSoft text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                {tb.label}
+              </button>
+            ))}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const c = quickCode.trim().toUpperCase();
+              if (!c) return;
+              onQuickAddWatchCode(c);
+              setQuickCode("");
+            }}
+            className="flex items-center gap-1.5 text-xs"
+          >
+            <input
+              value={quickCode}
+              onChange={(e) => setQuickCode(e.target.value)}
+              placeholder="輸入代號加入盯盤 (如2330)"
+              className="w-44 rounded-xl border border-slate-700 bg-panelSoft px-3 py-1.5 text-slate-100"
+            />
+            {quickHint && (
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300">
+                {quickHint.name}
+              </span>
+            )}
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 font-semibold text-amber-300 hover:bg-amber-500/25"
+            >
+              <PlusCircle className="h-3.5 w-3.5" />
+              加入盯盤
+            </button>
+          </form>
+        </div>
+      </div>
+
+      {/* AI Simultaneous Intraday Screening & Simulation Summary Bar */}
+      <div className="rounded-2xl border border-red-500/25 bg-panel p-4 space-y-2.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 font-bold text-slate-100">
+            <Bot className="h-4 w-4 text-red-400" />
+            AI 盤中同步篩選 ＆ 自動模擬引擎（隨每 5 分鐘刷新自動重算）
+          </div>
+          <div className="flex flex-wrap gap-2 text-[11px]">
+            <span className="rounded-full bg-red-500/15 px-2.5 py-0.5 text-red-300 font-semibold">
+              突破買進訊號{" "}
+              {aiSimItems.filter((x) => x.aiAction === "AI_BUY_BREAKOUT").length} 檔
+            </span>
+            <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-amber-300 font-semibold">
+              當沖偏多{" "}
+              {aiSimItems.filter((x) => x.aiAction === "AI_DAYTRADE_LONG").length} 檔
+            </span>
+            <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-emerald-300 font-semibold">
+              觸停損剔除{" "}
+              {aiSimItems.filter((x) => x.aiAction === "AI_STOP_OUT").length} 檔
+            </span>
+          </div>
+        </div>
+        {aiSimLogs.length > 0 ? (
+          <div className="rounded-xl bg-panelSoft p-2.5 space-y-1 text-[11px] text-slate-300">
+            {aiSimLogs.slice(0, 4).map((lg, idx) => (
+              <div key={idx}>• {lg}</div>
+            ))}
+          </div>
+        ) : (
+          <div className="text-[11px] text-slate-400">
+            {marketBear
+              ? "目前大盤處於空頭保護期，AI 盤中同步監控防守停損與當沖短打訊號，不盲目擴張波段倉位。"
+              : "AI 正隨每 5 分鐘報價同步篩選盤中站穩 VWAP 且量價突破之起漲標的。"}
+          </div>
+        )}
+      </div>
+
+      {/* Live Monitored Stock Cards (K-Line + 5m Intraday K-Bars + Suggested Shares + Stop + Sim Order) */}
+      {filteredTargets.length === 0 ? (
+        <div className="rounded-2xl border border-slate-800 bg-panel p-6 text-center text-xs text-slate-400">
+          <ShieldAlert className="mx-auto mb-2 h-7 w-7 text-slate-500" />
+          目前此分類暫無監控個股，可於上方輸入四碼代號加入盯盤。
+        </div>
+      ) : (
+        <div className="grid gap-3.5 sm:grid-cols-2">
+          {filteredTargets.map((t) => {
+            const q = liveQuotes[t.code];
+            const dBars = dailyCharts[t.code] ?? [];
+            const rawIntra = q?.bars5m?.length
+              ? q.bars5m
+              : intradayCharts[t.code]?.length
+              ? intradayCharts[t.code]
+              : dBars.length > 0
+              ? buildSession5mFromDailyBar(dBars[dBars.length - 1], t.code)
+              : [];
+
+            const sel = cardMode[t.code] ?? { mode: t.tradeMode, side: t.side };
+            const advice = computeOrderSuggestion({
+              code: t.code,
+              tradeMode: sel.mode,
+              side: sel.side,
+              budget,
+              availableCash: availableSimCash,
+              bars: dBars,
+              intradayBars: rawIntra,
+              candidate: t.candidate,
+              surge: t.surge,
+              fallbackPrice: t.heldEntryPrice || undefined,
+            });
+
+            const livePx = q?.close ?? advice?.refPrice ?? t.heldEntryPrice ?? 0;
+            const dayRet = q?.dayRet ?? advice?.dayChangePct ?? 0;
+            const dayHigh = q?.high ?? (dBars.length ? dBars[dBars.length - 1].high : livePx);
+            const dayLow = q?.low ?? (dBars.length ? dBars[dBars.length - 1].low : livePx);
+            const vwap = q?.vwap ?? advice?.vwap ?? livePx;
+
+            const effStop =
+              t.heldShares > 0 && t.activeStopPrice > 0
+                ? t.activeStopPrice
+                : advice?.suggestedStop ?? t.activeStopPrice;
+            const effEntry = advice?.suggestedEntry ?? livePx;
+            const effTp = advice?.suggestedTakeProfit ?? 0;
+            const defaultShares = advice?.suggestedShares ?? 1;
+            const customRaw = cardShares[t.code] ?? "";
+            const chosenShares =
+              customRaw.trim() !== "" && Number(customRaw) > 0
+                ? Math.floor(Number(customRaw))
+                : defaultShares;
+
+            const distPct =
+              livePx > 0 && effStop > 0
+                ? sel.side === "SHORT"
+                  ? (effStop - livePx) / livePx
+                  : (livePx - effStop) / livePx
+                : 0.05;
+            const isBreached = distPct <= 0;
+            const meterPct = Math.max(0, Math.min(100, Math.round((distPct / 0.1) * 100)));
+
+            const aiLive = aiMap.get(t.code);
+            // Auto-open chart for first 4 cards or user-toggled cards
+            const isChartOpen = openCharts[t.code] ?? true;
+
+            return (
+              <div
+                key={t.code}
+                className={`rounded-2xl border p-4 space-y-3 transition ${
+                  isBreached
+                    ? "border-red-500 bg-red-500/10 shadow-[0_0_20px_rgba(239,68,68,0.2)]"
+                    : t.isUserTracked
+                    ? "border-amber-500/35 bg-panel"
+                    : "border-slate-800 bg-panel"
+                }`}
+              >
+                {/* Card Header: Code + Name + Source Badges + Live Price */}
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-base font-extrabold text-white">{t.code}</span>
+                      <span className="text-sm font-bold text-slate-100">{t.name}</span>
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                        {t.industry}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {t.sources.map((src, i) => (
+                        <span
+                          key={i}
+                          className="rounded-md bg-panelSoft border border-slate-700/80 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                        >
+                          {src}
+                        </span>
+                      ))}
+                      {aiLive && (
+                        <span className="rounded-md bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                          {aiLive.aiLabel}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <div className={`text-lg font-extrabold ${twColor(dayRet)}`}>
+                      {livePx > 0 ? livePx.toFixed(2) : "—"}
+                    </div>
+                    <div className={`text-xs font-bold ${twColor(dayRet)}`}>
+                      {dayRet >= 0 ? "+" : ""}
+                      {(dayRet * 100).toFixed(2)}%
+                    </div>
+                  </div>
+                </div>
+
+                {/* Intraday H/L/VWAP + Visual Stop-Loss Distance Meter */}
+                <div className="rounded-xl bg-panelSoft p-2.5 space-y-1.5 text-[11px]">
+                  <div className="flex flex-wrap justify-between text-slate-400">
+                    <span>
+                      今高 <strong className="text-twUp">{dayHigh.toFixed(2)}</strong> · 今低{" "}
+                      <strong className="text-twDown">{dayLow.toFixed(2)}</strong> · 均價(VWAP){" "}
+                      <strong className="text-amber-300">{vwap.toFixed(2)}</strong>
+                    </span>
+                    <span className={isBreached ? "font-bold text-red-400" : "text-slate-300"}>
+                      {isBreached
+                        ? "🚨 已觸及停損價！"
+                        : `距停損 ${(distPct * 100).toFixed(1)}%`}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full transition-all ${
+                        isBreached
+                          ? "bg-red-500 w-full"
+                          : distPct < 0.025
+                          ? "bg-amber-400"
+                          : "bg-emerald-400"
+                      }`}
+                      style={{ width: `${isBreached ? 100 : Math.max(8, meterPct)}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Mode Switcher (波段 vs 當沖做多 vs 當沖放空) + Auto Order Advice Grid */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="inline-flex rounded-lg border border-slate-700 bg-bgDeep p-0.5">
+                      {[
+                        { label: "📈 波段留倉", mode: "SWING" as TradeMode, side: "LONG" as TradeSide },
+                        { label: "⚡ 當沖做多", mode: "DAY_TRADE" as TradeMode, side: "LONG" as TradeSide },
+                        { label: "⚡ 當沖放空", mode: "DAY_TRADE" as TradeMode, side: "SHORT" as TradeSide },
+                      ].map((opt) => {
+                        const active = sel.mode === opt.mode && sel.side === opt.side;
+                        return (
+                          <button
+                            key={`${opt.mode}-${opt.side}`}
+                            type="button"
+                            onClick={() =>
+                              setCardMode((prev) => ({
+                                ...prev,
+                                [t.code]: { mode: opt.mode, side: opt.side },
+                              }))
+                            }
+                            className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                              active
+                                ? "bg-amber-500 text-slate-950"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span className="text-[10.5px] text-slate-400">
+                      {sel.mode === "DAY_TRADE" ? "證交稅 0.15% 減半" : "證交稅 0.30%"}
+                    </span>
+                  </div>
+
+                  {advice && (
+                    <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-bgDeep/70 p-2.5 text-xs">
+                      <div>
+                        <div className="text-[10px] text-slate-400">
+                          {sel.side === "SHORT" ? "建議當沖先賣價" : "建議買進限價"}
+                        </div>
+                        <div className="font-bold text-twUp">
+                          {sel.side === "SHORT" ? "≥" : "≤"} {effEntry.toFixed(2)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-400">防守停損價 (觸價通知)</div>
+                        <div className="font-bold text-twDown">{effStop.toFixed(2)}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-400">建議股數 / 目標價</div>
+                        <div className="font-bold text-amber-300">
+                          {defaultShares}股 · {effTp.toFixed(2)}
+                        </div>
+                      </div>
+                      <div className="col-span-3 border-t border-slate-800/80 pt-1.5 text-[11px] text-slate-300">
+                        {advice.signalBadge}：{advice.summary}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Custom Shares Input (Blank = Default Suggested) + One-Click Simulated Order */}
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs">
+                  <input
+                    type="number"
+                    min={1}
+                    value={customRaw}
+                    onChange={(e) =>
+                      setCardShares((prev) => ({ ...prev, [t.code]: e.target.value }))
+                    }
+                    placeholder={`預設 ${defaultShares} 股 (可自訂)`}
+                    className="w-36 rounded-xl border border-slate-700 bg-panelSoft px-2.5 py-1.5 text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    disabled={effEntry <= 0 || effStop <= 0}
+                    onClick={() => {
+                      onPlaceSimOrder({
+                        code: t.code,
+                        name: t.name,
+                        industry: t.industry,
+                        tradeMode: sel.mode,
+                        side: sel.side,
+                        entryPrice: effEntry,
+                        stopPrice: effStop,
+                        takeProfitPrice: effTp > 0 ? effTp : undefined,
+                        customShares: chosenShares,
+                        note: `${
+                          sel.mode === "DAY_TRADE"
+                            ? `盤中戰情當沖${sel.side === "SHORT" ? "放空" : "做多"}`
+                            : "盤中戰情波段下單"
+                        }`,
+                      });
+                      setCardShares((prev) => ({ ...prev, [t.code]: "" }));
+                    }}
+                    className="flex-1 rounded-xl bg-red-500 px-3 py-1.5 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
+                  >
+                    {marketSession.isIntraday
+                      ? `⚡ 模擬${sel.mode === "DAY_TRADE" ? "當沖" : "買進"} (${chosenShares}股)`
+                      : `📅 預約下營業日單 (${chosenShares}股)`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenCharts((prev) => ({ ...prev, [t.code]: !isChartOpen }))
+                    }
+                    className="rounded-xl border border-slate-700 px-2.5 py-1.5 text-slate-300 hover:bg-slate-800"
+                  >
+                    {isChartOpen ? "收合K棒" : "5分K/日K"}
+                  </button>
+                </div>
+
+                {/* Intraday 5-Min K-Bars + Daily K-Line Chart */}
+                {isChartOpen && (dBars.length > 0 || rawIntra.length > 0) && (
+                  <KLineChart
+                    bars={dBars}
+                    intradayBars={rawIntra}
+                    defaultView={rawIntra.length > 0 ? "intraday" : "daily"}
+                    stopPrice={effStop}
+                    entryPrice={t.heldEntryPrice > 0 ? t.heldEntryPrice : effEntry}
+                    targetPrice={effTp > 0 ? effTp : undefined}
+                    height={195}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

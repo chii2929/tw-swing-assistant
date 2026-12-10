@@ -1,9 +1,15 @@
 import {
   AppSimPortfolio,
+  Candidate,
   ChartBar,
   ETFPlan,
+  IntradayBar,
   LocalPaperPosition,
+  SimPendingOrder,
+  SurgeRadarItem,
+  TradeMode,
   TradeRecord,
+  TradeSide,
   TradeStats,
   UserBudgetSettings,
 } from "./types";
@@ -33,6 +39,8 @@ export interface PaperPortfolioData {
   appSim?: AppSimPortfolio;
   finmindToken?: string;
   geminiApiKey?: string;
+  telegramBotToken?: string;
+  telegramChatId?: string;
 }
 
 function openDB(): Promise<IDBDatabase> {
@@ -74,25 +82,147 @@ export async function savePaperPortfolio(data: PaperPortfolioData): Promise<void
   });
 }
 
-// Exact Taiwan fee/tax rules matching backend/quant/fees.py (Cathay 2.8折 = 0.399‰, no NT$20 min fee)
+export function twTickSize(price: number): number {
+  if (price < 10) return 0.01;
+  if (price < 50) return 0.05;
+  if (price < 100) return 0.1;
+  if (price < 500) return 0.5;
+  if (price < 1000) return 1.0;
+  return 5.0;
+}
+
+export function floorTwTick(price: number): number {
+  if (price <= 0) return 0;
+  const tick = twTickSize(price);
+  return Number((Math.floor((price + 1e-9) / tick) * tick).toFixed(2));
+}
+
+export function ceilTwTick(price: number): number {
+  if (price <= 0) return 0;
+  const tick = twTickSize(price);
+  return Number((Math.ceil((price - 1e-9) / tick) * tick).toFixed(2));
+}
+
+// Known TWSE holidays (2026-2027) so after-hours orders land on the exact next business day
+const TWSE_HOLIDAYS = new Set([
+  "2026-01-01",
+  "2026-02-16",
+  "2026-02-17",
+  "2026-02-18",
+  "2026-02-19",
+  "2026-02-20",
+  "2026-02-27",
+  "2026-04-03",
+  "2026-04-06",
+  "2026-05-01",
+  "2026-06-19",
+  "2026-09-25",
+  "2026-10-09",
+  "2026-12-25",
+  "2027-01-01",
+]);
+
+function isTwTradingWeekday(dateStr: string): boolean {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dow = dt.getUTCDay();
+  if (dow === 0 || dow === 6) return false;
+  return !TWSE_HOLIDAYS.has(dateStr);
+}
+
+export function nextTaiwanTradingDay(fromDateStr: string, includeSameDay = false): string {
+  const [y, m, d] = fromDateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (!includeSameDay) {
+    dt.setUTCDate(dt.getUTCDate() + 1);
+  }
+  for (let i = 0; i < 20; i++) {
+    const cand = dt.toISOString().slice(0, 10);
+    if (isTwTradingWeekday(cand)) return cand;
+    dt.setUTCDate(dt.getUTCDate() + 1);
+  }
+  return dt.toISOString().slice(0, 10);
+}
+
+export interface TaiwanMarketSession {
+  phase: "PRE_MARKET" | "INTRADAY" | "AFTER_HOURS";
+  isIntraday: boolean;
+  todayTw: string;
+  timeTw: string;
+  minutesTw: number;
+  nextTradingDate: string;
+  label: string;
+}
+
+export function getTaiwanMarketSession(now: Date = new Date()): TaiwanMarketSession {
+  // Convert to UTC+8 (Asia/Taipei) deterministically
+  const twMs = now.getTime() + 8 * 3600 * 1000;
+  const tw = new Date(twMs);
+  const todayTw = tw.toISOString().slice(0, 10);
+  const hh = tw.getUTCHours();
+  const mm = tw.getUTCMinutes();
+  const timeTw = `${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+  const minutesTw = hh * 60 + mm;
+  const isTradingDay = isTwTradingWeekday(todayTw);
+
+  if (isTradingDay && minutesTw < 9 * 60) {
+    return {
+      phase: "PRE_MARKET",
+      isIntraday: false,
+      todayTw,
+      timeTw,
+      minutesTw,
+      nextTradingDate: todayTw,
+      label: `🌅 盤前預約時段 (${timeTw}) · 將掛今日 (${todayTw}) 開盤/盤中委託單`,
+    };
+  }
+  if (isTradingDay && minutesTw >= 9 * 60 && minutesTw <= 13 * 60 + 30) {
+    return {
+      phase: "INTRADAY",
+      isIntraday: true,
+      todayTw,
+      timeTw,
+      minutesTw,
+      nextTradingDate: todayTw,
+      label: `🟢 盤中交易中 (${timeTw}) · 可即時模擬成交`,
+    };
+  }
+  const nextDt = nextTaiwanTradingDay(todayTw, false);
+  return {
+    phase: "AFTER_HOURS",
+    isIntraday: false,
+    todayTw,
+    timeTw,
+    minutesTw,
+    nextTradingDate: nextDt,
+    label: `🌙 盤後／休市 (${timeTw}) · 自動預約下一營業日 (${nextDt}) 委託單`,
+  };
+}
+
+// Exact Taiwan fee/tax rules matching backend/quant/fees.py (Cathay 2.8折 = 0.399‰; Day-trade tax halved to 0.15%)
 export function brokerFee(amount: number): number {
   if (amount <= 0) return 0;
   return Math.max(1, Math.floor(amount * 0.001425 * 0.28 + 0.5));
 }
 
-export function sellTax(amount: number): number {
+export function sellTax(amount: number, isDayTrade = false): number {
   if (amount <= 0) return 0;
-  return Math.floor(amount * 0.003 + 0.5);
+  const rate = isDayTrade ? 0.0015 : 0.003;
+  return Math.floor(amount * rate + 0.5);
 }
 
 export function suggestShares(
   capital: number,
   entry: number,
-  stop: number
+  stop: number,
+  isDayTrade = false
 ): number {
-  if (entry <= 0 || stop >= entry || capital < entry) return 0;
-  const byRisk = Math.floor((capital * 0.015) / (entry - stop));
-  const byCap = Math.floor((capital * 0.3) / entry);
+  const riskDist = Math.abs(entry - stop);
+  if (entry <= 0 || stop <= 0 || riskDist <= 1e-6 || capital < entry) return 0;
+  const riskPct = isDayTrade ? 0.01 : 0.015;
+  const capPct = isDayTrade ? 0.4 : 0.3;
+  const byRisk = Math.floor((capital * riskPct) / riskDist);
+  const byCap = Math.floor((capital * capPct) / entry);
   return Math.max(1, Math.min(Math.max(1, byRisk), Math.max(1, byCap)));
 }
 
@@ -105,13 +235,19 @@ export function estimateOrderCost(entryPrice: number, shares: number): number {
 export function estimateNetPnl(
   entryPrice: number,
   exitPrice: number,
-  shares: number
+  shares: number,
+  isDayTrade = false,
+  side: TradeSide = "LONG"
 ): number {
   if (entryPrice <= 0 || exitPrice <= 0 || shares <= 0) return 0;
-  const buyAmt = entryPrice * shares;
-  const sellAmt = exitPrice * shares;
+  const buyAmt = (side === "SHORT" ? exitPrice : entryPrice) * shares;
+  const sellAmt = (side === "SHORT" ? entryPrice : exitPrice) * shares;
   return Math.round(
-    sellAmt - buyAmt - brokerFee(buyAmt) - brokerFee(sellAmt) - sellTax(sellAmt)
+    sellAmt -
+      buyAmt -
+      brokerFee(buyAmt) -
+      brokerFee(sellAmt) -
+      sellTax(sellAmt, isDayTrade)
   );
 }
 
@@ -125,21 +261,27 @@ export function buildClosedTrade(
   isFinal: boolean,
   note?: string
 ): TradeRecord {
-  const totalBuyFee = brokerFee(pos.entry_price * pos.initial_shares);
+  const isDayTrade = pos.trade_mode === "DAY_TRADE";
+  const side: TradeSide = pos.side ?? "LONG";
+  const totalEntryFee = brokerFee(pos.entry_price * pos.initial_shares);
   const priorClosed = pos.initial_shares - pos.shares;
-  const buyFee = isFinal
-    ? totalBuyFee -
+  const entryFee = isFinal
+    ? totalEntryFee -
       (priorClosed > 0
-        ? Math.round((totalBuyFee * priorClosed) / pos.initial_shares)
+        ? Math.round((totalEntryFee * priorClosed) / pos.initial_shares)
         : 0)
-    : Math.round((totalBuyFee * closedShares) / pos.initial_shares);
+    : Math.round((totalEntryFee * closedShares) / pos.initial_shares);
 
-  const sellAmt = exitPrice * closedShares;
-  const sf = brokerFee(sellAmt);
-  const tax = sellTax(sellAmt);
-  const gross = (exitPrice - pos.entry_price) * closedShares;
-  const net = gross - buyFee - sf - tax;
-  const riskUnit = pos.entry_price - pos.initial_stop;
+  const exitAmt = exitPrice * closedShares;
+  const exitFee = brokerFee(exitAmt);
+  const sellLegAmt = (side === "SHORT" ? pos.entry_price : exitPrice) * closedShares;
+  const tax = sellTax(sellLegAmt, isDayTrade);
+  const gross =
+    side === "SHORT"
+      ? (pos.entry_price - exitPrice) * closedShares
+      : (exitPrice - pos.entry_price) * closedShares;
+  const net = gross - entryFee - exitFee - tax;
+  const riskUnit = Math.abs(pos.entry_price - pos.initial_stop);
   const rMult = riskUnit > 0 ? net / (riskUnit * closedShares) : null;
 
   return {
@@ -151,14 +293,16 @@ export function buildClosedTrade(
     exit_price: exitPrice,
     shares: closedShares,
     gross_pnl: Math.round(gross),
-    buy_fee: buyFee,
-    sell_fee: sf,
+    buy_fee: side === "SHORT" ? exitFee : entryFee,
+    sell_fee: side === "SHORT" ? entryFee : exitFee,
     tax,
     net_pnl: Math.round(net),
     r_multiple: rMult !== null ? Number(rMult.toFixed(2)) : null,
-    hold_days: holdDays,
+    hold_days: isDayTrade ? 0 : holdDays,
     exit_reason: reason,
     note: note ?? pos.note,
+    trade_mode: pos.trade_mode ?? "SWING",
+    side,
   };
 }
 
@@ -197,9 +341,11 @@ export function evaluatePaperPosition(
   bars?: ChartBar[],
   marketCtx?: MarketRiskContext
 ): EvaluatedPosition {
+  const isDayTrade = pos.trade_mode === "DAY_TRADE";
+  const isShort = pos.side === "SHORT";
   const latest = bars && bars.length > 0 ? bars[bars.length - 1] : null;
   const prevBar = bars && bars.length >= 2 ? bars[bars.length - 2] : null;
-  const hasNewBar = latest !== null && latest.time > pos.entry_date;
+  const hasNewBar = latest !== null && latest.time >= pos.entry_date;
   const currentPrice = latest ? latest.close : pos.entry_price;
   const prevClose = prevBar ? prevBar.close : pos.entry_price;
   const dayChangePct = prevClose > 0 ? currentPrice / prevClose - 1 : 0;
@@ -213,22 +359,41 @@ export function evaluatePaperPosition(
     postEntryBars.length > 0
       ? Math.max(pos.highest_price, ...postEntryBars.map((b) => b.high))
       : Math.max(pos.highest_price, currentPrice);
+  const troughLow =
+    postEntryBars.length > 0
+      ? Math.min(pos.lowest_price ?? pos.entry_price, ...postEntryBars.map((b) => b.low))
+      : Math.min(pos.lowest_price ?? pos.entry_price, currentPrice);
 
   let recStop = pos.current_stop;
-  const riskUnit = pos.entry_price - pos.initial_stop;
-  if (riskUnit > 0 && currentPrice - pos.entry_price >= riskUnit) {
-    recStop = Math.max(recStop, Number((pos.entry_price * 1.01).toFixed(2)));
-  }
-  const peakProfit = Math.max(currentPrice, peakHigh) / pos.entry_price - 1;
-  if (peakProfit > 0.3) {
-    const trailHigh = peakHigh * 0.93;
-    const ma5 = latest?.ma5 ?? trailHigh;
-    recStop = Math.max(recStop, Number(Math.max(ma5, trailHigh).toFixed(2)));
+  const riskUnit = Math.abs(pos.entry_price - pos.initial_stop);
+  if (!isShort) {
+    if (riskUnit > 0 && currentPrice - pos.entry_price >= riskUnit) {
+      recStop = Math.max(recStop, Number((pos.entry_price * (isDayTrade ? 1.004 : 1.01)).toFixed(2)));
+    }
+    const peakProfit = Math.max(currentPrice, peakHigh) / pos.entry_price - 1;
+    if (peakProfit > (isDayTrade ? 0.045 : 0.3)) {
+      const trailHigh = peakHigh * (isDayTrade ? 0.985 : 0.93);
+      const ma5 = latest?.ma5 ?? trailHigh;
+      recStop = Math.max(recStop, Number((isDayTrade ? trailHigh : Math.max(ma5, trailHigh)).toFixed(2)));
+    }
+  } else {
+    if (riskUnit > 0 && pos.entry_price - currentPrice >= riskUnit) {
+      recStop = Math.min(recStop, Number((pos.entry_price * 0.996).toFixed(2)));
+    }
   }
 
-  const profitPct = pos.entry_price > 0 ? currentPrice / pos.entry_price - 1 : 0;
+  const profitPct =
+    pos.entry_price > 0
+      ? isShort
+        ? (pos.entry_price - currentPrice) / pos.entry_price
+        : currentPrice / pos.entry_price - 1
+      : 0;
   const distanceToStopPct =
-    currentPrice > 0 ? (currentPrice - pos.current_stop) / currentPrice : 0;
+    currentPrice > 0
+      ? isShort
+        ? (pos.current_stop - currentPrice) / currentPrice
+        : (currentPrice - pos.current_stop) / currentPrice
+      : 0;
   const isBear = Boolean(marketCtx?.bear);
   const isCaution = marketCtx?.globalRegime === "CAUTION";
   const belowMa5 =
@@ -239,7 +404,7 @@ export function evaluatePaperPosition(
     latest?.ma20 !== null && latest?.ma20 !== undefined && currentPrice < latest.ma20;
   const pullbackFromPeak = peakHigh > 0 ? (peakHigh - currentPrice) / peakHigh : 0;
 
-  let actionBadge = "續抱監控中";
+  let actionBadge = isDayTrade ? "⚡ 當沖監控中" : "續抱監控中";
   let actionTone: EvaluatedPosition["actionTone"] = "neutral";
   let advice: PositionRiskAdvice = {
     action: "HOLD",
@@ -247,7 +412,9 @@ export function evaluatePaperPosition(
     reducePct: 0,
     reduceShares: 0,
     addShares: 0,
-    reason: "趨勢與停損距離健康，維持原部位續抱觀察。",
+    reason: isDayTrade
+      ? `當沖${isShort ? "空單" : "多單"}監控中（證交稅減半 0.15%），請留意停損與 13:25 前收盤沖銷。`
+      : "趨勢與停損距離健康，維持原部位續抱觀察。",
   };
 
   const calcReduceShares = (pct: number) => {
@@ -256,8 +423,11 @@ export function evaluatePaperPosition(
     return Math.min(pos.shares, Math.max(1, Math.round((pos.shares * pct) / 100)));
   };
 
-  const checkLow = hasNewBar && latest ? latest.low : currentPrice;
-  if (checkLow <= pos.current_stop) {
+  const checkLow = hasNewBar && latest ? Math.min(latest.low, currentPrice) : currentPrice;
+  const checkHigh = hasNewBar && latest ? Math.max(latest.high, currentPrice) : currentPrice;
+  const stopBreached = isShort ? checkHigh >= pos.current_stop : checkLow <= pos.current_stop;
+
+  if (stopBreached) {
     actionBadge = "🔴 觸及停損！建議全數出場 (100%)";
     actionTone = "danger";
     advice = {
@@ -266,8 +436,39 @@ export function evaluatePaperPosition(
       reducePct: 100,
       reduceShares: pos.shares,
       addShares: 0,
-      reason: `盤中低點 ${checkLow.toFixed(2)} 已跌破停損線 ${pos.current_stop.toFixed(2)}，嚴守紀律全數出場保護本金。`,
+      reason: isShort
+        ? `盤中高點 ${checkHigh.toFixed(2)} 已突破空單停損線 ${pos.current_stop.toFixed(2)}，請立即回補出場！`
+        : `盤中低點 ${checkLow.toFixed(2)} 已跌破停損線 ${pos.current_stop.toFixed(2)}，嚴守紀律全數出場保護本金。`,
     };
+  } else if (isDayTrade) {
+    const sess = getTaiwanMarketSession();
+    const hitTp =
+      pos.take_profit !== undefined &&
+      pos.take_profit > 0 &&
+      (isShort ? currentPrice <= pos.take_profit : currentPrice >= pos.take_profit);
+    if (hitTp || profitPct >= 0.035) {
+      actionBadge = `🎯 當沖達停利目標 (+${(profitPct * 100).toFixed(1)}%)！建議沖銷落袋`;
+      actionTone = "good";
+      advice = {
+        action: "EXIT",
+        riskLevel: "LOW",
+        reducePct: 100,
+        reduceShares: pos.shares,
+        addShares: 0,
+        reason: `當沖獲利已達 +${(profitPct * 100).toFixed(1)}%，建議分批或全數當沖沖銷鎖定利潤（享 0.15% 減半證交稅）。`,
+      };
+    } else if (holdDays >= 1 || (sess.isIntraday && sess.minutesTw >= 13 * 60 + 15)) {
+      actionBadge = "⏰ 當沖尾盤提醒（13:25 前沖銷或轉波段）";
+      actionTone = "warn";
+      advice = {
+        action: "EXIT",
+        riskLevel: "MEDIUM",
+        reducePct: 100,
+        reduceShares: pos.shares,
+        addShares: 0,
+        reason: "現股當沖應於當日 13:25 收盤前完成反向沖銷，避免留倉交割違約或隔日跳空風險。",
+      };
+    }
   } else if (holdDays >= 7 && profitPct < 0.03) {
     const pct = profitPct < -0.02 || isBear ? 100 : 60;
     actionBadge = `⚠️ 持有滿 ${holdDays} 日動能不足（AI 建議減碼 ${pct}%）`;
@@ -391,10 +592,12 @@ export function evaluatePaperPosition(
     };
   }
 
-  const unrealizedPnl = Math.round((currentPrice - pos.entry_price) * pos.shares);
+  const unrealizedPnl = Math.round(
+    (isShort ? pos.entry_price - currentPrice : currentPrice - pos.entry_price) * pos.shares
+  );
 
   return {
-    pos: { ...pos, highest_price: peakHigh },
+    pos: { ...pos, highest_price: peakHigh, lowest_price: troughLow },
     currentPrice,
     prevClose,
     dayChangePct,
@@ -570,5 +773,354 @@ export function recomputeInteractiveETF(
       monthly_alloc_ntd: mNtd631l,
       monthly_buy_shares: px631l > 0 ? Math.floor(mNtd631l / px631l) : 0,
     },
+  };
+}
+
+export interface AutoOrderAdvice {
+  code: string;
+  refPrice: number;
+  dayChangePct: number;
+  atr14: number;
+  ma20: number | null;
+  vwap: number | null;
+  tradeMode: TradeMode;
+  side: TradeSide;
+  suggestedEntry: number;
+  suggestedStop: number;
+  suggestedTakeProfit: number;
+  suggestedShares: number;
+  estCostNtd: number;
+  estStopLossNtd: number;
+  estTakeProfitNtd: number;
+  taxLabel: string;
+  signalBadge: string;
+  signalTone: "buy" | "warn" | "sell";
+  summary: string;
+}
+
+export function computeOrderSuggestion(params: {
+  code: string;
+  tradeMode: TradeMode;
+  side?: TradeSide;
+  budget: number;
+  availableCash?: number;
+  bars?: ChartBar[];
+  intradayBars?: IntradayBar[];
+  candidate?: Candidate;
+  surge?: SurgeRadarItem;
+  fallbackPrice?: number;
+}): AutoOrderAdvice | null {
+  const {
+    code,
+    tradeMode,
+    budget,
+    availableCash,
+    bars,
+    intradayBars,
+    candidate,
+    surge,
+    fallbackPrice,
+  } = params;
+  const isDayTrade = tradeMode === "DAY_TRADE";
+  const side: TradeSide = isDayTrade ? params.side ?? "LONG" : "LONG";
+
+  const lastIntra =
+    intradayBars && intradayBars.length > 0
+      ? intradayBars[intradayBars.length - 1]
+      : null;
+  const lastDaily = bars && bars.length > 0 ? bars[bars.length - 1] : null;
+  const prevDaily = bars && bars.length >= 2 ? bars[bars.length - 2] : null;
+
+  const refPrice =
+    lastIntra?.close ??
+    lastDaily?.close ??
+    candidate?.close ??
+    surge?.close ??
+    fallbackPrice ??
+    0;
+  if (refPrice <= 0) return null;
+
+  const prevClose = prevDaily?.close ?? refPrice;
+  const dayChangePct =
+    surge?.day_ret ?? (prevClose > 0 ? refPrice / prevClose - 1 : 0);
+
+  // Estimate Wilder ATR14 from daily bars if available, else candidate/surge ATR or 3% of price
+  let atr14 = candidate?.atr14 ?? surge?.atr14 ?? 0;
+  if (atr14 <= 0 && bars && bars.length >= 5) {
+    let acc = bars[0].high - bars[0].low;
+    for (let i = 1; i < bars.length; i++) {
+      const tr = Math.max(
+        bars[i].high - bars[i].low,
+        Math.abs(bars[i].high - bars[i - 1].close),
+        Math.abs(bars[i].low - bars[i - 1].close)
+      );
+      acc = (acc * 13 + tr) / 14;
+    }
+    atr14 = acc;
+  }
+  if (atr14 <= 0) atr14 = Math.max(0.5, refPrice * 0.03);
+
+  const ma20 = lastDaily?.ma20 ?? null;
+  const ma60 = lastDaily?.ma60 ?? null;
+  const vwap = lastIntra?.vwap ?? null;
+  const dayLow =
+    lastIntra && intradayBars
+      ? Math.min(...intradayBars.map((b) => b.low))
+      : lastDaily?.low ?? refPrice * 0.98;
+  const dayHigh =
+    lastIntra && intradayBars
+      ? Math.max(...intradayBars.map((b) => b.high))
+      : lastDaily?.high ?? refPrice * 1.02;
+
+  let suggestedEntry = refPrice;
+  let suggestedStop = refPrice * 0.95;
+  let suggestedTakeProfit = refPrice * 1.2;
+
+  if (!isDayTrade) {
+    // Swing LONG: limit buy <= close + 0.5*ATR14; stop = max(close - 2*ATR14, min(low, ma20))
+    suggestedEntry =
+      candidate?.limit_buy_price ??
+      surge?.limit_buy_price ??
+      floorTwTick(refPrice + 0.5 * atr14);
+    const rawStop =
+      candidate?.stop_trigger_price ??
+      surge?.stop_trigger_price ??
+      Math.max(refPrice - 2 * atr14, Math.min(dayLow, ma20 ?? dayLow));
+    suggestedStop = floorTwTick(rawStop);
+    if (suggestedStop >= suggestedEntry) {
+      suggestedStop = floorTwTick(suggestedEntry * 0.94);
+    }
+    suggestedTakeProfit =
+      candidate?.tp20_price ??
+      surge?.tp20_price ??
+      floorTwTick(suggestedEntry * 1.2);
+  } else if (side === "LONG") {
+    // Intraday Day-Trade LONG: buy near refPrice/VWAP, tight 0.8*ATR stop, ~1.8R/+3.5% intraday target
+    suggestedEntry = floorTwTick(vwap && vwap < refPrice ? (refPrice + vwap) / 2 : refPrice);
+    const rawStop = Math.max(suggestedEntry - 0.8 * atr14, Math.min(dayLow, suggestedEntry * 0.985));
+    suggestedStop = floorTwTick(rawStop);
+    if (suggestedStop >= suggestedEntry) {
+      suggestedStop = floorTwTick(suggestedEntry * 0.98);
+    }
+    const risk = Math.max(twTickSize(suggestedEntry), suggestedEntry - suggestedStop);
+    suggestedTakeProfit = floorTwTick(
+      Math.max(suggestedEntry + 1.8 * risk, suggestedEntry * 1.03)
+    );
+  } else {
+    // Intraday Day-Trade SHORT (先賣後買): short near refPrice, stop above dayHigh / +0.8*ATR
+    suggestedEntry = floorTwTick(refPrice);
+    const rawStop = Math.min(suggestedEntry + 0.8 * atr14, Math.max(dayHigh, suggestedEntry * 1.015));
+    suggestedStop = ceilTwTick(rawStop);
+    if (suggestedStop <= suggestedEntry) {
+      suggestedStop = ceilTwTick(suggestedEntry * 1.02);
+    }
+    const risk = Math.max(twTickSize(suggestedEntry), suggestedStop - suggestedEntry);
+    suggestedTakeProfit = floorTwTick(
+      Math.max(twTickSize(suggestedEntry), Math.min(suggestedEntry - 1.8 * risk, suggestedEntry * 0.97))
+    );
+  }
+
+  let suggestedShares = suggestShares(budget, suggestedEntry, suggestedStop, isDayTrade);
+  if (availableCash !== undefined && availableCash > 0) {
+    while (
+      suggestedShares > 1 &&
+      suggestedEntry * suggestedShares + brokerFee(suggestedEntry * suggestedShares) > availableCash
+    ) {
+      suggestedShares--;
+    }
+  }
+  suggestedShares = Math.max(1, suggestedShares);
+
+  const estCostNtd = estimateOrderCost(suggestedEntry, suggestedShares);
+  const estStopLossNtd = estimateNetPnl(
+    suggestedEntry,
+    suggestedStop,
+    suggestedShares,
+    isDayTrade,
+    side
+  );
+  const estTakeProfitNtd = estimateNetPnl(
+    suggestedEntry,
+    suggestedTakeProfit,
+    suggestedShares,
+    isDayTrade,
+    side
+  );
+
+  const uptrend = ma20 !== null && refPrice > ma20 && (ma60 === null || ma20 >= ma60);
+  const aboveVwap = vwap === null || refPrice >= vwap;
+
+  let signalBadge = "🟡 區間觀察 · 嚴守限價";
+  let signalTone: AutoOrderAdvice["signalTone"] = "warn";
+  let summary = "";
+
+  if (!isDayTrade) {
+    if (candidate?.verdict === "BUY" || (uptrend && dayChangePct < 0.075)) {
+      signalBadge = "🟢 波段偏多 · 建議限價買進";
+      signalTone = "buy";
+      summary = `股價站穩 20MA${ma20 ? ` (${ma20.toFixed(2)})` : ""}，建議不追高於 ${suggestedEntry.toFixed(
+        2
+      )} 買進，跌破 ${suggestedStop.toFixed(2)} 停損，首波目標 ${suggestedTakeProfit.toFixed(2)}。`;
+    } else if (dayChangePct >= 0.085) {
+      signalBadge = "🟠 已近漲停 · 切勿市價追高";
+      signalTone = "warn";
+      summary = `當日漲幅已達 ${(dayChangePct * 100).toFixed(1)}%，隔日僅宜設限價 <= ${suggestedEntry.toFixed(
+        2
+      )} 承接，開盤跳空過高即放棄。`;
+    } else {
+      signalBadge = "🔴 均線偏弱 · 建議觀望或縮小股數";
+      signalTone = "sell";
+      summary = `目前位於月線下方，波段勝率偏低；若仍要試單務必嚴守 ${suggestedStop.toFixed(2)} 停損。`;
+    }
+  } else if (side === "LONG") {
+    if (aboveVwap && dayChangePct >= 0.01 && dayChangePct < 0.08) {
+      signalBadge = "⚡ 站上盤中均價 · 適合當沖做多";
+      signalTone = "buy";
+      summary = `現價位於盤中均價線${vwap ? ` (${vwap.toFixed(2)})` : ""}之上，建議 ${suggestedEntry.toFixed(
+        2
+      )} 切入當沖做多，破 ${suggestedStop.toFixed(2)} 停損、看 ${suggestedTakeProfit.toFixed(2)} 並於 13:25 前沖銷。`;
+    } else {
+      signalBadge = "🟡 當沖震盪 · 快進快出";
+      signalTone = "warn";
+      summary = `當沖多單緊守 ${suggestedStop.toFixed(2)} 短停損（證交稅減半 0.15%），勿留倉過夜。`;
+    }
+  } else {
+    if (!aboveVwap || !uptrend) {
+      signalBadge = "⚡ 跌破均價轉弱 · 適合當沖短空";
+      signalTone = "buy";
+      summary = `走勢位於均價/月線下方偏弱，先賣後買參考 ${suggestedEntry.toFixed(
+        2
+      )}，突破 ${suggestedStop.toFixed(2)} 立即回補停損，目標回補價 ${suggestedTakeProfit.toFixed(2)}。`;
+    } else {
+      signalBadge = "⚠️ 強勢股逆勢放空風險高";
+      signalTone = "warn";
+      summary = `標的目前偏強，逆勢當沖放空務必嚴守 ${suggestedStop.toFixed(2)} 強制回補停損，嚴防軋空鎖漲停！`;
+    }
+  }
+
+  return {
+    code,
+    refPrice,
+    dayChangePct,
+    atr14,
+    ma20,
+    vwap,
+    tradeMode,
+    side,
+    suggestedEntry,
+    suggestedStop,
+    suggestedTakeProfit,
+    suggestedShares,
+    estCostNtd,
+    estStopLossNtd,
+    estTakeProfitNtd,
+    taxLabel: isDayTrade ? "當沖稅減半 0.15%" : "一般證交稅 0.30%",
+    signalBadge,
+    signalTone,
+    summary,
+  };
+}
+
+export function reconcilePendingOrders(
+  sim: AppSimPortfolio,
+  chartsMap: Record<string, ChartBar[]>,
+  intradayMap: Record<string, IntradayBar[]>
+): { nextSim: AppSimPortfolio; filledEvents: string[] } {
+  const pending = sim.pendingOrders ?? [];
+  if (!pending.some((o) => o.status === "PENDING")) {
+    return { nextSim: sim, filledEvents: [] };
+  }
+  let changed = false;
+  let cash = sim.cash;
+  const nextPositions = [...sim.stockPositions];
+  const nextLogs = [...sim.logs];
+  const filledEvents: string[] = [];
+
+  const nextOrders = pending.map((od) => {
+    if (od.status !== "PENDING") return od;
+    const intra = intradayMap[od.code];
+    const daily = chartsMap[od.code];
+    const latestIntra = intra && intra.length > 0 ? intra[intra.length - 1] : null;
+    const latestDaily = daily && daily.length > 0 ? daily[daily.length - 1] : null;
+
+    const barDate = latestIntra?.date ?? latestDaily?.time ?? "";
+    if (!barDate || barDate < od.targetTradeDate) {
+      return od;
+    }
+
+    const barOpen = intra && intra.length > 0 ? intra[0].open : latestDaily?.open ?? 0;
+    const barLow =
+      intra && intra.length > 0
+        ? Math.min(...intra.map((b) => b.low))
+        : latestDaily?.low ?? barOpen;
+    const barHigh =
+      intra && intra.length > 0
+        ? Math.max(...intra.map((b) => b.high))
+        : latestDaily?.high ?? barOpen;
+
+    let fillPx: number | null = null;
+    if (od.side === "LONG") {
+      if (barOpen > 0 && barOpen <= od.limitPrice) fillPx = barOpen;
+      else if (barLow > 0 && barLow <= od.limitPrice) fillPx = od.limitPrice;
+    } else {
+      if (barOpen > 0 && barOpen >= od.limitPrice) fillPx = barOpen;
+      else if (barHigh > 0 && barHigh >= od.limitPrice) fillPx = od.limitPrice;
+    }
+
+    if (fillPx === null) return od;
+
+    changed = true;
+    const actualCost = fillPx * od.shares + brokerFee(fillPx * od.shares);
+    // Cash had reservedCash deducted when queued; refund/adjust difference
+    cash = Math.round(cash + od.reservedCash - actualCost);
+
+    const newPos: LocalPaperPosition = {
+      id: `pos-${od.id}`,
+      code: od.code,
+      name: od.name,
+      industry: od.industry,
+      entry_date: barDate,
+      entry_price: Number(fillPx.toFixed(2)),
+      shares: od.shares,
+      initial_shares: od.shares,
+      initial_stop: od.stopPrice,
+      current_stop: od.stopPrice,
+      take_profit: od.takeProfitPrice,
+      highest_price: fillPx,
+      lowest_price: fillPx,
+      partial_exit_done: false,
+      breakeven_done: false,
+      session: "PRE_OPEN",
+      trade_mode: od.tradeMode,
+      side: od.side,
+      note: od.note,
+    };
+    nextPositions.unshift(newPos);
+    const modeTag =
+      od.tradeMode === "DAY_TRADE"
+        ? `當沖${od.side === "SHORT" ? "空單" : "多單"}`
+        : "波段多單";
+    const logLine = `${barDate} [預約單自動成交] ${od.code} ${od.name} (${modeTag}) ${od.shares}股 @ ${fillPx.toFixed(2)}`;
+    nextLogs.unshift(logLine);
+    filledEvents.push(logLine);
+
+    return {
+      ...od,
+      status: "FILLED" as const,
+      execPrice: Number(fillPx.toFixed(2)),
+      execTime: latestIntra?.label ?? barDate,
+    };
+  });
+
+  if (!changed) return { nextSim: sim, filledEvents: [] };
+  return {
+    nextSim: {
+      ...sim,
+      cash,
+      stockPositions: nextPositions,
+      pendingOrders: nextOrders,
+      logs: nextLogs.slice(0, 40),
+    },
+    filledEvents,
   };
 }

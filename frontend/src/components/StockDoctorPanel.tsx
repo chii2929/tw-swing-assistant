@@ -16,7 +16,7 @@ import {
 } from "../aiDoctor";
 import { HoldingSummary } from "../ledger";
 import { lookupStockSync } from "../stockLookup";
-import { WatchlistDailyUpdate } from "../types";
+import { TradeMode, WatchlistDailyUpdate } from "../types";
 import { KLineChart } from "./KLineChart";
 
 interface Props {
@@ -30,7 +30,7 @@ interface Props {
   watchlistUpdates?: WatchlistDailyUpdate[];
   onChangeWatchlist: (next: WatchStockItem[]) => void;
   onSaveKeys: (finmind: string, gemini: string) => void;
-  onSimBuy?: (item: WatchStockItem) => void;
+  onSimBuy?: (item: WatchStockItem, customShares?: number, tradeMode?: TradeMode) => void;
   notify: (msg: string) => void;
 }
 
@@ -58,6 +58,8 @@ export function StockDoctorPanel({
   const [fmKeyInput, setFmKeyInput] = useState(finmindToken);
   const [gmKeyInput, setGmKeyInput] = useState(geminiApiKey);
   const [openChartId, setOpenChartId] = useState<string | null>(null);
+  const [customQtyMap, setCustomQtyMap] = useState<Record<string, string>>({});
+  const [tradeModeMap, setTradeModeMap] = useState<Record<string, TradeMode>>({});
   const autoRefreshedDateRef = useRef<string>("");
 
   const runDiagnosis = async (target: WatchStockItem, listSnapshot: WatchStockItem[]) => {
@@ -518,23 +520,56 @@ export function StockDoctorPanel({
                             </span>
                           )}
                       </span>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {onSimBuy && (
-                          <button
-                            type="button"
-                            onClick={() => onSimBuy(w)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2 py-0.5 text-[11px] font-semibold text-red-300 hover:bg-red-500/25"
-                          >
-                            <PlusCircle className="h-3 w-3" />
-                            加入模擬下單
-                          </button>
+                          <>
+                            <select
+                              value={tradeModeMap[w.id] ?? "SWING"}
+                              onChange={(e) =>
+                                setTradeModeMap((prev) => ({
+                                  ...prev,
+                                  [w.id]: e.target.value as TradeMode,
+                                }))
+                              }
+                              className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-200"
+                            >
+                              <option value="SWING">📈 波段</option>
+                              <option value="DAY_TRADE">⚡ 當沖(稅減半)</option>
+                            </select>
+                            <input
+                              type="number"
+                              min={1}
+                              value={customQtyMap[w.id] ?? ""}
+                              onChange={(e) =>
+                                setCustomQtyMap((prev) => ({
+                                  ...prev,
+                                  [w.id]: e.target.value,
+                                }))
+                              }
+                              placeholder={`預設 ${rep.suggestedShares} 股`}
+                              className="w-28 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const raw = (customQtyMap[w.id] ?? "").trim();
+                                const parsed = raw !== "" && Number(raw) > 0 ? Math.floor(Number(raw)) : undefined;
+                                onSimBuy(w, parsed, tradeModeMap[w.id] ?? "SWING");
+                                setCustomQtyMap((prev) => ({ ...prev, [w.id]: "" }));
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/25"
+                            >
+                              <PlusCircle className="h-3 w-3" />
+                              加入模擬下單
+                            </button>
+                          </>
                         )}
                         <button
                           type="button"
                           onClick={() =>
                             setOpenChartId(showChart ? null : w.id)
                           }
-                          className="text-amber-400 hover:underline"
+                          className="text-amber-400 hover:underline px-1"
                         >
                           {showChart ? "收合 K 線" : "查看 K 線"}
                         </button>

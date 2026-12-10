@@ -265,8 +265,8 @@ export async function diagnoseStockOnDemand(
 
   const trendPass = close > ma20 && ma20 > ma60 && ma20 > ma20Prev;
   const liqPass = avgTurn20 >= 50_000_000;
-  const chipPass = chipBuyDays5 >= 3 && chipRatio5 >= 0.015;
-  const revPass = revenueYoY !== null && revenueYoY >= 0.15;
+  const chipPass = chipBuyDays5 >= 2 && chipRatio5 >= 0.015;
+  const revPass = revenueYoY !== null && revenueYoY >= 0.10;
 
   const checks = [
     {
@@ -282,14 +282,14 @@ export async function diagnoseStockOnDemand(
     {
       label: "外資+投信籌碼",
       pass: chipPass,
-      detail: `近5日買超 ${chipBuyDays5} 天，佔量 ${(chipRatio5 * 100).toFixed(1)}%`,
+      detail: `近5日買超 ${chipBuyDays5} 天 (>=2天)，佔量 ${(chipRatio5 * 100).toFixed(1)}%`,
     },
     {
       label: "單月營收 YoY",
       pass: revPass,
       detail:
         revenueYoY !== null
-          ? `${(revenueYoY * 100).toFixed(1)}% (門檻 >=15%)`
+          ? `${(revenueYoY * 100).toFixed(1)}% (門檻 >=10%)`
           : "查無近期營收",
     },
   ];

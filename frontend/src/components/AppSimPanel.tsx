@@ -1,11 +1,25 @@
-import React, { useMemo, useState } from "react";
-import { Bot, Eye, Hand, RefreshCw, ShieldCheck, Trophy, Zap } from "lucide-react";
-import { WatchStockItem } from "../aiDoctor";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  Bot,
+  CalendarClock,
+  Eye,
+  Hand,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Trophy,
+  XCircle,
+  Zap,
+} from "lucide-react";
+import { fetchLatestBarsForCode, WatchStockItem } from "../aiDoctor";
+import { buildSession5mFromDailyBar } from "../intradayMonitor";
 import {
   brokerFee,
   buildClosedTrade,
   computeLocalTradeStats,
+  computeOrderSuggestion,
   evaluatePaperPosition,
+  getTaiwanMarketSession,
   MarketRiskContext,
   suggestShares,
 } from "../paperStore";
@@ -16,8 +30,14 @@ import {
   ChartBar,
   ETFPlan,
   ForwardLive,
+  IntradayBar,
   LocalPaperPosition,
+  SimPendingOrder,
+  SurgeRadarItem,
+  TradeMode,
+  TradeSide,
 } from "../types";
+import { KLineChart } from "./KLineChart";
 
 interface Props {
   tradeDate: string;
@@ -25,9 +45,11 @@ interface Props {
   etfPlan: ETFPlan;
   forwardLive: ForwardLive;
   candidates: Candidate[];
+  surgeRadar?: SurgeRadarItem[];
   watchlist: WatchStockItem[];
   marketContext: MarketRiskContext;
   charts: Record<string, ChartBar[]>;
+  intradayCharts?: Record<string, IntradayBar[]>;
   liveCharts?: Record<string, ChartBar[]>;
   refreshingCharts?: boolean;
   onRefreshLiveCharts?: (codes: string[]) => void;
@@ -88,9 +110,11 @@ export function AppSimPanel({
   etfPlan,
   forwardLive,
   candidates,
+  surgeRadar = [],
   watchlist,
   marketContext,
   charts,
+  intradayCharts = {},
   liveCharts,
   refreshingCharts,
   onRefreshLiveCharts,
@@ -103,7 +127,7 @@ export function AppSimPanel({
   onGoETF,
   notify,
 }: Props) {
-  const [simTrack, setSimTrack] = useState<"AI_BOT" | "USER_MANUAL">("AI_BOT");
+  const [simTrack, setSimTrack] = useState<"USER_MANUAL" | "AI_BOT">("USER_MANUAL");
 
   const defaultSim: AppSimPortfolio = {
     inceptionDate: tradeDate,
@@ -114,17 +138,35 @@ export function AppSimPanel({
     shares00631L: 0,
     avg00631L: 0,
     stockPositions: [],
+    pendingOrders: [],
     closedTrades: [],
     logs: [],
   };
 
   const sim = appSim ?? defaultSim;
+  const pendingOrders = sim.pendingOrders ?? [];
+  const activePending = pendingOrders.filter((o) => o.status === "PENDING");
+  const marketSession = getTaiwanMarketSession();
+
   const [capInput, setCapInput] = useState(String(sim.initialCapital));
+  const [simTradeMode, setSimTradeMode] = useState<TradeMode>("SWING");
+  const [simSide, setSimSide] = useState<TradeSide>("LONG");
+  const [forceImmediateFill, setForceImmediateFill] = useState(false);
   const [simCode, setSimCode] = useState("");
-  const [simSession, setSimSession] = useState<"PRE_OPEN" | "MIDDAY">("PRE_OPEN");
   const [simEntry, setSimEntry] = useState("");
   const [simStop, setSimStop] = useState("");
+  const [simTp, setSimTp] = useState("");
   const [simQty, setSimQty] = useState("");
+  const [adHocBars, setAdHocBars] = useState<Record<string, ChartBar[]>>({});
+  const [loadingAdviceCode, setLoadingAdviceCode] = useState<string | null>(null);
+
+  // Per-row custom shares & mode for Watchlist / Candidate quick-order buttons
+  const [wlCustomQty, setWlCustomQty] = useState<Record<string, string>>({});
+  const [wlMode, setWlMode] = useState<Record<string, TradeMode>>({});
+  const [candCustomQty, setCandCustomQty] = useState<Record<string, string>>({});
+  const [candMode, setCandMode] = useState<Record<string, TradeMode>>({});
+  const [openPosChartId, setOpenPosChartId] = useState<string | null>(null);
+
   const [etfManualCode, setEtfManualCode] = useState<"006208" | "00631L">("006208");
   const [etfManualSide, setEtfManualSide] = useState<"BUY" | "SELL">("BUY");
   const [etfManualShares, setEtfManualShares] = useState("");
@@ -142,21 +184,27 @@ export function AppSimPanel({
   const evalStocks = useMemo(
     () =>
       sim.stockPositions.map((p) =>
-        evaluatePaperPosition(p, liveCharts?.[p.code] ?? charts[p.code], marketContext)
+        evaluatePaperPosition(
+          p,
+          liveCharts?.[p.code] ?? charts[p.code] ?? adHocBars[p.code],
+          marketContext
+        )
       ),
-    [sim.stockPositions, charts, liveCharts, marketContext]
+    [sim.stockPositions, charts, liveCharts, adHocBars, marketContext]
   );
 
+  const reservedPendingCash = activePending.reduce((s, o) => s + o.reservedCash, 0);
   const val6208 = sim.shares006208 * px6208;
   const val631l = sim.shares00631L * px631l;
-  const valStocks = evalStocks.reduce(
-    (s, x) => s + x.currentPrice * x.pos.shares,
-    0
-  );
-  const totalEquity = sim.cash + val6208 + val631l + valStocks;
-  const totalRet =
-    sim.initialCapital > 0 ? totalEquity / sim.initialCapital - 1 : 0;
-  const swingTargetBudget = totalEquity * wSwing;
+  const valStocks = evalStocks.reduce((s, x) => {
+    const isShort = x.pos.side === "SHORT";
+    if (!isShort) return s + x.currentPrice * x.pos.shares;
+    // For short day-trade: margin reserved = entry_price * shares, mark-to-market = margin + unrealizedPnl
+    return s + x.pos.entry_price * x.pos.shares + x.unrealizedPnl;
+  }, 0);
+  const totalEquity = sim.cash + reservedPendingCash + val6208 + val631l + valStocks;
+  const totalRet = sim.initialCapital > 0 ? totalEquity / sim.initialCapital - 1 : 0;
+  const swingTargetBudget = Math.max(20000, totalEquity * wSwing);
   const simStats = useMemo(
     () => computeLocalTradeStats(sim.closedTrades),
     [sim.closedTrades]
@@ -173,6 +221,263 @@ export function AppSimPanel({
   const aiRet = forwardLive.total_return ?? 0;
   const diffRet = totalRet - aiRet;
 
+  // Auto-fetch bars when user types a valid 4+ char stock code so buy/sell & stop-loss advice appears immediately!
+  const cleanSimCode = simCode.trim().toUpperCase();
+  useEffect(() => {
+    if (cleanSimCode.length < 4) return;
+    if (liveCharts?.[cleanSimCode] || charts[cleanSimCode] || adHocBars[cleanSimCode]) return;
+    let cancelled = false;
+    setLoadingAdviceCode(cleanSimCode);
+    fetchLatestBarsForCode(cleanSimCode, finmindToken)
+      .then((bars) => {
+        if (!cancelled && bars.length > 0) {
+          setAdHocBars((prev) => ({ ...prev, [cleanSimCode]: bars }));
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingAdviceCode(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cleanSimCode, finmindToken]);
+
+  // Compute live automatic buy/sell & stop-loss suggestion for `cleanSimCode`
+  const liveOrderAdvice = useMemo(() => {
+    if (cleanSimCode.length < 4) return null;
+    const dBars =
+      liveCharts?.[cleanSimCode] ?? charts[cleanSimCode] ?? adHocBars[cleanSimCode];
+    const iBars = intradayCharts[cleanSimCode];
+    const cand = candidates.find((c) => c.code === cleanSimCode);
+    const sg = surgeRadar.find((s) => s.code === cleanSimCode);
+    const wl = watchlist.find((w) => w.code === cleanSimCode);
+    return computeOrderSuggestion({
+      code: cleanSimCode,
+      tradeMode: simTradeMode,
+      side: simTradeMode === "DAY_TRADE" ? simSide : "LONG",
+      budget: swingTargetBudget * forwardLive.defense.risk_scale,
+      availableCash: sim.cash,
+      bars: dBars ?? wl?.lastReport?.bars,
+      intradayBars: iBars,
+      candidate: cand,
+      surge: sg,
+      fallbackPrice: wl?.lastReport?.close,
+    });
+  }, [
+    cleanSimCode,
+    simTradeMode,
+    simSide,
+    liveCharts,
+    charts,
+    adHocBars,
+    intradayCharts,
+    candidates,
+    surgeRadar,
+    watchlist,
+    swingTargetBudget,
+    forwardLive.defense.risk_scale,
+    sim.cash,
+  ]);
+
+  // Automatically pre-fill entry/stop/tp whenever advice changes for a typed code!
+  useEffect(() => {
+    if (!liveOrderAdvice) return;
+    setSimEntry(String(liveOrderAdvice.suggestedEntry));
+    setSimStop(String(liveOrderAdvice.suggestedStop));
+    setSimTp(String(liveOrderAdvice.suggestedTakeProfit));
+  }, [
+    liveOrderAdvice?.code,
+    liveOrderAdvice?.tradeMode,
+    liveOrderAdvice?.side,
+    liveOrderAdvice?.suggestedEntry,
+    liveOrderAdvice?.suggestedStop,
+  ]);
+
+  // Unified order execution: executes intraday OR queues next-business-day pending order after hours!
+  const submitSimulatedStockOrder = (params: {
+    code: string;
+    name: string;
+    industry: string;
+    tradeMode: TradeMode;
+    side: TradeSide;
+    entryPrice: number;
+    stopPrice: number;
+    takeProfitPrice?: number;
+    customShares?: number;
+    note: string;
+  }) => {
+    const {
+      code,
+      name,
+      industry,
+      tradeMode,
+      entryPrice,
+      stopPrice,
+      takeProfitPrice,
+      customShares,
+      note,
+    } = params;
+    const isDayTrade = tradeMode === "DAY_TRADE";
+    const side: TradeSide = isDayTrade ? params.side : "LONG";
+
+    if (side === "LONG" && stopPrice >= entryPrice) {
+      notify("做多單的停損價必須低於買進價！");
+      return false;
+    }
+    if (side === "SHORT" && stopPrice <= entryPrice) {
+      notify("當沖放空單的回補停損價必須高於放空價！");
+      return false;
+    }
+
+    const defaultQty = suggestShares(
+      swingTargetBudget * forwardLive.defense.risk_scale,
+      entryPrice,
+      stopPrice,
+      isDayTrade
+    );
+    let qty =
+      customShares !== undefined && customShares > 0
+        ? Math.floor(customShares)
+        : defaultQty;
+    while (qty > 0 && qty * entryPrice + brokerFee(qty * entryPrice) > sim.cash) {
+      qty--;
+    }
+    if (qty <= 0) {
+      notify("手動模擬可用現金不足以建立此委託單");
+      return false;
+    }
+
+    const cost = Math.round(qty * entryPrice + brokerFee(qty * entryPrice));
+    const shouldQueuePending = !marketSession.isIntraday && !forceImmediateFill;
+    const modeTag = isDayTrade
+      ? `⚡當沖${side === "SHORT" ? "放空" : "做多"}(稅0.15%)`
+      : "📈波段多單";
+
+    if (shouldQueuePending) {
+      const targetDt = marketSession.nextTradingDate;
+      const pendingOd: SimPendingOrder = {
+        id: `od-${Date.now()}-${code}`,
+        createdAt: `${marketSession.todayTw} ${marketSession.timeTw}`,
+        targetTradeDate: targetDt,
+        code,
+        name,
+        industry,
+        tradeMode,
+        side,
+        limitPrice: Number(entryPrice.toFixed(2)),
+        stopPrice: Number(stopPrice.toFixed(2)),
+        takeProfitPrice: takeProfitPrice ? Number(takeProfitPrice.toFixed(2)) : undefined,
+        shares: qty,
+        reservedCash: cost,
+        status: "PENDING",
+        note: `${note}（盤後預約 ${targetDt} 委託）`,
+      };
+      onChangeSim({
+        ...sim,
+        cash: Math.round(sim.cash - cost),
+        pendingOrders: [pendingOd, ...pendingOrders],
+        logs: [
+          `${marketSession.todayTw} [盤後預約→${targetDt}] 掛單 ${code} ${name} [${modeTag}] ${qty}股 限價 ${entryPrice} (停損 ${stopPrice})`,
+          ...sim.logs,
+        ].slice(0, 40),
+      });
+      notify(`已預約下一營業日 (${targetDt}) 委託單：${code} ${name} ${qty} 股 @ ${entryPrice}`);
+      return true;
+    }
+
+    const fillDate = marketSession.todayTw || tradeDate;
+    const newPos: LocalPaperPosition = {
+      id: `${Date.now()}-${code}`,
+      code,
+      name,
+      industry,
+      entry_date: fillDate,
+      entry_price: Number(entryPrice.toFixed(2)),
+      shares: qty,
+      initial_shares: qty,
+      initial_stop: Number(stopPrice.toFixed(2)),
+      current_stop: Number(stopPrice.toFixed(2)),
+      take_profit: takeProfitPrice ? Number(takeProfitPrice.toFixed(2)) : undefined,
+      highest_price: entryPrice,
+      lowest_price: entryPrice,
+      partial_exit_done: false,
+      breakeven_done: false,
+      session: "INTRADAY",
+      trade_mode: tradeMode,
+      side,
+      note,
+    };
+    onChangeSim({
+      ...sim,
+      cash: Math.round(sim.cash - cost),
+      stockPositions: [newPos, ...sim.stockPositions],
+      logs: [
+        `${fillDate} [${modeTag}] 模擬成交 ${code} ${name} ${qty}股 @ ${entryPrice} (停損 ${stopPrice})`,
+        ...sim.logs,
+      ].slice(0, 40),
+    });
+    notify(`模擬成交：${code} ${name} [${modeTag}] ${qty} 股 @ ${entryPrice}`);
+    return true;
+  };
+
+  const handleCancelPendingOrder = (orderId: string) => {
+    const target = pendingOrders.find((o) => o.id === orderId && o.status === "PENDING");
+    if (!target) return;
+    onChangeSim({
+      ...sim,
+      cash: Math.round(sim.cash + target.reservedCash),
+      pendingOrders: pendingOrders.map((o) =>
+        o.id === orderId ? { ...o, status: "CANCELLED" as const } : o
+      ),
+      logs: [
+        `${marketSession.todayTw} [取消預約單] ${target.code} ${target.name} ${target.shares}股（退回預留 NT$${target.reservedCash.toLocaleString()}）`,
+        ...sim.logs,
+      ].slice(0, 40),
+    });
+    notify(`已取消 ${target.code} 預約委託單並退還預留現金`);
+  };
+
+  const handleForceFillPendingOrder = (orderId: string) => {
+    const od = pendingOrders.find((o) => o.id === orderId && o.status === "PENDING");
+    if (!od) return;
+    const newPos: LocalPaperPosition = {
+      id: `pos-${od.id}`,
+      code: od.code,
+      name: od.name,
+      industry: od.industry,
+      entry_date: od.targetTradeDate,
+      entry_price: od.limitPrice,
+      shares: od.shares,
+      initial_shares: od.shares,
+      initial_stop: od.stopPrice,
+      current_stop: od.stopPrice,
+      take_profit: od.takeProfitPrice,
+      highest_price: od.limitPrice,
+      lowest_price: od.limitPrice,
+      partial_exit_done: false,
+      breakeven_done: false,
+      session: "PRE_OPEN",
+      trade_mode: od.tradeMode,
+      side: od.side,
+      note: od.note,
+    };
+    onChangeSim({
+      ...sim,
+      stockPositions: [newPos, ...sim.stockPositions],
+      pendingOrders: pendingOrders.map((o) =>
+        o.id === orderId
+          ? { ...o, status: "FILLED" as const, execPrice: od.limitPrice, execTime: "手動觸發成交" }
+          : o
+      ),
+      logs: [
+        `${od.targetTradeDate} [預約單轉成交] ${od.code} ${od.name} ${od.shares}股 @ ${od.limitPrice}`,
+        ...sim.logs,
+      ].slice(0, 40),
+    });
+    notify(`已將 ${od.code} 預約委託單以限價 ${od.limitPrice} 轉為持倉`);
+  };
+
   // Manual Sim: Rebalance simulated 006208 + 00631L according to current AI or Custom ratio
   const handleRebalanceETF = () => {
     let cash = sim.cash;
@@ -185,7 +490,6 @@ export function AppSimPanel({
     const targetSh6208 = px6208 > 0 ? Math.floor((totalEquity * w6208) / px6208) : 0;
     const targetSh631l = px631l > 0 ? Math.floor((totalEquity * w631l) / px631l) : 0;
 
-    // 1. Process sells first to free cash
     const diff631 = targetSh631l - s631l;
     if (diff631 < 0) {
       const sellN = Math.abs(diff631);
@@ -210,7 +514,6 @@ export function AppSimPanel({
       logs.unshift(`${tradeDate} 手動模擬減碼 006208 ${sellN}股 @ ${px6208}`);
     }
 
-    // 2. Process buys within available cash
     if (diff6208 > 0 && px6208 > 0) {
       let buyN = diff6208;
       while (buyN > 0 && buyN * px6208 + brokerFee(buyN * px6208) > cash) buyN--;
@@ -242,7 +545,7 @@ export function AppSimPanel({
       avg006208: Number(avg6208.toFixed(2)),
       shares00631L: s631l,
       avg00631L: Number(avg631l.toFixed(2)),
-      logs: logs.slice(0, 30),
+      logs: logs.slice(0, 40),
     });
     notify(
       `手動模擬倉已依${allocationMode === "CUSTOM" ? "自訂" : "AI建議"}比例 (${Math.round(
@@ -312,7 +615,7 @@ export function AppSimPanel({
       logs: [
         `${tradeDate} 手動模擬${etfManualSide === "BUY" ? "買入" : "賣出"} ${etfManualCode} ${sh}股 @ ${px}`,
         ...sim.logs,
-      ].slice(0, 30),
+      ].slice(0, 40),
     });
     setEtfManualShares("");
     notify(`手動模擬${etfManualSide === "BUY" ? "買入" : "賣出"} ${etfManualCode} ${sh} 股成功`);
@@ -330,47 +633,36 @@ export function AppSimPanel({
     notify(`已重設手動模擬本金為 NT$${cap.toLocaleString()}`);
   };
 
-  const handleSimBuyCandidate = (c: Candidate, session: "PRE_OPEN" | "MIDDAY") => {
-    const px = session === "PRE_OPEN" ? c.limit_buy_price : c.close;
-    const stop = c.stop_trigger_price;
-    let qty = suggestShares(
-      Math.max(20000, swingTargetBudget) * forwardLive.defense.risk_scale,
-      px,
-      stop
-    );
-    while (qty > 0 && qty * px + brokerFee(qty * px) > sim.cash) qty--;
-    if (qty <= 0) {
-      notify("手動模擬可用現金或波段比例額度不足");
-      return;
-    }
-    const cost = qty * px + brokerFee(qty * px);
-    const newPos: LocalPaperPosition = {
-      id: `${Date.now()}-${c.code}`,
+  const handleSimBuyCandidate = (c: Candidate) => {
+    const mode = candMode[c.code] ?? "SWING";
+    const rawQty = (candCustomQty[c.code] ?? "").trim();
+    const customShares = rawQty !== "" && Number(rawQty) > 0 ? Math.floor(Number(rawQty)) : undefined;
+    const advice = computeOrderSuggestion({
+      code: c.code,
+      tradeMode: mode,
+      side: "LONG",
+      budget: swingTargetBudget * forwardLive.defense.risk_scale,
+      availableCash: sim.cash,
+      bars: liveCharts?.[c.code] ?? charts[c.code],
+      intradayBars: intradayCharts[c.code],
+      candidate: c,
+    });
+    const px = advice?.suggestedEntry ?? c.limit_buy_price;
+    const stop = advice?.suggestedStop ?? c.stop_trigger_price;
+    const tp = advice?.suggestedTakeProfit ?? c.tp20_price;
+    const ok = submitSimulatedStockOrder({
       code: c.code,
       name: c.name,
       industry: c.industry,
-      entry_date: tradeDate,
-      entry_price: px,
-      shares: qty,
-      initial_shares: qty,
-      initial_stop: stop,
-      current_stop: stop,
-      highest_price: px,
-      partial_exit_done: false,
-      breakeven_done: false,
-      session,
-      note: session === "PRE_OPEN" ? "08:23 盤前手動模擬買進" : "12:51 盤中手動模擬買進",
-    };
-    onChangeSim({
-      ...sim,
-      cash: Math.round(sim.cash - cost),
-      stockPositions: [newPos, ...sim.stockPositions],
-      logs: [
-        `${tradeDate} [${session === "PRE_OPEN" ? "盤前" : "盤中12:51"}] 手動模擬買進 ${c.code} ${c.name} ${qty}股 @ ${px}`,
-        ...sim.logs,
-      ].slice(0, 30),
+      tradeMode: mode,
+      side: "LONG",
+      entryPrice: px,
+      stopPrice: stop,
+      takeProfitPrice: tp,
+      customShares,
+      note: mode === "DAY_TRADE" ? "AI推薦轉當沖模擬" : "AI推薦轉波段模擬",
     });
-    notify(`手動模擬買進成功：${c.code} ${c.name} ${qty} 股`);
+    if (ok) setCandCustomQty((prev) => ({ ...prev, [c.code]: "" }));
   };
 
   const handleSimManualOrder = async (e: React.FormEvent) => {
@@ -378,127 +670,117 @@ export function AppSimPanel({
     const c = simCode.trim().toUpperCase();
     const entry = Number(simEntry);
     const stop = Number(simStop);
-    if (!c || entry <= 0 || stop <= 0 || stop >= entry) {
-      notify("請輸入代號，並確認進場價大於停損價");
+    const tp = simTp ? Number(simTp) : undefined;
+    if (!c || entry <= 0 || stop <= 0) {
+      notify("請輸入股票代號、買賣價與停損價");
       return;
     }
     const meta = await lookupStockAsync(c, stockDirectory, finmindToken);
-    const autoQ = suggestShares(
-      Math.max(20000, swingTargetBudget) * forwardLive.defense.risk_scale,
-      entry,
-      stop
-    );
-    let qty = simQty ? Math.floor(Number(simQty)) : autoQ;
-    while (qty > 0 && qty * entry + brokerFee(qty * entry) > sim.cash) qty--;
-    if (qty <= 0) {
-      notify("手動模擬現金不足以買進該股數");
-      return;
-    }
-    const cost = qty * entry + brokerFee(qty * entry);
-    const newPos: LocalPaperPosition = {
-      id: `${Date.now()}-${c}`,
+    const customShares =
+      simQty.trim() !== "" && Number(simQty) > 0 ? Math.floor(Number(simQty)) : undefined;
+    const ok = submitSimulatedStockOrder({
       code: c,
       name: meta.name,
       industry: meta.industry,
-      entry_date: tradeDate,
-      entry_price: entry,
-      shares: qty,
-      initial_shares: qty,
-      initial_stop: stop,
-      current_stop: stop,
-      highest_price: entry,
-      partial_exit_done: false,
-      breakeven_done: false,
-      session: simSession,
-      note: simSession === "PRE_OPEN" ? "盤前手動模擬" : "盤中手動模擬",
-    };
-    onChangeSim({
-      ...sim,
-      cash: Math.round(sim.cash - cost),
-      stockPositions: [newPos, ...sim.stockPositions],
-      logs: [
-        `${tradeDate} [${simSession === "PRE_OPEN" ? "盤前" : "盤中"}] 手動模擬買進 ${c} ${meta.name} ${qty}股 @ ${entry}`,
-        ...sim.logs,
-      ].slice(0, 30),
+      tradeMode: simTradeMode,
+      side: simTradeMode === "DAY_TRADE" ? simSide : "LONG",
+      entryPrice: entry,
+      stopPrice: stop,
+      takeProfitPrice: tp,
+      customShares,
+      note:
+        simTradeMode === "DAY_TRADE"
+          ? `手動當沖${simSide === "SHORT" ? "放空" : "做多"}模擬`
+          : "手動波段模擬下單",
     });
-    setSimCode("");
-    setSimQty("");
-    notify(`已手動模擬買進 ${c} ${meta.name} (${meta.industry}) ${qty} 股`);
+    if (ok) {
+      setSimCode("");
+      setSimQty("");
+    }
   };
 
   const handleSimCloseStock = (pos: LocalPaperPosition, exitPx: number) => {
+    const isShort = pos.side === "SHORT";
+    const isDayTrade = pos.trade_mode === "DAY_TRADE";
+    const isStop = isShort ? exitPx >= pos.current_stop : exitPx <= pos.current_stop;
     const tr = buildClosedTrade(
       pos,
-      tradeDate,
+      marketSession.todayTw || tradeDate,
       exitPx,
       pos.shares,
-      1,
-      exitPx <= pos.current_stop ? "STOP_LOSS" : "SIM_EXIT",
+      isDayTrade ? 0 : 1,
+      isStop ? "STOP_LOSS" : isDayTrade ? "DAYTRADE_OFFSET" : "SIM_EXIT",
       true,
       pos.note
     );
-    const proceeds = exitPx * pos.shares - tr.sell_fee - tr.tax;
+    // Cash credit: initial margin/cost (`pos.entry_price * pos.shares + entryFee`) was deducted on open.
+    // Returning `pos.entry_price * pos.shares + tr.net_pnl + entryFee` = exact cash restoration!
+    const entryFeePaid = brokerFee(pos.entry_price * pos.shares);
+    const returnedCash = pos.entry_price * pos.shares + entryFeePaid + tr.net_pnl;
+    const modeTag = isDayTrade ? "當沖沖銷" : "波段平倉";
     onChangeSim({
       ...sim,
-      cash: Math.round(sim.cash + proceeds),
+      cash: Math.round(sim.cash + returnedCash),
       stockPositions: sim.stockPositions.filter((x) => x.id !== pos.id),
       closedTrades: [tr, ...sim.closedTrades],
       logs: [
-        `${tradeDate} 手動模擬平倉 ${pos.code} ${pos.name} ${pos.shares}股 @ ${exitPx} (${fmtNtd(tr.net_pnl)})`,
+        `${marketSession.todayTw || tradeDate} [${modeTag}] ${pos.code} ${pos.name} ${pos.shares}股 @ ${exitPx} (${fmtNtd(
+          tr.net_pnl
+        )}${isDayTrade ? " · 稅0.15%" : ""})`,
         ...sim.logs,
-      ].slice(0, 30),
+      ].slice(0, 40),
     });
-    notify(`手動模擬平倉 ${pos.code}，淨損益 ${fmtNtd(tr.net_pnl)}`);
+    notify(`${modeTag} ${pos.code} 完成，扣稅費後淨損益 ${fmtNtd(tr.net_pnl)}`);
+  };
+
+  const handleConvertDayTradeToSwing = (posId: string) => {
+    onChangeSim({
+      ...sim,
+      stockPositions: sim.stockPositions.map((p) =>
+        p.id === posId ? { ...p, trade_mode: "SWING", note: `${p.note} (轉波段留倉)` } : p
+      ),
+      logs: [`${marketSession.todayTw || tradeDate} 將當沖多單轉為波段留倉`, ...sim.logs].slice(0, 40),
+    });
+    notify("已轉為波段留倉部位（賣出證交稅恢復為 0.30%）");
   };
 
   const handleSimBuyWatchlist = (w: WatchStockItem) => {
     const rep = w.lastReport;
-    const bars = liveCharts?.[w.code] ?? charts[w.code];
-    const latestClose = rep?.close ?? (bars?.length ? bars[bars.length - 1].close : w.avgPrice);
-    if (!latestClose || latestClose <= 0) {
+    const bars = liveCharts?.[w.code] ?? charts[w.code] ?? rep?.bars;
+    const mode = wlMode[w.id] ?? "SWING";
+    const rawQty = (wlCustomQty[w.id] ?? "").trim();
+    const customShares = rawQty !== "" && Number(rawQty) > 0 ? Math.floor(Number(rawQty)) : undefined;
+
+    const advice = computeOrderSuggestion({
+      code: w.code,
+      tradeMode: mode,
+      side: "LONG",
+      budget: swingTargetBudget * forwardLive.defense.risk_scale,
+      availableCash: sim.cash,
+      bars,
+      intradayBars: intradayCharts[w.code],
+      fallbackPrice: rep?.close || w.avgPrice,
+    });
+    if (!advice || advice.refPrice <= 0) {
       notify(`${w.code} 尚未有報價，請先至「今日決策」自選診斷室評估一次`);
       return;
     }
-    const px = latestClose;
-    const stop = rep?.stopPrice && rep.stopPrice < px ? rep.stopPrice : Number((px * 0.94).toFixed(2));
-    let qty = suggestShares(
-      Math.max(20000, swingTargetBudget) * forwardLive.defense.risk_scale,
-      px,
-      stop
-    );
-    while (qty > 0 && qty * px + brokerFee(qty * px) > sim.cash) qty--;
-    if (qty <= 0) {
-      notify("手動模擬可用現金不足以買進該自選股");
-      return;
-    }
-    const cost = qty * px + brokerFee(qty * px);
-    const newPos: LocalPaperPosition = {
-      id: `${Date.now()}-${w.code}`,
+    const ok = submitSimulatedStockOrder({
       code: w.code,
       name: rep?.name || w.name,
-      industry: rep?.industry || lookupStockSync(w.code, stockDirectory)?.industry || "自選觀察",
-      entry_date: tradeDate,
-      entry_price: px,
-      shares: qty,
-      initial_shares: qty,
-      initial_stop: stop,
-      current_stop: stop,
-      highest_price: px,
-      partial_exit_done: false,
-      breakeven_done: false,
-      session: "MIDDAY",
-      note: "自選觀察轉模擬下單",
-    };
-    onChangeSim({
-      ...sim,
-      cash: Math.round(sim.cash - cost),
-      stockPositions: [newPos, ...sim.stockPositions],
-      logs: [
-        `${tradeDate} [自選轉模擬] 買進 ${w.code} ${newPos.name} ${qty}股 @ ${px}`,
-        ...sim.logs,
-      ].slice(0, 30),
+      industry:
+        rep?.industry ||
+        lookupStockSync(w.code, stockDirectory)?.industry ||
+        "自選觀察",
+      tradeMode: mode,
+      side: "LONG",
+      entryPrice: advice.suggestedEntry,
+      stopPrice: advice.suggestedStop,
+      takeProfitPrice: advice.suggestedTakeProfit,
+      customShares,
+      note: mode === "DAY_TRADE" ? "自選轉當沖模擬" : "自選觀察轉波段模擬",
     });
-    notify(`已從自選模擬買進 ${w.code} ${newPos.name} ${qty} 股 @ ${px}`);
+    if (ok) setWlCustomQty((prev) => ({ ...prev, [w.id]: "" }));
   };
 
   const handleSimReduceStock = (
@@ -512,20 +794,24 @@ export function AppSimPanel({
       handleSimCloseStock(pos, exitPx);
       return;
     }
+    const isDayTrade = pos.trade_mode === "DAY_TRADE";
     const tr = buildClosedTrade(
       pos,
-      tradeDate,
+      marketSession.todayTw || tradeDate,
       exitPx,
       qty,
-      1,
+      isDayTrade ? 0 : 1,
       "PARTIAL_EXIT",
       false,
       reasonLabel
     );
-    const proceeds = exitPx * qty - tr.sell_fee - tr.tax;
+    const entryPortionFee = Math.round(
+      (brokerFee(pos.entry_price * pos.initial_shares) * qty) / pos.initial_shares
+    );
+    const returnedCash = pos.entry_price * qty + entryPortionFee + tr.net_pnl;
     onChangeSim({
       ...sim,
-      cash: Math.round(sim.cash + proceeds),
+      cash: Math.round(sim.cash + returnedCash),
       stockPositions: sim.stockPositions.map((x) =>
         x.id === pos.id
           ? { ...x, shares: x.shares - qty, partial_exit_done: true }
@@ -533,9 +819,11 @@ export function AppSimPanel({
       ),
       closedTrades: [tr, ...sim.closedTrades],
       logs: [
-        `${tradeDate} ${reasonLabel} ${pos.code} ${pos.name} 賣出 ${qty}股 @ ${exitPx} (${fmtNtd(tr.net_pnl)})`,
+        `${marketSession.todayTw || tradeDate} ${reasonLabel} ${pos.code} ${pos.name} 減碼 ${qty}股 @ ${exitPx} (${fmtNtd(
+          tr.net_pnl
+        )})`,
         ...sim.logs,
-      ].slice(0, 30),
+      ].slice(0, 40),
     });
     notify(`已減碼 ${pos.code} ${qty} 股（剩 ${pos.shares - qty} 股），淨損益 ${fmtNtd(tr.net_pnl)}`);
   };
@@ -566,9 +854,9 @@ export function AppSimPanel({
           : x
       ),
       logs: [
-        `${tradeDate} 手動模擬加碼 ${pos.code} ${pos.name} +${qty}股 @ ${buyPx}（均價 ${newAvg}）`,
+        `${marketSession.todayTw || tradeDate} 手動模擬加碼 ${pos.code} ${pos.name} +${qty}股 @ ${buyPx}（均價 ${newAvg}）`,
         ...sim.logs,
-      ].slice(0, 30),
+      ].slice(0, 40),
     });
     notify(`已加碼 ${pos.code} +${qty} 股（新均價 ${newAvg}）`);
   };
@@ -576,14 +864,14 @@ export function AppSimPanel({
   const handleSimRaiseStop = (posId: string, newStop: number) => {
     onChangeSim({
       ...sim,
-      stockPositions: sim.stockPositions.map((x) =>
-        x.id === posId && newStop > x.current_stop
-          ? { ...x, current_stop: newStop, breakeven_done: true }
-          : x
-      ),
-      logs: [`${tradeDate} 上移模擬停損至 ${newStop.toFixed(2)}`, ...sim.logs].slice(0, 30),
+      stockPositions: sim.stockPositions.map((x) => {
+        if (x.id !== posId) return x;
+        const ok = x.side === "SHORT" ? newStop < x.current_stop : newStop > x.current_stop;
+        return ok ? { ...x, current_stop: newStop, breakeven_done: true } : x;
+      }),
+      logs: [`${marketSession.todayTw || tradeDate} 移動模擬停損至 ${newStop.toFixed(2)}`, ...sim.logs].slice(0, 40),
     });
-    notify(`已上移停損至 ${newStop.toFixed(2)}（停損只升不降）`);
+    notify(`已移動防守停損至 ${newStop.toFixed(2)}`);
   };
 
   const codeHint = lookupStockSync(simCode, stockDirectory);
@@ -595,10 +883,10 @@ export function AppSimPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-sm font-bold text-slate-100">
             <Trophy className="h-4 w-4 text-amber-400" />
-            雙軌模擬操盤對決（零過去歷史偷看 · 已含手續費與證交稅）
+            雙軌模擬操盤艙（支援波段留倉 ＆ 現股當沖 0.15% 減半稅率 · 盤後自動掛下一營業日單）
           </div>
           <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] text-slate-300">
-            手動 vs AI 差距:{" "}
+            我的手動 vs AI 差距:{" "}
             <strong className={twColor(diffRet)}>
               {diffRet >= 0 ? "+" : ""}
               {(diffRet * 100).toFixed(2)}%
@@ -606,8 +894,39 @@ export function AppSimPanel({
           </span>
         </div>
 
-        {/* 2-Card PK Scoreboard / Mode Switcher */}
         <div className="grid grid-cols-2 gap-2.5 text-left">
+          <button
+            type="button"
+            onClick={() => setSimTrack("USER_MANUAL")}
+            className={`rounded-2xl border p-3 transition text-left ${
+              simTrack === "USER_MANUAL"
+                ? "border-amber-500 bg-amber-500/10 shadow-sm"
+                : "border-slate-800 bg-panelSoft hover:border-slate-700"
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs font-bold text-slate-100">
+              <span className="flex items-center gap-1">
+                <Hand className="h-3.5 w-3.5 text-amber-400" />
+                我的手動模擬倉（波段＋當沖）
+              </span>
+              {simTrack === "USER_MANUAL" && (
+                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] text-slate-950 font-bold">
+                  操作中
+                </span>
+              )}
+            </div>
+            <div className={`mt-1.5 text-base font-extrabold ${twColor(totalRet)}`}>
+              NT${Math.round(totalEquity).toLocaleString()}{" "}
+              <span className="text-xs">
+                ({totalRet >= 0 ? "+" : ""}
+                {(totalRet * 100).toFixed(2)}%)
+              </span>
+            </div>
+            <div className="mt-0.5 text-[10.5px] text-slate-400">
+              持倉 {sim.stockPositions.length} 檔 · 待成交預約單 {activePending.length} 筆
+            </div>
+          </button>
+
           <button
             type="button"
             onClick={() => setSimTrack("AI_BOT")}
@@ -639,38 +958,6 @@ export function AppSimPanel({
               免按鍵 · 雲端 AI 依自身建議自動買賣
             </div>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setSimTrack("USER_MANUAL")}
-            className={`rounded-2xl border p-3 transition text-left ${
-              simTrack === "USER_MANUAL"
-                ? "border-amber-500 bg-amber-500/10 shadow-sm"
-                : "border-slate-800 bg-panelSoft hover:border-slate-700"
-            }`}
-          >
-            <div className="flex items-center justify-between text-xs font-bold text-slate-100">
-              <span className="flex items-center gap-1">
-                <Hand className="h-3.5 w-3.5 text-amber-400" />
-                我的手動模擬倉
-              </span>
-              {simTrack === "USER_MANUAL" && (
-                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] text-slate-950 font-bold">
-                  操作中
-                </span>
-              )}
-            </div>
-            <div className={`mt-1.5 text-base font-extrabold ${twColor(totalRet)}`}>
-              NT${Math.round(totalEquity).toLocaleString()}{" "}
-              <span className="text-xs">
-                ({totalRet >= 0 ? "+" : ""}
-                {(totalRet * 100).toFixed(2)}%)
-              </span>
-            </div>
-            <div className="mt-0.5 text-[10.5px] text-slate-400">
-              由你自由模擬下單 ETF ＆ 個股
-            </div>
-          </button>
         </div>
       </div>
 
@@ -698,7 +985,6 @@ export function AppSimPanel({
               </span>
             </div>
 
-            {/* AI Account KPIs */}
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
               <div className="rounded-xl bg-panelSoft p-2.5">
                 <div className="text-[11px] text-slate-400">
@@ -733,7 +1019,6 @@ export function AppSimPanel({
               </div>
             </div>
 
-            {/* AI Auto-Held ETF Positions */}
             <div className="space-y-2 border-t border-slate-800 pt-3 text-xs">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-200">
@@ -775,7 +1060,6 @@ export function AppSimPanel({
               )}
             </div>
 
-            {/* AI Auto-Held Swing Stock Positions */}
             <div className="space-y-2 border-t border-slate-800 pt-3 text-xs">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-slate-200">
@@ -816,7 +1100,6 @@ export function AppSimPanel({
             </div>
           </div>
 
-          {/* AI Pending / Executed Order Queue */}
           <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-2.5 text-xs">
             <div className="font-semibold text-slate-200">
               📋 AI 個股自動委託佇列（隔日開盤限價單 ＆ 12:51 盤中即時單）
@@ -858,7 +1141,6 @@ export function AppSimPanel({
             )}
           </div>
 
-          {/* AI Autonomous Trade Execution Audit Log */}
           <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-2.5 text-xs">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-slate-200">
@@ -906,21 +1188,22 @@ export function AppSimPanel({
       )}
 
       {/* ===================================================================== */}
-      {/* TRACK B: 🖐️ USER MANUAL SIMULATION PORTFOLIO                         */}
+      {/* TRACK B: 🖐️ USER MANUAL SIMULATION PORTFOLIO (SWING + DAY-TRADING)    */}
       {/* ===================================================================== */}
       {simTrack === "USER_MANUAL" && (
         <div className="space-y-4">
+          {/* Account Summary + ETF Quick Controls */}
           <div className="rounded-2xl border border-amber-500/30 bg-panel p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="flex items-center gap-1.5 text-sm font-bold text-slate-100">
                   <Hand className="h-4 w-4 text-amber-400" />
-                  我的手動模擬倉（{sim.inceptionDate} 起算 · 儲存在手機本機）
+                  我的手動模擬倉（{sim.inceptionDate} 起算 · 波段＋當沖雙支援）
                 </h2>
                 <p className="mt-0.5 text-[11px] text-slate-400">
-                  套用你的「{allocationMode === "CUSTOM" ? "🎛️ 自訂比例" : "🤖 AI 建議比例"}」：
-                  006208 {(w6208 * 100).toFixed(0)}% · 正二 {(w631l * 100).toFixed(0)}% · 個股波段{" "}
-                  {(wSwing * 100).toFixed(0)}%（不會影響 AI 全自動模擬倉與真實帳本）
+                  套用「{allocationMode === "CUSTOM" ? "🎛️ 自訂比例" : "🤖 AI 建議比例"}」：
+                  006208 {(w6208 * 100).toFixed(0)}% · 正二 {(w631l * 100).toFixed(0)}% · 個股池{" "}
+                  {(wSwing * 100).toFixed(0)}%
                 </p>
               </div>
               <button
@@ -928,14 +1211,13 @@ export function AppSimPanel({
                 onClick={onGoETF}
                 className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300"
               >
-                調整我的比例拉桿 →
+                調整比例拉桿 →
               </button>
             </div>
 
-            {/* User Sim KPIs */}
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
               <div className="rounded-xl bg-panelSoft p-2.5">
-                <div className="text-[11px] text-slate-400">手動模擬總資產 (報酬率)</div>
+                <div className="text-[11px] text-slate-400">模擬總資產 (報酬率)</div>
                 <div className={`mt-1 text-base font-bold ${twColor(totalRet)}`}>
                   NT${Math.round(totalEquity).toLocaleString()} (
                   {totalRet >= 0 ? "+" : ""}
@@ -943,20 +1225,22 @@ export function AppSimPanel({
                 </div>
               </div>
               <div className="rounded-xl bg-panelSoft p-2.5">
-                <div className="text-[11px] text-slate-400">手動模擬可用現金</div>
+                <div className="text-[11px] text-slate-400">
+                  可用現金 {reservedPendingCash > 0 ? `(另預留 $${reservedPendingCash.toLocaleString()})` : ""}
+                </div>
                 <div className="mt-1 text-base font-bold text-slate-100">
                   NT${Math.round(sim.cash).toLocaleString()}
                 </div>
               </div>
               <div className="rounded-xl bg-panelSoft p-2.5">
-                <div className="text-[11px] text-slate-400">ETF 模擬市值 (6208/正二)</div>
+                <div className="text-[11px] text-slate-400">ETF 市值 (6208 / 正二)</div>
                 <div className="mt-1 font-semibold text-amber-300">
                   ${Math.round(val6208).toLocaleString()} ({sim.shares006208}股) / $
                   {Math.round(val631l).toLocaleString()} ({sim.shares00631L}股)
                 </div>
               </div>
               <div className="rounded-xl bg-panelSoft p-2.5">
-                <div className="text-[11px] text-slate-400">手動個股模擬勝率</div>
+                <div className="text-[11px] text-slate-400">個股模擬勝率 (含當沖)</div>
                 <div className="mt-1 text-base font-bold text-twUp">
                   {simStats.total_trades === 0
                     ? "0勝0敗 (剛起算)"
@@ -965,7 +1249,6 @@ export function AppSimPanel({
               </div>
             </div>
 
-            {/* One-Click Ratio Rebalance + Custom ETF Manual Buy/Sell + Capital Reset */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2.5 text-xs">
               <button
                 type="button"
@@ -973,7 +1256,7 @@ export function AppSimPanel({
                 className="flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 font-semibold text-slate-950 hover:bg-amber-400"
               >
                 <Zap className="h-3.5 w-3.5" />
-                依我的設定比例一鍵模擬買賣 ETF
+                依設定比例一鍵配倉 ETF
               </button>
               <div className="flex items-center gap-1.5">
                 <input
@@ -992,7 +1275,6 @@ export function AppSimPanel({
               </div>
             </div>
 
-            {/* Manual Custom ETF Share Order Form */}
             <form
               onSubmit={handleManualEtfTrade}
               className="grid grid-cols-2 gap-2 border-t border-slate-800 pt-2.5 sm:grid-cols-4 text-xs"
@@ -1024,62 +1306,314 @@ export function AppSimPanel({
                 type="submit"
                 className="rounded-xl border border-amber-500/40 bg-amber-500/15 py-2 font-semibold text-amber-300 hover:bg-amber-500/25"
               >
-                自訂股數模擬下單 ETF
+                自訂股數下單 ETF
               </button>
             </form>
           </div>
 
-          {/* User Manual Stock Simulation Order Box */}
-          <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3">
-            <div className="text-xs font-semibold text-slate-200">
-              🌅 盤前 (08:23) ＆ 🕛 盤中尾盤 (12:51) 個股手動模擬下單（波段池參考額度 NT$
-              {Math.round(swingTargetBudget).toLocaleString()}）
+          {/* Smart Stock Order Workstation (Swing + Day-Trade + Auto Advice + Next-Day Pending Queue) */}
+          <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3.5">
+            {/* Market Hours & Next-Business-Day Routing Banner */}
+            <div
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                marketSession.isIntraday
+                  ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                  : "border-amber-500/35 bg-amber-500/10 text-amber-200"
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                <CalendarClock className="h-4 w-4 shrink-0" />
+                <span>{marketSession.label}</span>
+              </div>
+              {!marketSession.isIntraday && (
+                <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={forceImmediateFill}
+                    onChange={(e) => setForceImmediateFill(e.target.checked)}
+                    className="accent-amber-400"
+                  />
+                  盤後強制立即試算成交（不掛預約單）
+                </label>
+              )}
             </div>
 
-            {candidates.filter((c) => c.verdict === "BUY").length > 0 && (
-              <div className="space-y-1.5">
-                {candidates
-                  .filter((c) => c.verdict === "BUY")
-                  .map((c) => (
-                    <div
-                      key={c.code}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panelSoft px-3 py-2 text-xs"
-                    >
-                      <span>
-                        <strong>
-                          {c.code} {c.name}
-                        </strong>{" "}
-                        · 限價 {c.limit_buy_price} · 停損 {c.stop_trigger_price}
-                      </span>
-                      <div className="flex gap-1.5">
+            {/* Section 1: Manual / Smart Order Form with Auto Buy/Sell & Stop-Loss Advisor */}
+            <form onSubmit={handleSimManualOrder} className="space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-slate-100">
+                  🎯 智慧模擬下單台（輸入代號自動帶出買賣限價、停損建議與預設股數）
+                </span>
+                {/* Mode Toggle: 波段留倉 vs 現股當沖(做多/放空) */}
+                <div className="inline-flex rounded-xl border border-slate-700 bg-bgDeep p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSimTradeMode("SWING");
+                      setSimSide("LONG");
+                    }}
+                    className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                      simTradeMode === "SWING"
+                        ? "bg-red-500 text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    📈 波段留倉 (稅0.3%)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSimTradeMode("DAY_TRADE");
+                      setSimSide("LONG");
+                    }}
+                    className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                      simTradeMode === "DAY_TRADE" && simSide === "LONG"
+                        ? "bg-amber-500 text-slate-950"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    ⚡ 當沖做多 (稅0.15%)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSimTradeMode("DAY_TRADE");
+                      setSimSide("SHORT");
+                    }}
+                    className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                      simTradeMode === "DAY_TRADE" && simSide === "SHORT"
+                        ? "bg-emerald-500 text-slate-950"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    ⚡ 當沖放空 (先賣後買)
+                  </button>
+                </div>
+              </div>
+
+              {/* Automatic Buy/Sell & Stop-Loss Suggestion Card */}
+              {cleanSimCode.length >= 4 && (
+                <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 space-y-2">
+                  {loadingAdviceCode === cleanSimCode && !liveOrderAdvice ? (
+                    <div className="text-amber-200">
+                      正在即時抓取 {cleanSimCode} 最新量價與 ATR 計算買賣與停損建議…
+                    </div>
+                  ) : liveOrderAdvice ? (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 font-bold text-amber-200">
+                          <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                          {cleanSimCode} {codeHint?.name ?? ""} 自動買賣＆停損建議（現價{" "}
+                          {liveOrderAdvice.refPrice.toFixed(2)} · {liveOrderAdvice.taxLabel}）
+                        </div>
                         <button
                           type="button"
-                          onClick={() => handleSimBuyCandidate(c, "PRE_OPEN")}
-                          className="rounded-lg bg-red-500 px-2.5 py-1 text-[11px] font-semibold text-white"
+                          onClick={() => {
+                            setSimEntry(String(liveOrderAdvice.suggestedEntry));
+                            setSimStop(String(liveOrderAdvice.suggestedStop));
+                            setSimTp(String(liveOrderAdvice.suggestedTakeProfit));
+                          }}
+                          className="rounded-lg border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/30"
                         >
-                          模擬盤前買進
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleSimBuyCandidate(c, "MIDDAY")}
-                          className="rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-semibold text-red-300"
-                        >
-                          模擬12:51尾盤買
+                          重新套用建議價位
                         </button>
                       </div>
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <div className="rounded-lg bg-bgDeep/75 p-2">
+                          <div className="text-[10px] text-slate-400">
+                            {simSide === "SHORT" ? "建議放空賣出價" : "建議買進限價"}
+                          </div>
+                          <div className="font-bold text-twUp">
+                            {liveOrderAdvice.suggestedEntry.toFixed(2)} 元
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-bgDeep/75 p-2">
+                          <div className="text-[10px] text-slate-400">建議停損觸價 (最大風險)</div>
+                          <div className="font-bold text-twDown">
+                            {liveOrderAdvice.suggestedStop.toFixed(2)} ({fmtNtd(liveOrderAdvice.estStopLossNtd)})
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-bgDeep/75 p-2">
+                          <div className="text-[10px] text-slate-400">建議停利目標 (扣稅實賺)</div>
+                          <div className="font-bold text-amber-300">
+                            {liveOrderAdvice.suggestedTakeProfit.toFixed(2)} ({fmtNtd(liveOrderAdvice.estTakeProfitNtd)})
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-bgDeep/75 p-2">
+                          <div className="text-[10px] text-slate-400">建議預設股數 (成本)</div>
+                          <div className="font-bold text-slate-100">
+                            {liveOrderAdvice.suggestedShares} 股 (${liveOrderAdvice.estCostNtd.toLocaleString()})
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-[11px] text-slate-200">
+                        {liveOrderAdvice.signalBadge}：{liveOrderAdvice.summary}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-slate-300">
+                      查無 {cleanSimCode} 歷史 K 線，請直接手動填寫下方委託價與停損價。
                     </div>
-                  ))}
+                  )}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                <div className="flex items-center gap-1">
+                  <input
+                    value={simCode}
+                    onChange={(e) => setSimCode(e.target.value)}
+                    placeholder="輸入代號 (如2330)"
+                    className="w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+                  />
+                  {codeHint && (
+                    <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-1 text-[10px] text-amber-300">
+                      {codeHint.name}
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={simEntry}
+                  onChange={(e) => setSimEntry(e.target.value)}
+                  placeholder={simSide === "SHORT" ? "模擬先賣價" : "模擬買進價"}
+                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  value={simStop}
+                  onChange={(e) => setSimStop(e.target.value)}
+                  placeholder="停損價"
+                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+                />
+                <input
+                  type="number"
+                  step="0.01"
+                  value={simTp}
+                  onChange={(e) => setSimTp(e.target.value)}
+                  placeholder="停利目標(選填)"
+                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  value={simQty}
+                  onChange={(e) => setSimQty(e.target.value)}
+                  placeholder={
+                    liveOrderAdvice
+                      ? `預設 ${liveOrderAdvice.suggestedShares} 股`
+                      : "股數(空白用預設)"
+                  }
+                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+                />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-red-500 py-2 font-semibold text-white hover:bg-red-600"
+                >
+                  {!marketSession.isIntraday && !forceImmediateFill
+                    ? `預約 ${marketSession.nextTradingDate.slice(5)} 單`
+                    : simTradeMode === "DAY_TRADE"
+                    ? `執行當沖${simSide === "SHORT" ? "放空" : "買進"}`
+                    : "執行模擬買進"}
+                </button>
+              </div>
+            </form>
+
+            {/* Section 2: Quick Order from AI BUY Candidates (with Custom Shares & Mode!) */}
+            {candidates.filter((c) => c.verdict === "BUY").length > 0 && (
+              <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
+                <div className="text-[11px] font-semibold text-red-300">
+                  🟢 AI 今日推薦買進清單（可自訂股數或留空使用預設股數）：
+                </div>
+                {candidates
+                  .filter((c) => c.verdict === "BUY")
+                  .map((c) => {
+                    const defSh = suggestShares(
+                      swingTargetBudget * forwardLive.defense.risk_scale,
+                      c.limit_buy_price,
+                      c.stop_trigger_price,
+                      (candMode[c.code] ?? "SWING") === "DAY_TRADE"
+                    );
+                    return (
+                      <div
+                        key={c.code}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panelSoft px-3 py-2 text-xs"
+                      >
+                        <div>
+                          <strong>
+                            {c.code} {c.name}
+                          </strong>{" "}
+                          <span className="text-[11px] text-slate-400">
+                            · 建議買價 &le;{c.limit_buy_price} · 停損 {c.stop_trigger_price} · 預設 {defSh}股
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            value={candMode[c.code] ?? "SWING"}
+                            onChange={(e) =>
+                              setCandMode((prev) => ({
+                                ...prev,
+                                [c.code]: e.target.value as TradeMode,
+                              }))
+                            }
+                            className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-200"
+                          >
+                            <option value="SWING">📈 波段</option>
+                            <option value="DAY_TRADE">⚡ 當沖</option>
+                          </select>
+                          <input
+                            type="number"
+                            min={1}
+                            value={candCustomQty[c.code] ?? ""}
+                            onChange={(e) =>
+                              setCandCustomQty((prev) => ({
+                                ...prev,
+                                [c.code]: e.target.value,
+                              }))
+                            }
+                            placeholder={`預設 ${defSh} 股`}
+                            className="w-28 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleSimBuyCandidate(c)}
+                            className="rounded-lg bg-red-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-600"
+                          >
+                            {!marketSession.isIntraday && !forceImmediateFill
+                              ? "預約下營業日單"
+                              : "模擬下單"}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
               </div>
             )}
 
+            {/* Section 3: Quick Order from My Watchlist (with Custom Shares & Day-Trade option!) */}
             {watchlist.length > 0 && (
               <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
                 <div className="flex items-center gap-1 text-[11px] font-semibold text-amber-300">
                   <Eye className="h-3.5 w-3.5" />
-                  從我的自選觀察清單一鍵模擬下單（{watchlist.length} 檔）：
+                  從我的自選觀察清單模擬下單（可輸入自訂股數，不輸入則套用預設股數）：
                 </div>
                 {watchlist.map((w) => {
                   const rep = w.lastReport;
+                  const mode = wlMode[w.id] ?? "SWING";
+                  const bars = liveCharts?.[w.code] ?? charts[w.code] ?? rep?.bars;
+                  const adv = computeOrderSuggestion({
+                    code: w.code,
+                    tradeMode: mode,
+                    side: "LONG",
+                    budget: swingTargetBudget * forwardLive.defense.risk_scale,
+                    availableCash: sim.cash,
+                    bars,
+                    intradayBars: intradayCharts[w.code],
+                    fallbackPrice: rep?.close || w.avgPrice,
+                  });
+                  const defSh = adv?.suggestedShares ?? rep?.suggestedShares ?? 1;
                   return (
                     <div
                       key={w.id}
@@ -1089,96 +1623,126 @@ export function AppSimPanel({
                         <strong>
                           {w.code} {rep?.name || w.name}
                         </strong>{" "}
-                        {rep ? (
+                        {adv ? (
                           <span className="text-[11px] text-slate-400">
-                            · 現價 {rep.close}
-                            {typeof rep.dayChangePct === "number" && (
-                              <span className={`ml-1 ${twColor(rep.dayChangePct)}`}>
-                                ({rep.dayChangePct >= 0 ? "+" : ""}
-                                {(rep.dayChangePct * 100).toFixed(1)}%)
-                              </span>
-                            )}{" "}
-                            · 建議 {rep.suggestedShares}股 · 停損 {rep.stopPrice}
+                            · 建議買價 {adv.suggestedEntry} · 停損 {adv.suggestedStop} · 目標{" "}
+                            {adv.suggestedTakeProfit} · 預設 {defSh}股
                           </span>
                         ) : (
-                          <span className="text-[11px] text-slate-400">· 尚無報價（點擊買進前請先診斷）</span>
+                          <span className="text-[11px] text-slate-400">
+                            · 尚無報價（點擊買進前請先診斷）
+                          </span>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleSimBuyWatchlist(w)}
-                        className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
-                      >
-                        自選模擬買進
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value={mode}
+                          onChange={(e) =>
+                            setWlMode((prev) => ({
+                              ...prev,
+                              [w.id]: e.target.value as TradeMode,
+                            }))
+                          }
+                          className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-200"
+                        >
+                          <option value="SWING">📈 波段</option>
+                          <option value="DAY_TRADE">⚡ 當沖(稅減半)</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={1}
+                          value={wlCustomQty[w.id] ?? ""}
+                          onChange={(e) =>
+                            setWlCustomQty((prev) => ({
+                              ...prev,
+                              [w.id]: e.target.value,
+                            }))
+                          }
+                          placeholder={`預設 ${defSh} 股`}
+                          className="w-28 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSimBuyWatchlist(w)}
+                          className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
+                        >
+                          {!marketSession.isIntraday && !forceImmediateFill
+                            ? "預約下營業日單"
+                            : "自選模擬下單"}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
               </div>
             )}
 
-            <form
-              onSubmit={handleSimManualOrder}
-              className="grid grid-cols-2 gap-2 sm:grid-cols-6 text-xs"
-            >
-              <select
-                value={simSession}
-                onChange={(e) => setSimSession(e.target.value as "PRE_OPEN" | "MIDDAY")}
-                className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-              >
-                <option value="PRE_OPEN">🌅 盤前開盤單</option>
-                <option value="MIDDAY">🕛 12:51 盤中單</option>
-              </select>
-              <div className="flex items-center gap-1">
-                <input
-                  value={simCode}
-                  onChange={(e) => setSimCode(e.target.value)}
-                  placeholder="輸入代號 (如2330)"
-                  className="w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-                />
-                {codeHint && (
-                  <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-1 text-[10px] text-amber-300">
-                    {codeHint.name}
+            {/* Section 4: Next-Business-Day Pending Orders Queue */}
+            {activePending.length > 0 && (
+              <div className="space-y-2 border-t border-slate-800 pt-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                    <CalendarClock className="h-4 w-4" />
+                    待成交預約委託單佇列（共 {activePending.length} 筆 · 將於目標營業日達限價自動成交）
                   </span>
-                )}
+                </div>
+                <div className="space-y-1.5">
+                  {activePending.map((od) => (
+                    <div
+                      key={od.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2"
+                    >
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
+                            預約 {od.targetTradeDate}
+                          </span>
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-200">
+                            {od.tradeMode === "DAY_TRADE"
+                              ? `⚡ 當沖${od.side === "SHORT" ? "放空" : "做多"}`
+                              : "📈 波段留倉"}
+                          </span>
+                          <strong className="text-slate-100">
+                            {od.code} {od.name}
+                          </strong>
+                          <span className="text-slate-200">
+                            {od.shares} 股 @ 限價 {od.limitPrice.toFixed(2)}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-300">
+                          停損 {od.stopPrice.toFixed(2)}
+                          {od.takeProfitPrice ? ` · 停利目標 ${od.takeProfitPrice.toFixed(2)}` : ""} ·
+                          預留資金 NT${od.reservedCash.toLocaleString()}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleForceFillPendingOrder(od.id)}
+                          className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 hover:bg-emerald-500/25"
+                        >
+                          立即轉成交
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCancelPendingOrder(od.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2 py-1 text-[11px] text-red-300 hover:bg-red-500/25"
+                        >
+                          <XCircle className="h-3 w-3" /> 取消刪單
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
-              <input
-                type="number"
-                step="0.01"
-                value={simEntry}
-                onChange={(e) => setSimEntry(e.target.value)}
-                placeholder="模擬買進價"
-                className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-              />
-              <input
-                type="number"
-                step="0.01"
-                value={simStop}
-                onChange={(e) => setSimStop(e.target.value)}
-                placeholder="停損價"
-                className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-              />
-              <input
-                type="number"
-                value={simQty}
-                onChange={(e) => setSimQty(e.target.value)}
-                placeholder="股數(空白自動算)"
-                className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-              />
-              <button
-                type="submit"
-                className="rounded-xl bg-red-500 py-2 font-semibold text-white hover:bg-red-600"
-              >
-                執行手動模擬買進
-              </button>
-            </form>
+            )}
 
-            {/* Active Manual Simulated Stock Positions */}
+            {/* Section 5: Active Manual Simulated Stock Positions (Swing & Day-Trade) */}
             {evalStocks.length > 0 && (
-              <div className="space-y-2.5 pt-2 text-xs border-t border-slate-800">
+              <div className="space-y-2.5 pt-2.5 text-xs border-t border-slate-800">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold text-slate-200">
-                    我的手動模擬持倉中個股（自動追蹤漲跌 ＆ AI 風險加減碼建議）：
+                    我的模擬持倉中個股（共 {evalStocks.length} 檔 · 支援當沖沖銷、AI 風險加減碼與 5 分 K 棒）：
                   </span>
                   {onRefreshLiveCharts && (
                     <button
@@ -1195,7 +1759,18 @@ export function AppSimPanel({
                   )}
                 </div>
                 {evalStocks.map((ev) => {
+                  const isDayTrade = ev.pos.trade_mode === "DAY_TRADE";
+                  const isShort = ev.pos.side === "SHORT";
                   const inWatchlist = watchlist.some((w) => w.code === ev.pos.code);
+                  const showPosChart = openPosChartId === ev.pos.id;
+                  const dBars =
+                    liveCharts?.[ev.pos.code] ?? charts[ev.pos.code] ?? adHocBars[ev.pos.code] ?? [];
+                  const iBars =
+                    intradayCharts[ev.pos.code]?.length
+                      ? intradayCharts[ev.pos.code]
+                      : dBars.length > 0
+                      ? buildSession5mFromDailyBar(dBars[dBars.length - 1], ev.pos.code)
+                      : [];
                   const riskBadgeCls =
                     ev.advice.riskLevel === "HIGH"
                       ? "bg-red-500/20 text-red-300 border-red-500/40"
@@ -1205,23 +1780,41 @@ export function AppSimPanel({
                   return (
                     <div
                       key={ev.pos.id}
-                      className="rounded-xl border border-slate-800 bg-panelSoft p-3 space-y-2"
+                      className={`rounded-xl border p-3 space-y-2 ${
+                        isDayTrade
+                          ? "border-amber-500/35 bg-panelSoft"
+                          : "border-slate-800 bg-panelSoft"
+                      }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <strong className="text-sm text-slate-100">
-                            {ev.pos.code} {ev.pos.name}
-                          </strong>{" "}
-                          <span className="text-slate-400">
-                            ({ev.pos.industry} · {ev.pos.shares}股 @ {ev.pos.entry_price})
-                          </span>
-                          <div className="mt-0.5 text-[11px] text-slate-300">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                isDayTrade
+                                  ? "bg-amber-500 text-slate-950"
+                                  : "bg-red-500/20 text-red-300 border border-red-500/30"
+                              }`}
+                            >
+                              {isDayTrade
+                                ? `⚡ 當沖${isShort ? "空單" : "多單"} (稅0.15%)`
+                                : "📈 波段多單"}
+                            </span>
+                            <strong className="text-sm text-slate-100">
+                              {ev.pos.code} {ev.pos.name}
+                            </strong>
+                            <span className="text-slate-400">
+                              ({ev.pos.industry} · {ev.pos.shares}股 @ {ev.pos.entry_price})
+                            </span>
+                          </div>
+                          <div className="mt-1 text-[11px] text-slate-300">
                             現價 <strong>{ev.currentPrice.toFixed(2)}</strong>{" "}
                             <span className={`font-semibold ${twColor(ev.dayChangePct)}`}>
                               (日 {ev.dayChangePct >= 0 ? "+" : ""}
                               {(ev.dayChangePct * 100).toFixed(2)}%)
                             </span>{" "}
-                            · 停損 <strong className="text-twDown">{ev.pos.current_stop.toFixed(2)}</strong> · 更新{" "}
+                            · 停損 <strong className="text-twDown">{ev.pos.current_stop.toFixed(2)}</strong>
+                            {ev.pos.take_profit ? ` · 目標 ${ev.pos.take_profit.toFixed(2)}` : ""} · 更新{" "}
                             {ev.latestDate}
                           </div>
                         </div>
@@ -1243,13 +1836,32 @@ export function AppSimPanel({
                       </div>
 
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
-                        {ev.recommendedStop > ev.pos.current_stop && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenPosChartId(showPosChart ? null : ev.pos.id)
+                          }
+                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                        >
+                          {showPosChart ? "收合K棒" : "5分K/日K"}
+                        </button>
+                        {((!isShort && ev.recommendedStop > ev.pos.current_stop) ||
+                          (isShort && ev.recommendedStop < ev.pos.current_stop)) && (
                           <button
                             type="button"
                             onClick={() => handleSimRaiseStop(ev.pos.id, ev.recommendedStop)}
                             className="rounded-lg bg-amber-500/20 border border-amber-500/40 px-2.5 py-1 text-[11px] font-semibold text-amber-300"
                           >
-                            上移停損 {ev.recommendedStop.toFixed(2)}
+                            移動停損 {ev.recommendedStop.toFixed(2)}
+                          </button>
+                        )}
+                        {isDayTrade && !isShort && (
+                          <button
+                            type="button"
+                            onClick={() => handleConvertDayTradeToSwing(ev.pos.id)}
+                            className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-300"
+                          >
+                            轉波段留倉
                           </button>
                         )}
                         {ev.advice.action === "REDUCE" &&
@@ -1271,7 +1883,7 @@ export function AppSimPanel({
                               依AI減碼 {ev.advice.reducePct}% ({ev.advice.reduceShares}股)
                             </button>
                           )}
-                        {ev.advice.action === "ADD" && ev.advice.addShares > 0 && (
+                        {ev.advice.action === "ADD" && ev.advice.addShares > 0 && !isShort && (
                           <button
                             type="button"
                             onClick={() =>
@@ -1287,8 +1899,12 @@ export function AppSimPanel({
                             type="button"
                             onClick={() => {
                               const raw = window.prompt(
-                                `輸入 ${ev.pos.code} 減碼比例 %（例如 30 代表減碼 30%，目前持有 ${ev.pos.shares} 股）：`,
-                                String(ev.advice.reducePct > 0 && ev.advice.reducePct < 100 ? ev.advice.reducePct : 30)
+                                `輸入 ${ev.pos.code} 減碼比例 %（目前持有 ${ev.pos.shares} 股）：`,
+                                String(
+                                  ev.advice.reducePct > 0 && ev.advice.reducePct < 100
+                                    ? ev.advice.reducePct
+                                    : 30
+                                )
                               );
                               const pct = Number(raw);
                               if (pct > 0 && pct < 100) {
@@ -1306,58 +1922,57 @@ export function AppSimPanel({
                             自訂減碼%
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const raw = window.prompt(
-                              `輸入 ${ev.pos.code} 模擬加碼股數（現價 ${ev.currentPrice.toFixed(2)}）：`,
-                              String(Math.max(1, Math.round(ev.pos.shares * 0.25)))
-                            );
-                            const q = Math.floor(Number(raw));
-                            if (q > 0) {
-                              handleSimAddStock(ev.pos, q, ev.currentPrice);
-                            }
-                          }}
-                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
-                        >
-                          +加碼
-                        </button>
                         {!inWatchlist && onAddToWatchlist && (
                           <button
                             type="button"
                             onClick={() => onAddToWatchlist(ev.pos.code, ev.pos.name)}
                             className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] text-sky-300"
                           >
-                            +自選追蹤
+                            +自選盯盤
                           </button>
                         )}
                         <button
                           type="button"
                           onClick={() => {
                             const raw = window.prompt(
-                              `輸入 ${ev.pos.code} 手動模擬平倉成交價：`,
+                              `輸入 ${ev.pos.code} ${isDayTrade ? "當沖沖銷" : "平倉"}成交價：`,
                               String(ev.currentPrice)
                             );
                             if (raw && Number(raw) > 0) {
                               handleSimCloseStock(ev.pos, Number(raw));
                             }
                           }}
-                          className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white"
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                            isDayTrade
+                              ? "bg-amber-500 text-slate-950 hover:bg-amber-400"
+                              : "bg-emerald-600 text-white"
+                          }`}
                         >
-                          平倉結算
+                          {isDayTrade ? "⚡ 當沖沖銷" : "平倉結算"}
                         </button>
                       </div>
+
+                      {showPosChart && (dBars.length > 0 || iBars.length > 0) && (
+                        <KLineChart
+                          bars={dBars}
+                          intradayBars={iBars}
+                          defaultView={isDayTrade && iBars.length > 0 ? "intraday" : "daily"}
+                          stopPrice={ev.pos.current_stop}
+                          entryPrice={ev.pos.entry_price}
+                          targetPrice={ev.pos.take_profit}
+                          height={190}
+                        />
+                      )}
                     </div>
                   );
                 })}
               </div>
             )}
 
-            {/* Recent User Manual Simulation Execution Log */}
             {sim.logs.length > 0 && (
               <div className="border-t border-slate-800 pt-2 text-[11px] text-slate-400 space-y-1">
-                <div>我的手動模擬操盤紀錄：</div>
-                {sim.logs.slice(0, 8).map((lg, idx) => (
+                <div>我的模擬操盤紀錄（含預約掛單、當沖沖銷與波段平倉）：</div>
+                {sim.logs.slice(0, 10).map((lg, idx) => (
                   <div key={idx}>• {lg}</div>
                 ))}
               </div>

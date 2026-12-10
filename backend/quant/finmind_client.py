@@ -277,7 +277,7 @@ def fetch_twse_tpex_audition_codes(
     2. Fills remaining slots up to `limit` with highest-turnover TWSE + TPEX liquid leaders.
     3. Gracefully falls back to `PRIORITY_SWING_CODES` if official open APIs are unreachable.
     """
-    surge_rows: list[tuple[float, str]] = []
+    surge_rows: list[tuple[int, float, str]] = []
     liquid_rows: list[tuple[float, str]] = []
     min_px = cfg.liquidity.min_price
     min_turn = cfg.liquidity.min_avg_turnover * 0.8
@@ -295,9 +295,11 @@ def fetch_twse_tpex_audition_codes(
             return
         prev_c = c - chg
         day_ret = (chg / prev_c) if prev_c > 0 else (c / o - 1.0 if o > 0 else 0.0)
-        cp = (c - lo) / (h - lo) if h > lo else (1.0 if day_ret >= 0.09 else 0.0)
-        if c > o and day_ret >= 0.045 and cp >= 0.75 and turn >= cfg.liquidity.min_avg_turnover:
-            surge_rows.append((turn, code))
+        cp = (c - lo) / (h - lo) if h > lo else (1.0 if day_ret >= cfg.surge.locked_limit_up_ret else 0.0)
+        if c > o and day_ret >= cfg.surge.min_day_ret and cp >= cfg.surge.min_close_pos and turn >= cfg.liquidity.min_avg_turnover:
+            # Prioritize actionable pre-ignition stocks (below pre_ignition_max_ret) before already-limit-up stocks
+            prio = 1 if day_ret < cfg.surge.pre_ignition_max_ret else 0
+            surge_rows.append((prio, turn, code))
         liquid_rows.append((turn, code))
 
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -334,12 +336,12 @@ def fetch_twse_tpex_audition_codes(
         except Exception:
             pass
 
-    surge_rows.sort(key=lambda x: (-x[0], x[1]))
+    surge_rows.sort(key=lambda x: (-x[0], -x[1], x[2]))
     liquid_rows.sort(key=lambda x: (-x[0], x[1]))
 
     selected: list[str] = []
     seen: set[str] = set()
-    for _, code in surge_rows[: cfg.liquidity.surge_fast_track_slots]:
+    for _, _, code in surge_rows[: cfg.liquidity.surge_fast_track_slots]:
         if code not in seen:
             selected.append(code)
             seen.add(code)
@@ -518,6 +520,116 @@ def _fetch_yahoo_bar(client: httpx.Client, symbol: str) -> Optional[tuple[pd.Tim
         }
     except Exception:
         return None
+
+
+def _fetch_yahoo_intraday_symbol(
+    client: httpx.Client,
+    symbol: str,
+) -> list[dict]:
+    try:
+        r = client.get(
+            f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?interval=5m&range=2d"
+        )
+        if r.status_code != 200:
+            return []
+        res = (r.json().get("chart", {}).get("result") or [None])[0]
+        if not res:
+            return []
+        ts_list = res.get("timestamp") or []
+        q = (res.get("indicators", {}).get("quote") or [{}])[0]
+        opens = q.get("open") or []
+        highs = q.get("high") or []
+        lows = q.get("low") or []
+        closes = q.get("close") or []
+        vols = q.get("volume") or []
+        if not ts_list or not closes:
+            return []
+
+        rows: list[tuple[str, int, str, float, float, float, float, int]] = []
+        tw_offset = 8 * 3600
+        for idx, ts in enumerate(ts_list):
+            c = closes[idx] if idx < len(closes) else None
+            if c is None:
+                continue
+            o = opens[idx] if idx < len(opens) and opens[idx] is not None else c
+            h = highs[idx] if idx < len(highs) and highs[idx] is not None else c
+            lo = lows[idx] if idx < len(lows) and lows[idx] is not None else c
+            v = vols[idx] if idx < len(vols) and vols[idx] is not None else 0
+            tw_dt = datetime.utcfromtimestamp(int(ts) + tw_offset)
+            day_str = tw_dt.strftime("%Y-%m-%d")
+            hhmm = tw_dt.strftime("%H:%M")
+            rows.append((
+                day_str,
+                int(ts) + tw_offset,
+                hhmm,
+                round(float(o), 2),
+                round(float(h), 2),
+                round(float(lo), 2),
+                round(float(c), 2),
+                int(v or 0),
+            ))
+        if not rows:
+            return []
+
+        latest_day = rows[-1][0]
+        day_rows = [r for r in rows if r[0] == latest_day]
+        bars: list[dict] = []
+        cum_pv = 0.0
+        cum_v = 0
+        recent_closes: list[float] = []
+        for d_str, tw_ts, hhmm, o, h, lo, c, v in day_rows:
+            recent_closes.append(c)
+            typ = (h + lo + c) / 3.0
+            if v > 0:
+                cum_pv += typ * v
+                cum_v += v
+            vwap = round(cum_pv / cum_v, 2) if cum_v > 0 else c
+            ma5 = round(sum(recent_closes[-5:]) / len(recent_closes[-5:]), 2)
+            ma12 = round(sum(recent_closes[-12:]) / len(recent_closes[-12:]), 2)
+            bars.append({
+                "date": d_str,
+                "ts": tw_ts,
+                "label": hhmm,
+                "open": o,
+                "high": h,
+                "low": lo,
+                "close": c,
+                "volume": v,
+                "vwap": vwap,
+                "ma5": ma5,
+                "ma12": ma12,
+            })
+        return bars
+    except Exception:
+        return []
+
+
+def fetch_yahoo_intraday_5m(
+    code: str,
+    market_type: str = "twse",
+    timeout: float = 6.0,
+    client: Optional[httpx.Client] = None,
+) -> list[dict]:
+    """Fetch latest Taiwan trading day's 5-minute K-bars (with VWAP & short MAs) from Yahoo."""
+    clean = str(code).strip().upper()
+    if not clean:
+        return []
+    syms = (
+        [f"{clean}.TWO", f"{clean}.TW"]
+        if str(market_type).lower() == "tpex"
+        else [f"{clean}.TW", f"{clean}.TWO"]
+    )
+    own = client is None
+    http = client or httpx.Client(timeout=timeout, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        for sym in syms:
+            bars = _fetch_yahoo_intraday_symbol(http, sym)
+            if bars:
+                return bars
+        return []
+    finally:
+        if own:
+            http.close()
 
 
 def overlay_intraday_yahoo_bars(u: LiveUniverse) -> None:

@@ -6,7 +6,7 @@ market_filter:
 liquidity:
   turnover_window: 20
   min_avg_turnover: 50000000
-  min_revenue_yoy: 0.15
+  min_revenue_yoy: 0.10
   exdiv_lookahead_days: 3
   min_price: 20.0
   min_atr_pct: 0.012
@@ -19,11 +19,11 @@ trend:
   return_window: 20
   mid_return_window: 60
   amplitude_window: 10
-  max_amplitude: 0.15
+  max_amplitude: 0.25
 
 chip:
   window: 5
-  min_buy_days: 3
+  min_buy_days: 2
   min_net_buy_ratio: 0.015
 
 breakout:
@@ -36,6 +36,16 @@ breakout:
   pullback_max_dist_ma20: 0.035
   pullback_min_close_position: 0.55
   pullback_min_volume_multiple: 0.60
+
+surge:
+  min_day_ret: 0.025
+  pre_ignition_max_ret: 0.075
+  locked_limit_up_ret: 0.090
+  min_vol_ratio: 1.4
+  min_close_pos: 0.72
+  min_inst_ratio: 0.01
+  max_items: 8
+  pre_ignition_slots: 4
 
 scoring:
   weight_revenue: 2.0
@@ -137,7 +147,7 @@ forward:
   initial_budget: 40000
   reset_inception_date: "2026-12-03"
   defer_etf_on_date: "2026-12-03"
-  enable_surge_in_bear: true
+  enable_surge_in_bear: false
   bear_surge_max_positions: 2
   bear_surge_risk_scale: 0.75
 

@@ -257,22 +257,34 @@ def funnel(results: list[StockResult]) -> list[tuple[str, int]]:
     return out
 
 
-def scan_surge_radar(u, cfg: Config, max_items: int = 8) -> list[dict]:
-    """Scan TWSE+TPEX universe for short-term explosive surge stocks (隔日衝高 / 2~5日飆股點火雷達).
+def scan_surge_radar(u, cfg: Config, max_items: int | None = None) -> list[dict]:
+    """Scan TWSE+TPEX universe for short-term explosive surge stocks (雙軌：漲停前蓄勢起漲 + 強勢漲停延續).
 
-    Captures Day-1 high-volume breakout ignitions (including stocks whose 10d amplitude > 15%
-    or on Day-1 of institutional turning buy) while enforcing liquidity, uptrend, and stop-loss.
+    Dual-stage design (backed by 665-day historical event study & backtest):
+      - PRE_IGNITION (`min_day_ret <= day_ret < pre_ignition_max_ret`, default 2.5%~7.5%):
+        Captures high-volume breakout ignitions BEFORE hitting limit-up so intraday/open entries
+        are actually fillable. Ranked by multi-factor pre-ignition score (sweet-spot return +
+        volume expansion + institutional chips + 20d momentum + revenue YoY), NOT raw `day_ret`.
+        Reserved up to `cfg.surge.pre_ignition_slots` slots first so already-limit-up stocks
+        never crowd out actionable pre-ignition setups.
+      - LIMIT_UP_MOMENTUM (`day_ret >= pre_ignition_max_ret`):
+        Tracks Day-1 strong momentum / limit-up breakouts for next-day open limit-order tracking
+        (`open <= close + 0.5*ATR14`), while explicitly flagging `is_locked_limit_up` so midday
+        execution never falsely fills unbuyable locked-up stocks.
     """
     import math
     from .defense import floor_tw_tick
     from .fees import broker_fee, round_trip_pnl
     from .sizing import initial_stop
 
+    sg = cfg.surge
+    eff_max = max_items if max_items is not None else sg.max_items
     dispositions: set[str] = getattr(u, "dispositions", set()) or set()
     names: dict[str, str] = getattr(u, "names", {}) or {}
     mtypes: dict[str, str] = getattr(u, "market_type", {}) or {}
     ref_cap = float(cfg.forward.initial_budget)
-    items: list[dict] = []
+    pre_items: list[dict] = []
+    lu_items: list[dict] = []
 
     for code, df in u.prices.items():
         if code in dispositions or len(df) < 25:
@@ -284,7 +296,7 @@ def scan_surge_radar(u, cfg: Config, max_items: int = 8) -> list[dict]:
         if c < cfg.liquidity.min_price or prev_c <= 0:
             continue
         day_ret = c / prev_c - 1.0
-        if day_ret < 0.04:
+        if day_ret < sg.min_day_ret:
             continue
 
         avg_turn = float(tail_df["turnover"].iloc[-cfg.liquidity.turnover_window:].mean())
@@ -298,15 +310,15 @@ def scan_surge_radar(u, cfg: Config, max_items: int = 8) -> list[dict]:
             continue
 
         hi, lo, op = float(last["high"]), float(last["low"]), float(last["open"])
-        is_locked_lu = day_ret >= 0.09 and hi == lo
+        is_locked_lu = day_ret >= sg.locked_limit_up_ret and (hi - lo) <= 1e-9
         cp = 1.0 if is_locked_lu else ((c - lo) / (hi - lo) if hi > lo else 0.0)
-        if (not is_locked_lu and c <= op) or cp < 0.75:
+        if (not is_locked_lu and c <= op) or cp < sg.min_close_pos:
             continue
 
         pv = _num(prior_avg_volume(tail_df, cfg.breakout.volume_window).iloc[-1])
         vol_now = float(last["volume"])
         vol_r = (vol_now / pv) if (pv and pv > 0) else 0.0
-        if vol_r < 1.5:
+        if vol_r < sg.min_vol_ratio:
             continue
 
         ph10 = _num(prior_high(tail_df, cfg.breakout.high_window).iloc[-1])
@@ -323,7 +335,7 @@ def scan_surge_radar(u, cfg: Config, max_items: int = 8) -> list[dict]:
             v5 = float(tail_df["volume"].iloc[-5:].sum())
             chip5_ratio = float(net5.sum() / v5) if v5 > 0 else 0.0
             inst1_ratio = float(net5.iloc[-1] / vol_now) if vol_now > 0 else 0.0
-        if inst1_ratio < 0.01 and chip5_ratio < 0.01:
+        if inst1_ratio < sg.min_inst_ratio and chip5_ratio < sg.min_inst_ratio:
             continue
 
         rev_yoy = u.revenue_yoy.get(code)
@@ -353,13 +365,31 @@ def scan_surge_radar(u, cfg: Config, max_items: int = 8) -> list[dict]:
         est_tp20_net = round(round_trip_pnl(limit_buy, tp20_px, sug_sh, cfg.fees).net)
         est_tp30_net = round(round_trip_pnl(limit_buy, tp30_px, sug_sh, cfg.fees).net)
 
-        surge_score = (
-            day_ret * 400.0
-            + min(vol_r, 6.0) * 8.0
-            + max(inst1_ratio, chip5_ratio) * 300.0
-            + (min(rev_yoy, 1.0) * 15.0 if rev_yoy is not None else 0.0)
-        )
-        items.append({
+        ret20 = _num(pct_return(tail_df["close"], cfg.trend.return_window).iloc[-1]) or 0.0
+        rev_bonus = min(max(rev_yoy, 0.0), 1.0) * 30.0 if rev_yoy is not None else 0.0
+        is_pre_ignition = day_ret < sg.pre_ignition_max_ret
+        stage_tag = "PRE_IGNITION" if is_pre_ignition else "LIMIT_UP_MOMENTUM"
+
+        if is_pre_ignition:
+            # Sweet-spot pre-limit-up score (peaks around +4.8%, rewards chips + 20d momentum + revenue)
+            sweet_ret = max(0.0, 1.0 - abs(day_ret - 0.048) / 0.035) * 20.0
+            surge_score = (
+                sweet_ret
+                + min(vol_r, 4.0) * 6.0
+                + max(inst1_ratio, chip5_ratio) * 250.0
+                + min(max(ret20, 0.0), 0.30) * 80.0
+                + rev_bonus
+            )
+        else:
+            surge_score = (
+                min(day_ret, 0.10) * 200.0
+                + min(vol_r, 5.0) * 6.0
+                + max(inst1_ratio, chip5_ratio) * 250.0
+                + min(max(ret20, 0.0), 0.30) * 60.0
+                + rev_bonus
+            )
+
+        rec = {
             "code": code,
             "name": names.get(code, code),
             "industry": u.industry.get(code, "台股"),
@@ -384,8 +414,26 @@ def scan_surge_radar(u, cfg: Config, max_items: int = 8) -> list[dict]:
             "est_tp20_net_pnl": est_tp20_net,
             "est_tp30_net_pnl": est_tp30_net,
             "surge_score": round(surge_score, 1),
+            "surge_stage": stage_tag,
             "is_near_limit_up": day_ret >= 0.085,
-        })
+            "is_locked_limit_up": is_locked_lu,
+        }
+        if is_pre_ignition:
+            pre_items.append(rec)
+        else:
+            lu_items.append(rec)
 
-    items.sort(key=lambda x: (-x["surge_score"], x["code"]))
-    return items[:max_items]
+    pre_items.sort(key=lambda x: (-x["surge_score"], x["code"]))
+    lu_items.sort(key=lambda x: (-x["surge_score"], x["code"]))
+
+    # Reserve pre_ignition_slots first so actionable pre-limit-up setups are never crowded out
+    pre_cap = min(sg.pre_ignition_slots, eff_max)
+    picked = pre_items[:pre_cap]
+    rem = eff_max - len(picked)
+    if rem > 0:
+        picked.extend(lu_items[:rem])
+    # If still space left (few limit-up stocks), backfill with remaining pre-ignition candidates
+    rem2 = eff_max - len(picked)
+    if rem2 > 0:
+        picked.extend(pre_items[pre_cap : pre_cap + rem2])
+    return picked[:eff_max]

@@ -16,7 +16,7 @@ def test_planted_stock_passes_everything(cfg, breakout):
     assert set(r.checks) == set(CONDITIONS)
 
 
-@pytest.mark.parametrize("rev,ok", [(0.15, True), (0.1499, False), (None, False)])
+@pytest.mark.parametrize("rev,ok", [(0.10, True), (0.0999, False), (None, False)])
 def test_revenue_boundary_and_missing(cfg, breakout, rev, ok):
     df, inst = breakout
     r = ev(cfg, df, inst, rev=rev)
@@ -84,16 +84,16 @@ def test_candle_requires_red_and_strong_close(cfg, breakout):
 def test_amplitude_boundary_excludes_today(cfg, breakout):
     df, inst = breakout
     d = df.copy()
-    # Prior 10 bars [-11:-1]: low=100, high=115 => (115 - 100) / 100 == 0.15
+    # Prior 10 bars [-11:-1]: low=100, high=125 => (125 - 100) / 100 == 0.25
     d.iloc[-11:-1, d.columns.get_loc("low")] = 100.0
     d.iloc[-11:-2, d.columns.get_loc("high")] = 105.0
-    d.iloc[-2, d.columns.get_loc("high")] = 115.0
+    d.iloc[-2, d.columns.get_loc("high")] = 125.0
     # Today surges +8% -> must NOT penalize prior-10d consolidation amplitude!
-    d.iloc[-1, d.columns.get_loc("high")] = 125.0
-    d.iloc[-1, d.columns.get_loc("close")] = 124.5
-    d.iloc[-1, d.columns.get_loc("open")] = 115.5
+    d.iloc[-1, d.columns.get_loc("high")] = 135.0
+    d.iloc[-1, d.columns.get_loc("close")] = 134.5
+    d.iloc[-1, d.columns.get_loc("open")] = 125.5
     assert ev(cfg, d, inst).checks["amplitude"]
-    d.iloc[-2, d.columns.get_loc("high")] = 115.01
+    d.iloc[-2, d.columns.get_loc("high")] = 125.01
     assert not ev(cfg, d, inst).checks["amplitude"]
 
 
@@ -116,21 +116,20 @@ def test_chip_days_and_ratio_boundaries(cfg, breakout):
     vol5 = float(df["volume"].iloc[-5:].sum())
     i = inst.copy()
     i.iloc[-5:, :] = 0.0
-    per_day = (0.015 * vol5) / 3.0
-    for k in (-5, -4, -3):
+    per_day = (0.015 * vol5) / 2.0
+    for k in (-5, -4):
         i.iloc[k, i.columns.get_loc("foreign_net")] = per_day
     r_pass = ev(cfg, df, i)
     assert r_pass.checks["chip_days"] and r_pass.checks["chip_ratio"]
     i_low_ratio = i.copy()
-    i_low_ratio.iloc[-3, i_low_ratio.columns.get_loc("foreign_net")] = per_day * 0.95
+    i_low_ratio.iloc[-4, i_low_ratio.columns.get_loc("foreign_net")] = per_day * 0.95
     assert ev(cfg, df, i_low_ratio).checks["chip_days"]
     assert not ev(cfg, df, i_low_ratio).checks["chip_ratio"]
-    i_two_days = inst.copy()
-    i_two_days.iloc[-5:, :] = 0.0
-    i_two_days.iloc[-5, i_two_days.columns.get_loc("foreign_net")] = 0.01 * vol5
-    i_two_days.iloc[-4, i_two_days.columns.get_loc("foreign_net")] = 0.01 * vol5
-    assert not ev(cfg, df, i_two_days).checks["chip_days"]
-    assert ev(cfg, df, i_two_days).checks["chip_ratio"]
+    i_one_day = inst.copy()
+    i_one_day.iloc[-5:, :] = 0.0
+    i_one_day.iloc[-5, i_one_day.columns.get_loc("foreign_net")] = 0.02 * vol5
+    assert not ev(cfg, df, i_one_day).checks["chip_days"]
+    assert ev(cfg, df, i_one_day).checks["chip_ratio"]
     r = ev(cfg, df, None)
     assert not r.checks["chip_days"] and "inst_missing" in r.notes
 
@@ -150,7 +149,7 @@ def test_short_history_fail_closed(cfg, breakout):
 
 def test_near_miss_and_ex_div_flag(cfg, breakout):
     df, inst = breakout
-    r = ev(cfg, df, inst, rev=0.10, ex_div_within_window=True)
+    r = ev(cfg, df, inst, rev=0.05, ex_div_within_window=True)
     assert r.near_miss and r.failed == ["revenue"] and r.ex_div_flag
     assert ev(cfg, df, inst, ex_div_within_window=True).passed  # flag only, not a gate
 
@@ -219,5 +218,38 @@ def test_surge_ignition_setup_and_surge_radar_targets(cfg):
     codes = [x["code"] for x in radar]
     assert "3661" in codes and "9999" not in codes
     hit = next(x for x in radar if x["code"] == "3661")
+    assert hit["surge_stage"] == "PRE_IGNITION"
+    assert hit["is_locked_limit_up"] is False
     assert hit["tp30_price"] > hit["tp20_price"] > hit["limit_up_price"] > hit["close"]
     assert hit["stop_trigger_price"] < hit["close"]
+
+
+def test_surge_radar_prioritizes_pre_ignition_over_limit_up_and_flags_locked(cfg):
+    df_pre, inst_pre = make_breakout_stock(base=100.0, breakout_gain=0.048)
+    df_lu, inst_lu = make_breakout_stock(base=100.0, breakout_gain=0.098)
+    # Force locked limit-up (open == high == low == close)
+    lu_c = float(df_lu["close"].iloc[-1])
+    for col in ("open", "high", "low"):
+        df_lu.iloc[-1, df_lu.columns.get_loc(col)] = lu_c
+
+    u = make_universe(n_random=0, n_planted=0)
+    u.prices["2301"] = df_pre
+    u.inst["2301"] = inst_pre
+    u.revenue_yoy["2301"] = 0.25
+    u.industry["2301"] = "電子"
+    u.names["2301"] = "蓄勢股"
+
+    u.prices["2302"] = df_lu
+    u.inst["2302"] = inst_lu
+    u.revenue_yoy["2302"] = 0.25
+    u.industry["2302"] = "電子"
+    u.names["2302"] = "鎖漲停股"
+
+    radar = scan_surge_radar(u, cfg)
+    assert len(radar) == 2
+    assert radar[0]["code"] == "2301"
+    assert radar[0]["surge_stage"] == "PRE_IGNITION"
+    assert radar[0]["is_locked_limit_up"] is False
+    assert radar[1]["code"] == "2302"
+    assert radar[1]["surge_stage"] == "LIMIT_UP_MOMENTUM"
+    assert radar[1]["is_locked_limit_up"] is True

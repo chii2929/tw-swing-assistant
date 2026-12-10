@@ -194,9 +194,11 @@ def test_40k_reset_defers_etf_to_tomorrow_open_and_executes_surge_plus_etf(cfg):
         "stop_trigger_price": float(u_tonight.prices["3000"]["close"].iloc[-1]) - 5.0,
     }]
 
-    # Tonight (2026-12-03, even if market_allows_entry=False): cash stays 40,000, queues PENDING surge order!
+    # Opt-in bear surge mode: tonight (2026-12-03, even if market_allows_entry=False) queues PENDING surge order!
+    cfg_bear_opt = cfg.model_copy(deep=True)
+    cfg_bear_opt.forward.enable_surge_in_bear = True
     fwd_tonight = step_forward_account(
-        conn, "2026-12-03", u_tonight, [], False, cfg,
+        conn, "2026-12-03", u_tonight, [], False, cfg_bear_opt,
         etf_plan=plan_40k, stage="final", surge_candidates=surge_cands,
     )
     assert fwd_tonight["allocated_budget"] == 40_000
@@ -207,10 +209,43 @@ def test_40k_reset_defers_etf_to_tomorrow_open_and_executes_surge_plus_etf(cfg):
     # Tomorrow morning (2026-12-04): fills BOTH queued surge stock AND 006208/00631L ETFs within 40,000!
     u_full.prices["3000"].iloc[-1, u_full.prices["3000"].columns.get_loc("open")] = surge_cands[0]["close"]
     fwd_tomorrow = step_forward_account(
-        conn, "2026-12-04", u_full, [], False, cfg,
+        conn, "2026-12-04", u_full, [], False, cfg_bear_opt,
         etf_plan=plan_40k, stage="final", surge_candidates=[],
     )
     assert len(fwd_tomorrow["active_positions"]) == 1
     assert {"006208", "00631L"} <= {h["code"] for h in fwd_tomorrow["etf_holdings"]}
     assert fwd_tomorrow["cash"] >= 0
+
+
+def test_midday_skips_locked_limit_up_and_bear_blocks_surge_by_default(cfg):
+    assert cfg.forward.enable_surge_in_bear is False
+    u = make_backtest_universe(n=160)
+    conn = connect()
+    migrate(conn)
+
+    locked_cand = {
+        "code": "3000", "name": "鎖漲停股", "industry": "半導體",
+        "close": 110.0, "atr14": 3.0, "stop_trigger_price": 102.0,
+        "day_ret": 0.098, "is_locked_limit_up": True, "surge_stage": "LIMIT_UP_MOMENTUM",
+    }
+    pre_cand = {
+        "code": "3001", "name": "起漲卡位股", "industry": "電子",
+        "close": 104.8, "atr14": 3.0, "stop_trigger_price": 98.0,
+        "day_ret": 0.048, "is_locked_limit_up": False, "surge_stage": "PRE_IGNITION",
+    }
+    # 1. Bear market blocks surge auto-entry by default
+    fwd_bear = step_forward_account(
+        conn, "2026-12-08", u, [], False, cfg, stage="midday",
+        surge_candidates=[locked_cand, pre_cand],
+    )
+    assert fwd_bear["active_positions"] == []
+
+    # 2. Bull market midday skips locked limit-up (3000) and fills actionable pre-ignition (3001)
+    fwd_bull = step_forward_account(
+        conn, "2026-12-08", u, [], True, cfg, stage="midday",
+        surge_candidates=[locked_cand, pre_cand],
+    )
+    held_codes = [p["code"] for p in fwd_bull["active_positions"]]
+    assert "3000" not in held_codes
+    assert "3001" in held_codes
 

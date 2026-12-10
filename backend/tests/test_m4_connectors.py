@@ -55,6 +55,9 @@ def test_finmind_price_and_inst_parsers():
 
 
 def test_run_daily_cli_and_telegram_formatter(tmp_path):
+    from datetime import datetime, timedelta, timezone
+
+    tw = timezone(timedelta(hours=8))
     db_file = tmp_path / "stock.db"
     out_file = tmp_path / "snapshot.json"
     snap = execute_daily(mode="mock", stage="final", db_path=db_file, out_path=out_file, notify=False)
@@ -62,17 +65,23 @@ def test_run_daily_cli_and_telegram_formatter(tmp_path):
     assert snap["meta"]["mode"] == "MOCK"
     assert snap["meta"]["stage"] == "final"
 
-    msg = format_daily_telegram_message(snap, stage="final")
+    msg = format_daily_telegram_message(
+        snap, stage="final", now_tw=datetime(2026, 12, 10, 18, 26, tzinfo=tw)
+    )
     assert "18:26 盤後定稿" in msg
     assert "晶創光電" in msg
     assert "🟢 BUY" in msg
     assert "宏達電控" not in msg  # REJECT hidden from push!
     assert "已自動排雷隱藏 1 檔" in msg
 
-    midday_msg = format_daily_telegram_message(snap, stage="midday")
+    midday_msg = format_daily_telegram_message(
+        snap, stage="midday", now_tw=datetime(2026, 12, 10, 12, 51, tzinfo=tw)
+    )
     assert "12:51 盤中尾盤決策" in midday_msg
 
-    morning_msg = format_daily_telegram_message(snap, stage="morning")
+    morning_msg = format_daily_telegram_message(
+        snap, stage="morning", now_tw=datetime(2026, 12, 10, 8, 30, tzinfo=tw)
+    )
     assert "08:30 開盤前掛單小幫手" in morning_msg
     assert "限價單上限" in morning_msg
     assert "006208" in morning_msg and "00631L" in morning_msg

@@ -4,7 +4,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.routing import APIRoute
 
-from quant.api import PaperBuyRequest, PaperCloseRequest, create_app
+from quant.api import PaperBuyRequest, PaperCloseRequest, StopLossNotifyRequest, create_app
 from quant.db import connect, migrate
 from quant.mock import make_backtest_universe
 from quant.snapshot import build_snapshot, export_snapshot_file
@@ -118,3 +118,58 @@ def test_watchlist_updates_and_telegram_push(cfg):
     assert "3000" in morning_msg
     assert "我的自選觀察更新" in daily_msg
     assert "3001" in daily_msg
+
+
+def test_intraday_and_stop_loss_notify_endpoints(cfg, monkeypatch):
+    app = create_app(cfg=cfg)
+    routes = _route_map(app)
+    assert ("GET", "/api/intraday") in routes
+    assert ("POST", "/api/notify/stop-loss") in routes
+
+    # Mock Yahoo 5m fetcher so unit test is offline & deterministic
+    monkeypatch.setattr(
+        "quant.finmind_client.fetch_yahoo_intraday_5m",
+        lambda code, market_type="twse", client=None: [
+            {
+                "date": "2026-12-10",
+                "ts": 1796883900,
+                "label": "09:05",
+                "open": 100.0,
+                "high": 103.5,
+                "low": 99.5,
+                "close": 103.0,
+                "volume": 125000,
+                "vwap": 101.8,
+                "ma5": 103.0,
+                "ma12": 103.0,
+            }
+        ],
+    )
+    res_intra = routes[("GET", "/api/intraday")](codes="3000")
+    assert "3000" in res_intra["items"]
+    assert res_intra["items"]["3000"]["close"] == 103.0
+    assert len(res_intra["items"]["3000"]["bars_5m"]) == 1
+
+    # Mock Telegram sender for stop-loss alert verification
+    sent_msgs: list[str] = []
+    monkeypatch.setattr(
+        "quant.telegram_bot.send_telegram_message",
+        lambda tok, cid, txt: sent_msgs.append(txt) or True,
+    )
+    res_alert = routes[("POST", "/api/notify/stop-loss")](
+        StopLossNotifyRequest(
+            code="3000",
+            name="晶創光電",
+            current_price=94.5,
+            intraday_low=94.0,
+            stop_price=95.0,
+            shares=100,
+            trade_mode="DAY_TRADE",
+            side="LONG",
+            bot_token="mock_tok",
+            chat_id="mock_cid",
+        )
+    )
+    assert res_alert["sent"] is True
+    assert len(sent_msgs) == 1
+    assert "停損觸價警報" in sent_msgs[0] and "現股當沖" in sent_msgs[0]

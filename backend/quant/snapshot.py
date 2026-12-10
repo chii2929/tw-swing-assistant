@@ -381,6 +381,20 @@ def build_snapshot(
         if code in u.prices:
             charts[code] = _df_chart_bars(u.prices[code], tail=60)
 
+    intraday_charts: dict[str, list[dict]] = {}
+    if u.__class__.__name__ == "LiveUniverse" and chart_codes:
+        import httpx
+        from .finmind_client import fetch_yahoo_intraday_5m
+
+        mtypes = getattr(u, "market_type", {}) or {}
+        with httpx.Client(timeout=5.0, headers={"User-Agent": "Mozilla/5.0"}) as http:
+            for code in sorted(chart_codes)[:24]:
+                bars_5m = fetch_yahoo_intraday_5m(
+                    code, market_type=mtypes.get(code, "twse"), client=http
+                )
+                if bars_5m:
+                    intraday_charts[code] = bars_5m
+
     return {
         "meta": {
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -421,6 +435,7 @@ def build_snapshot(
         "paper_journal": build_paper_journal_payload(conn, cfg),
         "stock_directory": directory,
         "charts": charts,
+        "intraday_charts": intraday_charts,
     }
 
 

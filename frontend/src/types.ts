@@ -1,5 +1,7 @@
 export type Verdict = "BUY" | "WATCH" | "REJECT";
 export type Light = "GREEN" | "YELLOW" | "RED" | "GRAY";
+export type TradeMode = "SWING" | "DAY_TRADE";
+export type TradeSide = "LONG" | "SHORT";
 
 export interface ChartBar {
   time: string;
@@ -12,6 +14,20 @@ export interface ChartBar {
   ma10: number | null;
   ma20: number | null;
   ma60: number | null;
+}
+
+export interface IntradayBar {
+  date: string;
+  ts: number;
+  label: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  vwap: number;
+  ma5: number | null;
+  ma12: number | null;
 }
 
 export interface Candidate {
@@ -71,7 +87,9 @@ export interface SurgeRadarItem {
   est_tp20_net_pnl?: number;
   est_tp30_net_pnl?: number;
   surge_score: number;
+  surge_stage?: "PRE_IGNITION" | "LIMIT_UP_MOMENTUM";
   is_near_limit_up: boolean;
+  is_locked_limit_up?: boolean;
 }
 
 export interface NearMiss {
@@ -100,6 +118,8 @@ export interface TradeRecord {
   hold_days: number;
   exit_reason: string;
   note?: string;
+  trade_mode?: TradeMode;
+  side?: TradeSide;
 }
 
 export interface TradeStats {
@@ -352,6 +372,7 @@ export interface Snapshot {
     blind_benchmark?: BlindBenchmarkReport;
   };
   charts: Record<string, ChartBar[]>;
+  intraday_charts?: Record<string, IntradayBar[]>;
   stock_directory?: Record<string, string[]>;
 }
 
@@ -366,11 +387,50 @@ export interface LocalPaperPosition {
   initial_shares: number;
   initial_stop: number;
   current_stop: number;
+  take_profit?: number;
   highest_price: number;
+  lowest_price?: number;
   partial_exit_done: boolean;
   breakeven_done: boolean;
   note: string;
-  session?: "PRE_OPEN" | "MIDDAY";
+  session?: "PRE_OPEN" | "MIDDAY" | "INTRADAY";
+  trade_mode?: TradeMode;
+  side?: TradeSide;
+}
+
+export interface SimPendingOrder {
+  id: string;
+  createdAt: string;
+  targetTradeDate: string;
+  code: string;
+  name: string;
+  industry: string;
+  tradeMode: TradeMode;
+  side: TradeSide;
+  limitPrice: number;
+  stopPrice: number;
+  takeProfitPrice?: number;
+  shares: number;
+  reservedCash: number;
+  status: "PENDING" | "FILLED" | "CANCELLED" | "EXPIRED_GAP";
+  execPrice?: number;
+  execTime?: string;
+  note: string;
+}
+
+export interface StopLossAlertEvent {
+  id: string;
+  triggeredAt: string;
+  code: string;
+  name: string;
+  source: string;
+  tradeMode: TradeMode;
+  side: TradeSide;
+  currentPrice: number;
+  extremePrice: number;
+  stopPrice: number;
+  shares: number;
+  telegramSent: boolean;
 }
 
 export type AllocationMode = "AI_AUTO" | "CUSTOM";
@@ -384,6 +444,7 @@ export interface AppSimPortfolio {
   shares00631L: number;
   avg00631L: number;
   stockPositions: LocalPaperPosition[];
+  pendingOrders?: SimPendingOrder[];
   closedTrades: TradeRecord[];
   logs: string[];
 }

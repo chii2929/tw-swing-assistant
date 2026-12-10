@@ -49,6 +49,19 @@ class PaperCloseRequest(BaseModel):
     note: str = ""
 
 
+class StopLossNotifyRequest(BaseModel):
+    code: str
+    name: str = ""
+    current_price: float
+    intraday_low: Optional[float] = None
+    stop_price: float
+    shares: int = 0
+    trade_mode: str = "SWING"
+    side: str = "LONG"
+    bot_token: Optional[str] = None
+    chat_id: Optional[str] = None
+
+
 def create_app(
     db_path: str = ":memory:",
     universe=None,
@@ -240,6 +253,93 @@ def create_app(
         )
         apply_step_db(conn, pos, StepOutcome(position=None, events=[ev], closed_trades=[tr]))
         return build_paper_journal_payload(conn, app_cfg)
+
+    @app.get("/api/intraday")
+    def get_intraday(codes: str = ""):
+        """Silent 5-minute intraday refresh endpoint (5m K-bars + quote summary, no notifications)."""
+        import httpx
+        from .finmind_client import fetch_yahoo_intraday_5m
+
+        code_list = [c.strip().upper() for c in codes.replace("，", ",").split(",") if c.strip()][:30]
+        mtypes = getattr(u, "market_type", {}) or {}
+        items: dict[str, dict] = {}
+        with httpx.Client(timeout=6.0, headers={"User-Agent": "Mozilla/5.0"}) as http:
+            for code in code_list:
+                bars_5m = fetch_yahoo_intraday_5m(code, market_type=mtypes.get(code, "twse"), client=http)
+                df_d = u.prices.get(code)
+                prev_close = None
+                if df_d is not None and len(df_d) >= 2:
+                    prev_close = round(float(df_d["close"].iloc[-2]), 2)
+                elif df_d is not None and len(df_d) == 1:
+                    prev_close = round(float(df_d["close"].iloc[-1]), 2)
+
+                if bars_5m:
+                    day_open = bars_5m[0]["open"]
+                    day_high = max(b["high"] for b in bars_5m)
+                    day_low = min(b["low"] for b in bars_5m)
+                    last_px = bars_5m[-1]["close"]
+                    day_vol = sum(int(b["volume"]) for b in bars_5m)
+                    ref_prev = prev_close if (prev_close and prev_close > 0) else day_open
+                    chg_pct = round(last_px / ref_prev - 1.0, 4) if ref_prev > 0 else 0.0
+                    items[code] = {
+                        "code": code,
+                        "date": bars_5m[-1]["date"],
+                        "last_time": bars_5m[-1]["label"],
+                        "open": day_open,
+                        "high": day_high,
+                        "low": day_low,
+                        "close": last_px,
+                        "prev_close": ref_prev,
+                        "day_ret": chg_pct,
+                        "volume": day_vol,
+                        "vwap": bars_5m[-1]["vwap"],
+                        "bars_5m": bars_5m,
+                    }
+                elif df_d is not None and not df_d.empty:
+                    last_row = df_d.iloc[-1]
+                    c_px = round(float(last_row["close"]), 2)
+                    ref_prev = prev_close if (prev_close and prev_close > 0) else c_px
+                    items[code] = {
+                        "code": code,
+                        "date": str(df_d.index[-1].date()),
+                        "last_time": "13:30",
+                        "open": round(float(last_row["open"]), 2),
+                        "high": round(float(last_row["high"]), 2),
+                        "low": round(float(last_row["low"]), 2),
+                        "close": c_px,
+                        "prev_close": ref_prev,
+                        "day_ret": round(c_px / ref_prev - 1.0, 4) if ref_prev > 0 else 0.0,
+                        "volume": int(last_row["volume"]),
+                        "vwap": c_px,
+                        "bars_5m": [],
+                    }
+        return {"items": items}
+
+    @app.post("/api/notify/stop-loss")
+    def post_notify_stop_loss(req: StopLossNotifyRequest):
+        """Send Telegram alert ONLY when a tracked/simulated stock touches its stop-loss price."""
+        import os
+        from .run_daily import _load_dotenv_if_present
+        from .telegram_bot import send_telegram_message
+
+        _load_dotenv_if_present()
+        token = (req.bot_token or os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
+        chat_id = (req.chat_id or os.getenv("TELEGRAM_CHAT_ID", "")).strip()
+        mode_lbl = "現股當沖" if req.trade_mode == "DAY_TRADE" else "波段留倉"
+        side_lbl = "放空回補停損" if req.side == "SHORT" else "多單跌破停損"
+        trig_px = req.intraday_low if (req.intraday_low is not None and req.side != "SHORT") else req.current_price
+        sh_txt = f"（持倉/追蹤 {req.shares} 股）" if req.shares > 0 else ""
+        msg = (
+            f"🚨 停損觸價警報｜{req.code} {req.name}{sh_txt}\n"
+            f"• 類型：{mode_lbl} · {side_lbl}\n"
+            f"• 最新價 / 觸發價：{req.current_price:.2f}（盤中極值 {trig_px:.2f}）\n"
+            f"• 設定停損價：{req.stop_price:.2f}\n"
+            f"👉 已觸及防守停損線，請立即檢視並嚴守紀律處理！"
+        )
+        if not token or not chat_id:
+            return {"sent": False, "detail": "未設定 Telegram Token/Chat ID，已由前端發送本機警報", "message": msg}
+        ok = send_telegram_message(token, chat_id, msg)
+        return {"sent": ok, "detail": "已發送 Telegram 停損推播" if ok else "Telegram 推播失敗", "message": msg}
 
     return app
 

@@ -49,6 +49,17 @@ class BreakoutCfg(BaseModel):
     pullback_min_volume_multiple: float = 0.60
 
 
+class SurgeCfg(BaseModel):
+    min_day_ret: float = 0.025
+    pre_ignition_max_ret: float = 0.075
+    locked_limit_up_ret: float = 0.090
+    min_vol_ratio: float = 1.4
+    min_close_pos: float = 0.72
+    min_inst_ratio: float = 0.01
+    max_items: int = 8
+    pre_ignition_slots: int = 4
+
+
 class ScoringCfg(BaseModel):
     weight_revenue: float = 2.0
     weight_ret60: float = 1.0
@@ -167,6 +178,7 @@ class Config(BaseModel):
     trend: TrendCfg
     chip: ChipCfg
     breakout: BreakoutCfg
+    surge: SurgeCfg = SurgeCfg()
     scoring: ScoringCfg = ScoringCfg()
     risk: RiskCfg
     exit: ExitCfg

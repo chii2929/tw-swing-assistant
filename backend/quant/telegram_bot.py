@@ -58,7 +58,14 @@ def format_morning_order_ticket_message(snapshot: dict, now_tw: datetime | None 
         bear_warn = "（⚠️大盤空頭期僅供短線快進快出，嚴守停損）" if not dash["market"]["allow_new_entries"] else ""
         lines.append(f"\n🚀 短線爆量飆股雷達{bear_warn}：")
         for s in surge_list[:4]:
-            lu_tag = "🔥準漲停 " if s.get("is_near_limit_up") else ""
+            if s.get("surge_stage") == "PRE_IGNITION":
+                lu_tag = "🚀起漲卡位 "
+            elif s.get("is_locked_limit_up"):
+                lu_tag = "🔒鎖漲停(隔日限價) "
+            elif s.get("is_near_limit_up"):
+                lu_tag = "🔥漲停延續 "
+            else:
+                lu_tag = ""
             cost_s = f"（約 NT${s['est_cost']:,.0f}）" if "est_cost" in s else ""
             pnl_s = (
                 f"\n    ▸ 扣稅費預估淨賺：漲停({s['limit_up_price']:.2f}) +NT${s['est_lu_net_pnl']:,.0f}｜"
@@ -168,7 +175,14 @@ def format_daily_telegram_message(
         bear_warn = "（⚠️大盤空頭保護期，短線嚴守停損不戀戰）" if mkt["bear"] else ""
         lines.append(f"\n🚀 短線爆量飆股雷達{bear_warn}：")
         for s in surge_list[:5]:
-            lu_tag = "🔥準漲停 " if s.get("is_near_limit_up") else ""
+            if s.get("surge_stage") == "PRE_IGNITION":
+                lu_tag = "🚀起漲卡位 "
+            elif s.get("is_locked_limit_up"):
+                lu_tag = "🔒鎖漲停(隔日限價) "
+            elif s.get("is_near_limit_up"):
+                lu_tag = "🔥漲停延續 "
+            else:
+                lu_tag = ""
             pnl_s = (
                 f"\n    預估實賺：漲停({s['limit_up_price']:.2f}) +NT${s['est_lu_net_pnl']:,.0f}｜"
                 f"+20%({s['tp20_price']:.2f}) +NT${s['est_tp20_net_pnl']:,.0f}｜"

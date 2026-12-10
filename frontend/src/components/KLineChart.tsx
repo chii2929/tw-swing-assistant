@@ -1,20 +1,52 @@
-import { useEffect, useRef } from "react";
-import { ColorType, createChart, LineStyle } from "lightweight-charts";
-import { ChartBar } from "../types";
+import { useEffect, useRef, useState } from "react";
+import { ColorType, createChart, LineStyle, UTCTimestamp } from "lightweight-charts";
+import { ChartBar, IntradayBar } from "../types";
 
 interface Props {
   bars: ChartBar[];
+  intradayBars?: IntradayBar[];
+  defaultView?: "daily" | "intraday";
   stopPrice?: number;
+  entryPrice?: number;
+  targetPrice?: number;
   height?: number;
 }
 
-export function KLineChart({ bars, stopPrice, height = 230 }: Props) {
+export function KLineChart({
+  bars,
+  intradayBars,
+  defaultView = "daily",
+  stopPrice,
+  entryPrice,
+  targetPrice,
+  height = 230,
+}: Props) {
+  const hasIntra = Boolean(intradayBars && intradayBars.length > 0);
+  const [view, setView] = useState<"daily" | "intraday">(
+    defaultView === "intraday" && hasIntra ? "intraday" : "daily"
+  );
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const latestDate = bars.length > 0 ? bars[bars.length - 1].time : "";
+
+  useEffect(() => {
+    if (defaultView === "intraday" && hasIntra) {
+      setView("intraday");
+    } else if (view === "intraday" && !hasIntra) {
+      setView("daily");
+    }
+  }, [hasIntra, defaultView]);
+
+  const isIntra = view === "intraday" && hasIntra;
+  const latestDate = isIntra
+    ? `${intradayBars![intradayBars!.length - 1].date} ${intradayBars![intradayBars!.length - 1].label}`
+    : bars.length > 0
+    ? bars[bars.length - 1].time
+    : "";
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || bars.length === 0) return;
+    if (!el) return;
+    if (!isIntra && bars.length === 0) return;
+    if (isIntra && (!intradayBars || intradayBars.length === 0)) return;
 
     const chart = createChart(el, {
       width: el.clientWidth,
@@ -37,9 +69,16 @@ export function KLineChart({ bars, stopPrice, height = 230 }: Props) {
       },
       timeScale: {
         borderColor: "#1e293b",
+        timeVisible: isIntra,
+        secondsVisible: false,
         tickMarkFormatter: (time: unknown) => {
+          if (isIntra && typeof time === "number") {
+            const dt = new Date(time * 1000);
+            const hh = String(dt.getUTCHours()).padStart(2, "0");
+            const mm = String(dt.getUTCMinutes()).padStart(2, "0");
+            return `${hh}:${mm}`;
+          }
           if (typeof time === "string") {
-            // "YYYY-MM-DD" -> always show Taiwan unambiguous "MM/DD" (e.g. "12/03", never "12/26" month/year)
             const parts = time.split("-");
             if (parts.length === 3) return `${parts[1]}/${parts[2]}`;
             return time;
@@ -63,39 +102,111 @@ export function KLineChart({ bars, stopPrice, height = 230 }: Props) {
       wickDownColor: "#22c55e",
     });
 
-    candleSeries.setData(
-      bars.map((b) => ({
-        time: b.time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      }))
-    );
+    if (isIntra && intradayBars) {
+      // Deduplicate and sort strictly ascending timestamps for lightweight-charts
+      const seen = new Set<number>();
+      const cleanIntra = [...intradayBars]
+        .sort((a, b) => a.ts - b.ts)
+        .filter((b) => {
+          if (seen.has(b.ts)) return false;
+          seen.add(b.ts);
+          return true;
+        });
 
-    const ma20Series = chart.addLineSeries({
-      color: "#f59e0b",
-      lineWidth: 2,
-      priceLineVisible: false,
-      lastValueVisible: false,
-    });
-    ma20Series.setData(
-      bars
-        .filter((b) => b.ma20 !== null)
-        .map((b) => ({ time: b.time, value: b.ma20 as number }))
-    );
+      candleSeries.setData(
+        cleanIntra.map((b) => ({
+          time: b.ts as UTCTimestamp,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        }))
+      );
 
-    const ma60Series = chart.addLineSeries({
-      color: "#38bdf8",
-      lineWidth: 2,
-      priceLineVisible: false,
-      lastValueVisible: false,
-    });
-    ma60Series.setData(
-      bars
-        .filter((b) => b.ma60 !== null)
-        .map((b) => ({ time: b.time, value: b.ma60 as number }))
-    );
+      const vwapSeries = chart.addLineSeries({
+        color: "#f59e0b",
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      vwapSeries.setData(
+        cleanIntra.map((b) => ({
+          time: b.ts as UTCTimestamp,
+          value: b.vwap,
+        }))
+      );
+
+      const ma12Series = chart.addLineSeries({
+        color: "#38bdf8",
+        lineWidth: 1,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      ma12Series.setData(
+        cleanIntra
+          .filter((b) => b.ma12 !== null)
+          .map((b) => ({
+            time: b.ts as UTCTimestamp,
+            value: b.ma12 as number,
+          }))
+      );
+    } else {
+      candleSeries.setData(
+        bars.map((b) => ({
+          time: b.time,
+          open: b.open,
+          high: b.high,
+          low: b.low,
+          close: b.close,
+        }))
+      );
+
+      const ma20Series = chart.addLineSeries({
+        color: "#f59e0b",
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      ma20Series.setData(
+        bars
+          .filter((b) => b.ma20 !== null)
+          .map((b) => ({ time: b.time, value: b.ma20 as number }))
+      );
+
+      const ma60Series = chart.addLineSeries({
+        color: "#38bdf8",
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      ma60Series.setData(
+        bars
+          .filter((b) => b.ma60 !== null)
+          .map((b) => ({ time: b.time, value: b.ma60 as number }))
+      );
+    }
+
+    if (entryPrice && entryPrice > 0) {
+      candleSeries.createPriceLine({
+        price: entryPrice,
+        color: "#f59e0b",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: "參考買價",
+      });
+    }
+
+    if (targetPrice && targetPrice > 0) {
+      candleSeries.createPriceLine({
+        price: targetPrice,
+        color: "#ef4444",
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: "目標停利",
+      });
+    }
 
     if (stopPrice && stopPrice > 0) {
       candleSeries.createPriceLine({
@@ -120,15 +231,55 @@ export function KLineChart({ bars, stopPrice, height = 230 }: Props) {
       window.removeEventListener("resize", onResize);
       chart.remove();
     };
-  }, [bars, stopPrice, height]);
+  }, [bars, intradayBars, isIntra, stopPrice, entryPrice, targetPrice, height]);
 
   return (
     <div className="rounded-xl border border-slate-800 bg-[#0b1120] p-2">
-      <div className="mb-1.5 flex items-center justify-between text-[11px] text-slate-400 px-1">
-        <span>還原日 K（紅漲綠跌{latestDate ? ` · 最新 ${latestDate}` : ""}）</span>
-        <span className="flex items-center gap-3">
-          <span className="text-amber-400">━ 20MA</span>
-          <span className="text-sky-400">━ 60MA</span>
+      <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 px-1">
+        <div className="flex items-center gap-2">
+          {hasIntra && (
+            <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-[10.5px]">
+              <button
+                type="button"
+                onClick={() => setView("intraday")}
+                className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                  isIntra
+                    ? "bg-amber-500 text-slate-950"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                ⚡ 盤中 5分K
+              </button>
+              <button
+                type="button"
+                onClick={() => setView("daily")}
+                className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                  !isIntra
+                    ? "bg-red-500 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                📅 還原日K
+              </button>
+            </div>
+          )}
+          <span>
+            {isIntra ? "盤中 5 分鐘 K 棒" : "還原日 K"}
+            {latestDate ? ` · 最新 ${latestDate}` : ""}
+          </span>
+        </div>
+        <span className="flex items-center gap-2.5">
+          {isIntra ? (
+            <>
+              <span className="text-amber-400">━ 均價線(VWAP)</span>
+              <span className="text-sky-400">━ 60分MA</span>
+            </>
+          ) : (
+            <>
+              <span className="text-amber-400">━ 20MA</span>
+              <span className="text-sky-400">━ 60MA</span>
+            </>
+          )}
           {stopPrice ? <span className="text-emerald-400">┄ 停損線</span> : null}
         </span>
       </div>
