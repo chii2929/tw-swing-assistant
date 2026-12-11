@@ -208,7 +208,9 @@ def parse_price_frame(raw_df: pd.DataFrame, div_df: Optional[pd.DataFrame] = Non
     # strictly within visible df.index (zero lookahead). Taiwan daily limit is +-10%, so an overnight
     # jump >= 1.8x or <= 0.55x on adjusted price is an unrecorded split/reverse-split discontinuity.
     if len(adj) >= 2:
-        ratios = adj["open"] / adj["close"].shift(1)
+        prev_close = adj["close"].shift(1)
+        valid_prev = prev_close > 0
+        ratios = (adj["open"] / prev_close).where(valid_prev)
         jump_dates = adj.index[(ratios >= 1.8) | (ratios <= 0.55)]
         if len(jump_dates) > 0:
             split_factor = pd.Series(1.0, index=adj.index)
@@ -216,7 +218,12 @@ def parse_price_frame(raw_df: pd.DataFrame, div_df: Optional[pd.DataFrame] = Non
                 prev_mask = adj.index < j_dt
                 if not prev_mask.any():
                     continue
-                r_val = float(adj.loc[j_dt, "open"]) / float(adj.loc[prev_mask, "close"].iloc[-1])
+                prev_c = float(adj.loc[prev_mask, "close"].iloc[-1])
+                if prev_c <= 0:
+                    continue
+                r_val = float(adj.loc[j_dt, "open"]) / prev_c
+                if r_val <= 0:
+                    continue
                 # Snap near-integer split/reverse-split ratios (e.g. 7.04 -> 7.0, 1/22.5 -> 1/22)
                 if r_val >= 1.8:
                     clean_r = round(r_val) if abs(r_val - round(r_val)) / r_val < 0.08 else r_val
@@ -457,7 +464,8 @@ def fetch_live_universe(
         except Exception:
             pass
 
-        all_info_by_id = info_df.drop_duplicates("stock_id").set_index(info_df["stock_id"].astype(str))
+        dedup_info = info_df.drop_duplicates("stock_id")
+        all_info_by_id = dedup_info.set_index(dedup_info["stock_id"].astype(str))
         eq_df = info_df[info_df["stock_id"].astype(str).str.match(EQUITY_CODE_RE)].drop_duplicates("stock_id")
         if "type" in eq_df.columns:
             eq_df = eq_df[eq_df["type"].astype(str).str.lower().isin(["twse", "tpex"])]
