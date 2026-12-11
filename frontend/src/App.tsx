@@ -1406,45 +1406,49 @@ export default function App() {
   return (
     <div className="min-h-screen bg-bgDeep text-slate-100 pb-safe">
       {toast && (
-        <div className="fixed top-4 left-1/2 z-50 -translate-x-1/2 rounded-full border border-slate-700 bg-slate-900/95 px-4 py-2 text-xs font-medium text-amber-300 shadow-xl backdrop-blur">
+        <div className="fixed toast-safe left-1/2 z-50 -translate-x-1/2 max-w-[92vw] rounded-full border border-slate-700 bg-slate-900/95 px-4 py-2 text-xs font-medium text-amber-300 shadow-xl backdrop-blur text-center">
           {toast}
         </div>
       )}
 
-      {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-bgDeep/90 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
-          <div>
+      {/* Header (iOS Dynamic Island / Notch Safe-Area Aware + Mobile-Friendly Touch Targets) */}
+      <header className="sticky top-0 z-30 pt-safe border-b border-slate-800/80 bg-bgDeep/95 backdrop-blur">
+        <div className="mx-auto flex max-w-5xl flex-col gap-2 px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-4 sm:py-3">
+          <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-red-500/20 text-red-400">
+              <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-red-500/20 text-red-400">
                 <TrendingUp className="h-4 w-4" />
               </span>
-              <h1 className="text-base font-bold tracking-tight sm:text-lg">
+              <h1 className="truncate text-sm font-bold tracking-tight sm:text-lg">
                 AI 台股私人波段＆ETF 助理
               </h1>
-              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+              <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
                 {snap.meta.mode ?? "MOCK"}
               </span>
             </div>
-            <p className="mt-0.5 text-[11px] text-slate-400">
-              資料日 {snap.meta.trade_date} · 08:23 盤前 / 盤中每小時掃描 / 18:26 盤後
+            <p className="mt-0.5 truncate text-[11px] text-slate-400">
+              資料日 {snap.meta.trade_date} · 08:23 盤前 / 盤中掃描 / 18:26 盤後
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-3 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
             <button
+              type="button"
               onClick={() => setSyncModalOpen(true)}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+              className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition active:scale-95 sm:min-h-0 sm:rounded-full sm:py-1 ${
                 googleSession
                   ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
-                  : "border-slate-700 bg-panel text-slate-300 hover:border-sky-400 hover:text-sky-300"
+                  : "border-slate-700 bg-panel text-slate-200 hover:border-sky-400 hover:text-sky-300"
               }`}
             >
-              <Cloud className="h-3 w-3" />
-              {googleSession ? googleSession.email.split("@")[0] : "Gmail同步"}
+              <Cloud className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {googleSession ? googleSession.email.split("@")[0] : "Gmail同步"}
+              </span>
             </button>
             <button
+              type="button"
               onClick={() => setTab("live")}
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+              className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition active:scale-95 sm:min-h-0 sm:rounded-full sm:py-1 ${
                 stopAlerts.length > 0
                   ? "border-red-500 bg-red-500/20 text-red-300 animate-pulse"
                   : tab === "live"
@@ -1452,16 +1456,19 @@ export default function App() {
                   : "border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20"
               }`}
             >
-              <Radio className="h-3 w-3" />
-              {stopAlerts.length > 0 ? `🚨 停損警報(${stopAlerts.length})` : "盤中5分盯盤"}
+              <Radio className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {stopAlerts.length > 0 ? `警報(${stopAlerts.length})` : "盤中盯盤"}
+              </span>
             </button>
             <button
+              type="button"
               onClick={refreshSnapshotNow}
               disabled={refreshingSnap}
-              className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+              className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25 active:scale-95 disabled:opacity-50 sm:min-h-0 sm:rounded-full sm:py-1"
             >
-              <RefreshCw className={`h-3 w-3 ${refreshingSnap ? "animate-spin" : ""}`} />
-              {refreshingSnap ? "同步中" : "即時刷新"}
+              <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${refreshingSnap ? "animate-spin" : ""}`} />
+              <span className="truncate">{refreshingSnap ? "同步中" : "即時刷新"}</span>
             </button>
             <span className="hidden sm:inline-block rounded-full border border-slate-700 bg-panel px-2.5 py-1 text-[11px] font-medium text-slate-200">
               {fwd.defense.label}

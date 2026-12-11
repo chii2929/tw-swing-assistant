@@ -143,6 +143,8 @@ jobs:
       - name: Build Frontend iPhone PWA
         if: steps.stage_calc.outputs.skip != 'true'
         working-directory: frontend
+        env:
+          VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID || '' }}
         run: |
           npm ci
           npm run build

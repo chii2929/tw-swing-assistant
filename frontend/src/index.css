@@ -14,10 +14,25 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.toast-safe {
+  top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+}
+
 .pb-safe {
-  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 4.75rem);
+  padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 5rem);
 }
 
 .nav-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+button,
+a,
+select,
+input {
+  touch-action: manipulation;
 }
