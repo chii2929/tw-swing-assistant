@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -44,6 +44,9 @@ import {
   fetchCloudBackup,
   getDefaultGoogleClientId,
   GoogleUserSession,
+  isSessionTokenValid,
+  loadSavedGoogleSession,
+  mergePortfolioData,
   saveLocalGoogleClientId,
   signInWithGmail,
   signOutGmail,
@@ -219,6 +222,7 @@ export default function App() {
         telegramBotToken: loaded.telegramBotToken || "",
         telegramChatId: loaded.telegramChatId || "",
       });
+      setPaperLoaded(true);
     });
     (async () => {
       try {
@@ -254,15 +258,24 @@ export default function App() {
   const [journalSubTab, setJournalSubTab] = useState<"ledger" | "etf_plan" | "dividends">("ledger");
   const [surgePreIgnitionOnly, setSurgePreIgnitionOnly] = useState(false);
 
-  // Gmail / Google Drive Cross-Device Cloud Sync state
+  // Gmail / Google Drive Cross-Device Cloud Sync state (persisted in localStorage across restarts!)
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [googleClientId, setGoogleClientId] = useState(() => getDefaultGoogleClientId());
-  const [googleSession, setGoogleSession] = useState<GoogleUserSession | null>(null);
+  const [googleSession, setGoogleSession] = useState<GoogleUserSession | null>(() =>
+    loadSavedGoogleSession()
+  );
   const [autoCloudSync, setAutoCloudSync] = useState(true);
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const [cloudFileId, setCloudFileId] = useState<string | undefined>(undefined);
   const [cloudModifiedAt, setCloudModifiedAt] = useState("");
   const [lastSyncedAt, setLastSyncedAt] = useState("");
+  const [paperLoaded, setPaperLoaded] = useState(false);
+  const paperRef = useRef<PaperPortfolioData>(paper);
+  const autoSyncedOnBootRef = useRef(false);
+
+  useEffect(() => {
+    paperRef.current = paper;
+  }, [paper]);
 
   // Universal Quick Sim Order Modal (with Day-Trade, Auto Buy/Sell & Stop Advice, Custom Shares, Next-Day Pending)
   const [quickOrderModal, setQuickOrderModal] = useState<{
@@ -365,8 +378,69 @@ export default function App() {
     }
   };
 
+  const syncBidirectionalWithSession = async (
+    sess: GoogleUserSession,
+    cid: string,
+    silentToast = false
+  ) => {
+    const latestLocal = { ...paperRef.current, googleClientId: cid };
+    const backup = await fetchCloudBackup(sess.accessToken);
+    if (backup) {
+      setCloudFileId(backup.fileId);
+      setCloudModifiedAt(backup.modifiedTime);
+      const merged = mergePortfolioData(latestLocal, backup.data);
+      await updatePaper(merged, true);
+      const up = await uploadCloudBackup(sess.accessToken, merged, backup.fileId);
+      setCloudFileId(up.fileId);
+      setCloudModifiedAt(up.modifiedTime);
+      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      if (!silentToast) {
+        notify(
+          `已完成雙向合併同步（帳本 ${merged.ledger?.length ?? 0} 筆 · 自選 ${
+            merged.watchlist?.length ?? 0
+          } 檔 · 模擬倉 ${merged.appSim?.stockPositions.length ?? 0} 檔）！`
+        );
+      }
+    } else {
+      const up = await uploadCloudBackup(sess.accessToken, latestLocal);
+      setCloudFileId(up.fileId);
+      setCloudModifiedAt(up.modifiedTime);
+      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      if (!silentToast) {
+        notify(`已登入 ${sess.email} 並建立首份跨裝置雲端同步備份！`);
+      }
+    }
+  };
+
+  // Auto-restore persistent Gmail session & silently sync on app startup (no re-login needed!)
+  useEffect(() => {
+    if (!paperLoaded || autoSyncedOnBootRef.current) return;
+    const saved = googleSession;
+    const cid = (googleClientId || paperRef.current.googleClientId || "").trim();
+    if (!saved || !cid) return;
+    autoSyncedOnBootRef.current = true;
+
+    (async () => {
+      try {
+        if (isSessionTokenValid(saved)) {
+          await syncBidirectionalWithSession(saved, cid, true);
+        } else {
+          // Attempt silent token renewal without popup using remembered Gmail hint
+          const renewed = await signInWithGmail(cid, {
+            silent: true,
+            loginHint: saved.email,
+          });
+          setGoogleSession(renewed);
+          await syncBidirectionalWithSession(renewed, cid, true);
+        }
+      } catch {
+        // Silent refresh blocked by browser or token expired; remembered email stays shown for 1-tap renew
+      }
+    })();
+  }, [paperLoaded]);
+
   const handleGmailSignIn = async () => {
-    const cid = (googleClientId || paper.googleClientId || "").trim();
+    const cid = (googleClientId || paperRef.current.googleClientId || "").trim();
     if (!cid) {
       notify("請先貼上 Google OAuth Client ID（可點上方「如何免費取得」3 步驟）");
       return;
@@ -374,42 +448,12 @@ export default function App() {
     setCloudSyncing(true);
     try {
       saveLocalGoogleClientId(cid);
-      const sess = await signInWithGmail(cid);
+      const sess = await signInWithGmail(cid, {
+        silent: false,
+        loginHint: googleSession?.email,
+      });
       setGoogleSession(sess);
-      const backup = await fetchCloudBackup(sess.accessToken);
-      if (backup) {
-        setCloudFileId(backup.fileId);
-        setCloudModifiedAt(backup.modifiedTime);
-        const cloudTs = backup.data.updatedAt || backup.modifiedTime || "";
-        const localTs = paper.updatedAt || "";
-        const localIsEmpty =
-          (paper.ledger?.length ?? 0) === 0 &&
-          (paper.watchlist?.length ?? 0) === 0 &&
-          (paper.appSim?.stockPositions.length ?? 0) === 0;
-        if (localIsEmpty || (cloudTs && (!localTs || cloudTs > localTs))) {
-          const merged: PaperPortfolioData = {
-            ...paper,
-            ...backup.data,
-            googleClientId: cid,
-            settings: { ...DEFAULT_USER_SETTINGS, ...(backup.data.settings || {}) },
-          };
-          await updatePaper(merged, true);
-          setLastSyncedAt(new Date().toTimeString().slice(0, 8));
-          notify(`已登入 ${sess.email} 並自動從雲端同步最新追蹤進度！`);
-        } else {
-          const res = await uploadCloudBackup(sess.accessToken, { ...paper, googleClientId: cid }, backup.fileId);
-          setCloudFileId(res.fileId);
-          setCloudModifiedAt(res.modifiedTime);
-          setLastSyncedAt(new Date().toTimeString().slice(0, 8));
-          notify(`已登入 ${sess.email} 並將本機最新進度同步至雲端！`);
-        }
-      } else {
-        const res = await uploadCloudBackup(sess.accessToken, { ...paper, googleClientId: cid });
-        setCloudFileId(res.fileId);
-        setCloudModifiedAt(res.modifiedTime);
-        setLastSyncedAt(new Date().toTimeString().slice(0, 8));
-        notify(`已登入 ${sess.email} 並建立首份跨裝置雲端同步備份！`);
-      }
+      await syncBidirectionalWithSession(sess, cid, false);
     } catch (e) {
       notify(e instanceof Error ? e.message : "Gmail 登入或同步失敗");
     } finally {
@@ -418,43 +462,57 @@ export default function App() {
   };
 
   const handlePushCloud = async () => {
-    if (!googleSession) return;
+    const cid = (googleClientId || paperRef.current.googleClientId || "").trim();
+    let sess = googleSession;
+    if (!sess) return;
     setCloudSyncing(true);
     try {
-      const res = await uploadCloudBackup(googleSession.accessToken, paper, cloudFileId);
+      if (!isSessionTokenValid(sess) && cid) {
+        sess = await signInWithGmail(cid, { silent: false, loginHint: sess.email });
+        setGoogleSession(sess);
+      }
+      const res = await uploadCloudBackup(sess.accessToken, paperRef.current, cloudFileId);
       setCloudFileId(res.fileId);
       setCloudModifiedAt(res.modifiedTime);
       setLastSyncedAt(new Date().toTimeString().slice(0, 8));
-      notify("已將本機進度上傳至 Gmail 雲端！");
+      notify("已將本機全部進度上傳至 Gmail 雲端！");
     } catch (e) {
-      notify(e instanceof Error ? e.message : "上傳雲端失敗，請重新登入 Gmail");
+      notify(e instanceof Error ? e.message : "上傳雲端失敗，請點一鍵續期");
     } finally {
       setCloudSyncing(false);
     }
   };
 
   const handlePullCloud = async () => {
-    if (!googleSession) return;
+    const cid = (googleClientId || paperRef.current.googleClientId || "").trim();
+    let sess = googleSession;
+    if (!sess) return;
     setCloudSyncing(true);
     try {
-      const backup = await fetchCloudBackup(googleSession.accessToken);
+      if (!isSessionTokenValid(sess) && cid) {
+        sess = await signInWithGmail(cid, { silent: false, loginHint: sess.email });
+        setGoogleSession(sess);
+      }
+      const backup = await fetchCloudBackup(sess.accessToken);
       if (!backup) {
         notify("雲端尚無備份檔，請先點擊「上傳本機到雲端」");
         return;
       }
       setCloudFileId(backup.fileId);
       setCloudModifiedAt(backup.modifiedTime);
-      await updatePaper(
-        {
-          ...paper,
-          ...backup.data,
-          googleClientId: googleClientId || paper.googleClientId,
-          settings: { ...DEFAULT_USER_SETTINGS, ...(backup.data.settings || {}) },
-        },
-        true
-      );
+      const restored: PaperPortfolioData = {
+        ...paperRef.current,
+        ...backup.data,
+        googleClientId: cid || backup.data.googleClientId,
+        settings: { ...DEFAULT_USER_SETTINGS, ...(backup.data.settings || {}) },
+      };
+      await updatePaper(restored, true);
       setLastSyncedAt(new Date().toTimeString().slice(0, 8));
-      notify("已從 Gmail 雲端還原最新追蹤進度！");
+      notify(
+        `已從雲端完整還原（帳本 ${restored.ledger?.length ?? 0} 筆 · 自選 ${
+          restored.watchlist?.length ?? 0
+        } 檔 · 模擬倉 ${restored.appSim?.stockPositions.length ?? 0} 檔）！`
+      );
     } catch (e) {
       notify(e instanceof Error ? e.message : "從雲端還原失敗");
     } finally {
@@ -1027,17 +1085,23 @@ export default function App() {
           }
         }
 
-        const nextAiDt: AiDayTradeSimState = {
-          ...curAiDt,
-          cash: dtCash,
-          positions: dtPositions,
-          closedTrades: dtClosed.slice(0, 60),
-          logs: dtLogs.slice(0, 30),
-          lastScanAt: `${sess.todayTw} ${nowStr}`,
-        };
-        await updatePaper({ ...paper, aiDayTradeSim: nextAiDt });
-        if (forceAiDayTrade) {
-          notify(`AI 當沖掃描完成！目前持有 ${dtPositions.length} 檔當沖部位`);
+        const dtChanged =
+          dtPositions.length !== curAiDt.positions.length ||
+          dtClosed.length !== curAiDt.closedTrades.length ||
+          dtCash !== curAiDt.cash;
+        if (dtChanged || forceAiDayTrade) {
+          const nextAiDt: AiDayTradeSimState = {
+            ...curAiDt,
+            cash: dtCash,
+            positions: dtPositions,
+            closedTrades: dtClosed.slice(0, 60),
+            logs: dtLogs.slice(0, 30),
+            lastScanAt: `${sess.todayTw} ${nowStr}`,
+          };
+          await updatePaper({ ...paperRef.current, aiDayTradeSim: nextAiDt });
+          if (forceAiDayTrade) {
+            notify(`AI 當沖掃描完成！目前持有 ${dtPositions.length} 檔當沖部位`);
+          }
         }
       }
     } finally {
@@ -3353,12 +3417,19 @@ export default function App() {
         open={syncModalOpen}
         onClose={() => setSyncModalOpen(false)}
         session={googleSession}
+        tokenValid={isSessionTokenValid(googleSession)}
         clientId={googleClientId}
         autoSync={autoCloudSync}
         syncing={cloudSyncing}
         lastSyncedAt={lastSyncedAt}
         cloudModifiedAt={cloudModifiedAt}
         localUpdatedAt={paper.updatedAt}
+        syncCounts={{
+          ledger: paper.ledger?.length ?? 0,
+          watchlist: paper.watchlist?.length ?? 0,
+          simPositions: paper.appSim?.stockPositions.length ?? 0,
+          simPending: (paper.appSim?.pendingOrders ?? []).filter((o) => o.status === "PENDING").length,
+        }}
         onChangeClientId={(nextCid) => {
           setGoogleClientId(nextCid);
           saveLocalGoogleClientId(nextCid);

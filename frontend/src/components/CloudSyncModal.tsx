@@ -14,12 +14,19 @@ interface Props {
   open: boolean;
   onClose: () => void;
   session: GoogleUserSession | null;
+  tokenValid: boolean;
   clientId: string;
   autoSync: boolean;
   syncing: boolean;
   lastSyncedAt: string;
   cloudModifiedAt: string;
   localUpdatedAt?: string;
+  syncCounts: {
+    ledger: number;
+    watchlist: number;
+    simPositions: number;
+    simPending: number;
+  };
   onChangeClientId: (next: string) => void;
   onToggleAutoSync: () => void;
   onSignIn: () => void;
@@ -32,12 +39,14 @@ export function CloudSyncModal({
   open,
   onClose,
   session,
+  tokenValid,
   clientId,
   autoSync,
   syncing,
   lastSyncedAt,
   cloudModifiedAt,
   localUpdatedAt,
+  syncCounts,
   onChangeClientId,
   onToggleAutoSync,
   onSignIn,
@@ -169,6 +178,30 @@ export function CloudSyncModal({
                 <LogOut className="h-3 w-3" /> 登出
               </button>
             </div>
+
+            <div className="rounded-xl bg-panelSoft px-3 py-2 text-[11px] text-slate-300">
+              📦 同步項目：真實帳本 <strong>{syncCounts.ledger}</strong> 筆 · 自選{" "}
+              <strong>{syncCounts.watchlist}</strong> 檔 · 模擬持倉{" "}
+              <strong>{syncCounts.simPositions}</strong> 檔 · 預約單{" "}
+              <strong>{syncCounts.simPending}</strong> 筆（含資金設定與金鑰）
+            </div>
+
+            {!tokenValid && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-2 text-[11px] text-amber-200">
+                <div>
+                  ⏰ Google 存取權杖每 1 小時到期（為 Google 安全規範）；已記住你的帳號{" "}
+                  <strong>{session.email}</strong>，點下方一鍵快速續期並雙向合併同步！
+                </div>
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={onSignIn}
+                  className="w-full rounded-lg bg-amber-500 py-1.5 font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                >
+                  {syncing ? "續期同步中…" : "🔄 一鍵快速續期並同步"}
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2 text-[11px]">
               <div className="rounded-xl bg-panelSoft p-2.5">

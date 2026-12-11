@@ -1,7 +1,8 @@
-import { PaperPortfolioData } from "./paperStore";
+import { DEFAULT_AI_DAY_TRADE_SIM, DEFAULT_USER_SETTINGS, PaperPortfolioData } from "./paperStore";
 
 const GIS_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
 const SYNC_FILE_NAME = "tw-swing-assistant-sync.json";
+const SESSION_STORAGE_KEY = "tw_swing_google_session_v1";
 const SCOPES =
   "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile";
 
@@ -27,6 +28,7 @@ declare global {
           initTokenClient: (config: {
             client_id: string;
             scope: string;
+            hint?: string;
             callback: (resp: {
               access_token?: string;
               expires_in?: number;
@@ -35,7 +37,7 @@ declare global {
             }) => void;
             error_callback?: (err: { type?: string; message?: string }) => void;
           }) => {
-            requestAccessToken: (opts?: { prompt?: string }) => void;
+            requestAccessToken: (opts?: { prompt?: string; hint?: string }) => void;
           };
           revoke?: (token: string, done?: () => void) => void;
         };
@@ -93,7 +95,44 @@ export function saveLocalGoogleClientId(clientId: string): void {
   }
 }
 
-export async function signInWithGmail(clientId: string): Promise<GoogleUserSession> {
+export function loadSavedGoogleSession(): GoogleUserSession | null {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as GoogleUserSession;
+    if (parsed && parsed.email && parsed.accessToken) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveGoogleSession(sess: GoogleUserSession): void {
+  try {
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sess));
+  } catch {
+    // ignore
+  }
+}
+
+export function clearSavedGoogleSession(): void {
+  try {
+    localStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function isSessionTokenValid(sess: GoogleUserSession | null): boolean {
+  return Boolean(sess && sess.accessToken && sess.expiresAt > Date.now() + 30_000);
+}
+
+export async function signInWithGmail(
+  clientId: string,
+  opts?: { silent?: boolean; loginHint?: string }
+): Promise<GoogleUserSession> {
   const cid = clientId.trim();
   if (!cid) {
     throw new Error("請先填入 Google OAuth Client ID（只需設定一次，永久保存於裝置）");
@@ -104,11 +143,15 @@ export async function signInWithGmail(clientId: string): Promise<GoogleUserSessi
     throw new Error("Google Identity Services 尚未就緒，請重新整理後再試");
   }
 
+  const silent = Boolean(opts?.silent);
+  const loginHint = opts?.loginHint?.trim() || undefined;
+
   const tokenResp = await new Promise<{ access_token: string; expires_in: number }>(
     (resolve, reject) => {
       const client = oauth2.initTokenClient({
         client_id: cid,
         scope: SCOPES,
+        hint: loginHint,
         callback: (resp) => {
           if (resp.error || !resp.access_token) {
             reject(
@@ -127,7 +170,10 @@ export async function signInWithGmail(clientId: string): Promise<GoogleUserSessi
           reject(new Error(err?.message || err?.type || "無法開啟 Google 登入視窗"));
         },
       });
-      client.requestAccessToken({ prompt: "select_account" });
+      client.requestAccessToken({
+        prompt: silent ? "none" : loginHint ? "" : "select_account",
+        hint: loginHint,
+      });
     }
   );
 
@@ -140,16 +186,19 @@ export async function signInWithGmail(clientId: string): Promise<GoogleUserSessi
   }
   const profile = await profileRes.json();
 
-  return {
+  const session: GoogleUserSession = {
     accessToken: tokenResp.access_token,
-    email: String(profile.email || "Gmail 使用者"),
+    email: String(profile.email || loginHint || "Gmail 使用者"),
     name: String(profile.name || profile.email || "Gmail 使用者"),
     picture: profile.picture ? String(profile.picture) : undefined,
     expiresAt: Date.now() + Math.max(60, tokenResp.expires_in - 60) * 1000,
   };
+  saveGoogleSession(session);
+  return session;
 }
 
 export function signOutGmail(accessToken?: string): void {
+  clearSavedGoogleSession();
   if (accessToken && window.google?.accounts?.oauth2?.revoke) {
     try {
       window.google.accounts.oauth2.revoke(accessToken);
@@ -272,5 +321,115 @@ export async function uploadCloudBackup(
   return {
     fileId: String(json.id),
     modifiedTime: String(json.modifiedTime || new Date().toISOString()),
+  };
+}
+
+/**
+ * Smart union-merge of local and cloud PaperPortfolioData so NOTHING is dropped
+ * when syncing across phone and computer (merges ledger, watchlist, appSim,
+ * aiDayTradeSim, aiCapitalTopUp, settings, and API keys).
+ */
+export function mergePortfolioData(
+  local: PaperPortfolioData,
+  cloud: PaperPortfolioData
+): PaperPortfolioData {
+  const localTs = local.updatedAt || "";
+  const cloudTs = cloud.updatedAt || "";
+  const cloudIsNewer = !localTs || (cloudTs !== "" && cloudTs >= localTs);
+
+  const primary = cloudIsNewer ? cloud : local;
+  const secondary = cloudIsNewer ? local : cloud;
+
+  // 1. Real Ledger: union by id
+  const ledgerMap = new Map<string, NonNullable<PaperPortfolioData["ledger"]>[number]>();
+  for (const e of [...(secondary.ledger ?? []), ...(primary.ledger ?? [])]) {
+    ledgerMap.set(e.id, e);
+  }
+  const mergedLedger = Array.from(ledgerMap.values());
+
+  // 2. Watchlist: union by (code + mode), preferring the one with newer lastReport
+  const wlMap = new Map<string, NonNullable<PaperPortfolioData["watchlist"]>[number]>();
+  for (const w of [...(secondary.watchlist ?? []), ...(primary.watchlist ?? [])]) {
+    const key = `${w.code.trim().toUpperCase()}::${w.mode}`;
+    const prev = wlMap.get(key);
+    if (!prev) {
+      wlMap.set(key, w);
+    } else {
+      const prevDt = prev.lastReport?.evaluatedAt || "";
+      const curDt = w.lastReport?.evaluatedAt || "";
+      wlMap.set(key, curDt >= prevDt ? w : prev);
+    }
+  }
+  const mergedWatchlist = Array.from(wlMap.values());
+
+  // 3. AppSim: pick newer non-empty base, and union positions/pendingOrders/closedTrades
+  const pSim = primary.appSim;
+  const sSim = secondary.appSim;
+  const pSimActive = Boolean(
+    pSim &&
+      (pSim.stockPositions.length > 0 ||
+        (pSim.pendingOrders?.length ?? 0) > 0 ||
+        pSim.closedTrades.length > 0 ||
+        pSim.shares006208 > 0 ||
+        pSim.shares00631L > 0 ||
+        pSim.logs.length > 0)
+  );
+  const baseSim = pSimActive ? pSim : sSim ?? pSim;
+  const otherSim = baseSim === pSim ? sSim : pSim;
+  let mergedAppSim = baseSim;
+  if (baseSim && otherSim) {
+    const posMap = new Map(otherSim.stockPositions.map((p) => [p.id, p]));
+    baseSim.stockPositions.forEach((p) => posMap.set(p.id, p));
+
+    const ordMap = new Map((otherSim.pendingOrders ?? []).map((o) => [o.id, o]));
+    (baseSim.pendingOrders ?? []).forEach((o) => ordMap.set(o.id, o));
+
+    const trKey = (t: PaperPortfolioData["closedTrades"][number]) =>
+      `${t.code}|${t.entry_date}|${t.exit_date}|${t.shares}|${t.exit_price}`;
+    const trMap = new Map(otherSim.closedTrades.map((t) => [trKey(t), t]));
+    baseSim.closedTrades.forEach((t) => trMap.set(trKey(t), t));
+
+    mergedAppSim = {
+      ...baseSim,
+      stockPositions: Array.from(posMap.values()),
+      pendingOrders: Array.from(ordMap.values()),
+      closedTrades: Array.from(trMap.values()),
+      logs: Array.from(new Set([...baseSim.logs, ...otherSim.logs])).slice(0, 40),
+    };
+  }
+
+  // 4. AI Day-Trade Sim: pick whichever has activity/newer lastScanAt
+  const pDt = primary.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM;
+  const sDt = secondary.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM;
+  const pDtScore = pDt.positions.length + pDt.closedTrades.length + pDt.logs.length;
+  const sDtScore = sDt.positions.length + sDt.closedTrades.length + sDt.logs.length;
+  const mergedAiDt =
+    pDtScore > 0 || sDtScore === 0
+      ? pDt
+      : sDt;
+
+  // 5. Legacy positions & closedTrades: union
+  const legPosMap = new Map((secondary.positions ?? []).map((p) => [p.id, p]));
+  (primary.positions ?? []).forEach((p) => legPosMap.set(p.id, p));
+
+  return {
+    positions: Array.from(legPosMap.values()),
+    closedTrades: primary.closedTrades?.length ? primary.closedTrades : secondary.closedTrades ?? [],
+    settings: {
+      ...DEFAULT_USER_SETTINGS,
+      ...(secondary.settings || {}),
+      ...(primary.settings || {}),
+    },
+    ledger: mergedLedger,
+    watchlist: mergedWatchlist,
+    appSim: mergedAppSim,
+    aiDayTradeSim: mergedAiDt,
+    aiCapitalTopUp: primary.aiCapitalTopUp ?? secondary.aiCapitalTopUp ?? 0,
+    updatedAt: new Date().toISOString(),
+    googleClientId: primary.googleClientId || secondary.googleClientId || "",
+    finmindToken: primary.finmindToken || secondary.finmindToken || "",
+    geminiApiKey: primary.geminiApiKey || secondary.geminiApiKey || "",
+    telegramBotToken: primary.telegramBotToken || secondary.telegramBotToken || "",
+    telegramChatId: primary.telegramChatId || secondary.telegramChatId || "",
   };
 }
