@@ -237,6 +237,7 @@ export default function App() {
   const [aiSimItems, setAiSimItems] = useState<AiIntradaySimItem[]>([]);
   const [aiSimLogs, setAiSimLogs] = useState<string[]>([]);
   const [realLedgerKind, setRealLedgerKind] = useState<"STOCK" | "ETF">("STOCK");
+  const [surgePreIgnitionOnly, setSurgePreIgnitionOnly] = useState(false);
 
   // Universal Quick Sim Order Modal (with Day-Trade, Auto Buy/Sell & Stop Advice, Custom Shares, Next-Day Pending)
   const [quickOrderModal, setQuickOrderModal] = useState<{
@@ -1640,30 +1641,61 @@ export default function App() {
             </div>
 
             {/* Short-Term Explosive Surge Radar (TWSE + TPEX Live Ignition) */}
+            {(() => {
+              const preIgnitionList = surge_radar.filter(
+                (s) => s.surge_stage === "PRE_IGNITION" && !s.is_near_limit_up && !s.is_locked_limit_up
+              );
+              const displayedSurge = surgePreIgnitionOnly ? preIgnitionList : surge_radar;
+              return (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold flex items-center gap-1.5">
                   <Zap className="h-4 w-4 text-red-400" />
-                  🚀 短線爆量飆股雷達（上市＋上櫃即時點火追蹤，共 {surge_radar.length} 檔）
+                  🚀 短線爆量飆股雷達（上市＋上櫃即時點火追蹤，顯示 {displayedSurge.length} / {surge_radar.length} 檔）
                 </h2>
-                <span className="text-[11px] text-slate-400">
-                  優先鎖定漲停前起漲 (+2.5%~+7.5%) 卡位標的，並分流漲停延續股
-                </span>
+                {surge_radar.length > 0 && (
+                  <div className="inline-flex rounded-xl border border-slate-700 bg-panelSoft p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setSurgePreIgnitionOnly(false)}
+                      className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                        !surgePreIgnitionOnly
+                          ? "bg-red-500 text-white"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      🔥 全部高分 ({surge_radar.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSurgePreIgnitionOnly(true)}
+                      className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                        surgePreIgnitionOnly
+                          ? "bg-amber-500 text-slate-950"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      🚀 只看起漲／隱藏已漲停 ({preIgnitionList.length})
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {market.bear && surge_radar.length > 0 && (
+              {market.bear && displayedSurge.length > 0 && (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                   ⚠️ 目前大盤位於下彎季線之下（空頭保護期），下方為全市場逆勢爆量點火股，短線操作務必嚴守停損價、達 +20%~+30% 分批鎖利不戀戰！
                 </div>
               )}
 
-              {surge_radar.length === 0 ? (
+              {displayedSurge.length === 0 ? (
                 <div className="rounded-2xl border border-slate-800 bg-panel p-4 text-center text-xs text-slate-400">
-                  目前全市場上市櫃暫無同時符合「強紅 +4%↑、爆量突破、法人買進且營收正成長」之短線點火飆股。
+                  {surgePreIgnitionOnly && surge_radar.length > 0
+                    ? "目前篩選條件下已隱藏漲停股，暫無未漲停之起漲點火股（可切回「全部高分」查看隔日限價追蹤股）。"
+                    : "目前全市場上市櫃暫無同時符合「強紅 +4%↑、爆量突破、法人買進且營收正成長」之短線點火飆股。"}
                 </div>
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2">
-                  {surge_radar.map((s) => {
+                  {displayedSurge.map((s) => {
                     const isSurgeOpen = expandedCode === `surge-${s.code}`;
                     const surgeQty = suggestShares(
                       settings.allocatedForwardBudget * Math.max(0.75, fwd.defense.risk_scale),
@@ -1805,6 +1837,8 @@ export default function App() {
                 </div>
               )}
             </div>
+              );
+            })()}
 
             {/* On-Demand Watchlist & Holdings AI Doctor */}
             <StockDoctorPanel
