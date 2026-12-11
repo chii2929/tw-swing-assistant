@@ -34,6 +34,7 @@ import {
 } from "recharts";
 import { AppSimPanel } from "./components/AppSimPanel";
 import { CloudSyncModal } from "./components/CloudSyncModal";
+import { EtfDividendPanel } from "./components/EtfDividendPanel";
 import { KLineChart } from "./components/KLineChart";
 import { LedgerPanel } from "./components/LedgerPanel";
 import { LiveRadarPanel } from "./components/LiveRadarPanel";
@@ -250,7 +251,7 @@ export default function App() {
   const [aiSimItems, setAiSimItems] = useState<AiIntradaySimItem[]>([]);
   const [aiSimLogs, setAiSimLogs] = useState<string[]>([]);
   const [realLedgerKind, setRealLedgerKind] = useState<"STOCK" | "ETF">("STOCK");
-  const [journalSubTab, setJournalSubTab] = useState<"ledger" | "etf_plan">("ledger");
+  const [journalSubTab, setJournalSubTab] = useState<"ledger" | "etf_plan" | "dividends">("ledger");
   const [surgePreIgnitionOnly, setSurgePreIgnitionOnly] = useState(false);
 
   // Gmail / Google Drive Cross-Device Cloud Sync state
@@ -2198,34 +2199,55 @@ export default function App() {
                 )}
               </div>
 
-              {/* Top-Level Switcher inside Unified Tab: Real Ledger vs ETF Allocation & Price Levels */}
-              <div className="grid grid-cols-2 gap-2 text-xs">
+              {/* Top-Level Switcher inside Unified Tab: Real Ledger vs ETF Allocation vs Dividend ETF Ranking */}
+              <div className="grid grid-cols-3 gap-2 text-xs">
                 <button
                   type="button"
                   onClick={() => setJournalSubTab("ledger")}
-                  className={`rounded-xl border py-2.5 font-bold transition ${
+                  className={`rounded-xl border py-2.5 px-1 font-bold transition ${
                     journalSubTab === "ledger"
                       ? "border-red-500 bg-red-500/15 text-red-200"
                       : "border-slate-800 bg-panel text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  📒 真實進出帳本（個股＋任意ETF）
+                  📒 真實進出帳本
                 </button>
                 <button
                   type="button"
                   onClick={() => setJournalSubTab("etf_plan")}
-                  className={`rounded-xl border py-2.5 font-bold transition ${
+                  className={`rounded-xl border py-2.5 px-1 font-bold transition ${
                     journalSubTab === "etf_plan"
                       ? "border-amber-500 bg-amber-500/15 text-amber-200"
                       : "border-slate-800 bg-panel text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  📊 ETF 配置比例＆高低點買賣價
+                  📊 配置＆高低價
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setJournalSubTab("dividends")}
+                  className={`rounded-xl border py-2.5 px-1 font-bold transition ${
+                    journalSubTab === "dividends"
+                      ? "border-emerald-500 bg-emerald-500/15 text-emerald-200"
+                      : "border-slate-800 bg-panel text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  💰 配息時間＆排行
                 </button>
               </div>
             </div>
           );
         })()}
+
+        {/* SUB-TAB C: 配息 ETF 除息時間、金額與同價位配息率排行 */}
+        {tab === "journal" && journalSubTab === "dividends" && (
+          <EtfDividendPanel
+            finmindToken={paper.finmindToken}
+            heldEtfCodes={etfReplay.holdings.map((h) => h.code)}
+            onAddToWatchlist={handleAddToWatchlistOnly}
+            notify={notify}
+          />
+        )}
 
         {/* SUB-TAB B: ETF 核心池配置（006208 + 00631L 比例滑桿＆高低點價位表） */}
         {tab === "journal" && journalSubTab === "etf_plan" && (
