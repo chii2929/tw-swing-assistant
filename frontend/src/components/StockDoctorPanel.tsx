@@ -15,6 +15,7 @@ import {
   WatchStockItem,
 } from "../aiDoctor";
 import { HoldingSummary } from "../ledger";
+import { estimateOrderCost } from "../paperStore";
 import { lookupStockSync } from "../stockLookup";
 import { TradeMode, WatchlistDailyUpdate } from "../types";
 import { KLineChart } from "./KLineChart";
@@ -23,6 +24,7 @@ interface Props {
   watchlist: WatchStockItem[];
   ledgerHoldings: HoldingSummary[];
   swingBudget: number;
+  marketBear?: boolean;
   finmindToken: string;
   geminiApiKey: string;
   stockDirectory?: Record<string, string[]>;
@@ -30,7 +32,12 @@ interface Props {
   watchlistUpdates?: WatchlistDailyUpdate[];
   onChangeWatchlist: (next: WatchStockItem[]) => void;
   onSaveKeys: (finmind: string, gemini: string) => void;
-  onSimBuy?: (item: WatchStockItem, customShares?: number, tradeMode?: TradeMode) => void;
+  onSimBuy?: (
+    item: WatchStockItem,
+    customShares?: number,
+    tradeMode?: TradeMode,
+    customPrice?: number
+  ) => void;
   notify: (msg: string) => void;
 }
 
@@ -38,6 +45,7 @@ export function StockDoctorPanel({
   watchlist,
   ledgerHoldings,
   swingBudget,
+  marketBear,
   finmindToken,
   geminiApiKey,
   stockDirectory,
@@ -59,6 +67,7 @@ export function StockDoctorPanel({
   const [gmKeyInput, setGmKeyInput] = useState(geminiApiKey);
   const [openChartId, setOpenChartId] = useState<string | null>(null);
   const [customQtyMap, setCustomQtyMap] = useState<Record<string, string>>({});
+  const [customPriceMap, setCustomPriceMap] = useState<Record<string, string>>({});
   const [tradeModeMap, setTradeModeMap] = useState<Record<string, TradeMode>>({});
   const autoRefreshedDateRef = useRef<string>("");
 
@@ -69,7 +78,8 @@ export function StockDoctorPanel({
         target,
         swingBudget,
         finmindToken,
-        geminiApiKey
+        geminiApiKey,
+        marketBear
       );
       const updated = listSnapshot.map((w) =>
         w.id === target.id
@@ -97,7 +107,8 @@ export function StockDoctorPanel({
             item,
             swingBudget,
             finmindToken,
-            geminiApiKey
+            geminiApiKey,
+            marketBear
           );
           current = current.map((w) =>
             w.id === item.id ? { ...w, name: report.name, lastReport: report } : w
@@ -508,18 +519,28 @@ export function StockDoctorPanel({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-400">
-                      <span>
-                        限價 <strong className="text-twUp">&le;{rep.limitBuyPrice}</strong> ·
-                        建議 <strong className="text-slate-100">{rep.suggestedShares} 股</strong> ·
-                        停損 <strong className="text-twDown">{rep.stopPrice}</strong>
-                        {w.mode === "HOLDING" &&
-                          rep.suggestedReducePct &&
-                          rep.suggestedReducePct > 0 && (
-                            <span className="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
-                              AI建議減碼 {rep.suggestedReducePct}%
-                            </span>
-                          )}
-                      </span>
+                      {(() => {
+                        const rawQty = (customQtyMap[w.id] ?? "").trim();
+                        const rawPx = (customPriceMap[w.id] ?? "").trim();
+                        const effQty = rawQty !== "" && Number(rawQty) > 0 ? Math.floor(Number(rawQty)) : rep.suggestedShares;
+                        const effPx = rawPx !== "" && Number(rawPx) > 0 ? Number(rawPx) : rep.limitBuyPrice;
+                        const estCost = estimateOrderCost(effPx, effQty);
+                        return (
+                          <span>
+                            限價 <strong className="text-twUp">&le;{rep.limitBuyPrice}</strong> ·
+                            建議 <strong className="text-slate-100">{rep.suggestedShares} 股</strong> ·
+                            預估金額(含手續費) <strong className="text-amber-300">NT${estCost.toLocaleString()}</strong> ·
+                            停損 <strong className="text-twDown">{rep.stopPrice}</strong>
+                            {w.mode === "HOLDING" &&
+                              rep.suggestedReducePct &&
+                              rep.suggestedReducePct > 0 && (
+                                <span className="ml-1.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                                  AI建議減碼 {rep.suggestedReducePct}%
+                                </span>
+                              )}
+                          </span>
+                        );
+                      })()}
                       <div className="flex flex-wrap items-center gap-1.5">
                         {onSimBuy && (
                           <>
@@ -538,6 +559,20 @@ export function StockDoctorPanel({
                             </select>
                             <input
                               type="number"
+                              step="0.01"
+                              min={0.01}
+                              value={customPriceMap[w.id] ?? ""}
+                              onChange={(e) =>
+                                setCustomPriceMap((prev) => ({
+                                  ...prev,
+                                  [w.id]: e.target.value,
+                                }))
+                              }
+                              placeholder={`買價預設 ${rep.limitBuyPrice}`}
+                              className="w-28 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
+                            />
+                            <input
+                              type="number"
                               min={1}
                               value={customQtyMap[w.id] ?? ""}
                               onChange={(e) =>
@@ -547,15 +582,18 @@ export function StockDoctorPanel({
                                 }))
                               }
                               placeholder={`預設 ${rep.suggestedShares} 股`}
-                              className="w-28 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
+                              className="w-24 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
                             />
                             <button
                               type="button"
                               onClick={() => {
-                                const raw = (customQtyMap[w.id] ?? "").trim();
-                                const parsed = raw !== "" && Number(raw) > 0 ? Math.floor(Number(raw)) : undefined;
-                                onSimBuy(w, parsed, tradeModeMap[w.id] ?? "SWING");
+                                const rawQ = (customQtyMap[w.id] ?? "").trim();
+                                const rawP = (customPriceMap[w.id] ?? "").trim();
+                                const parsedQ = rawQ !== "" && Number(rawQ) > 0 ? Math.floor(Number(rawQ)) : undefined;
+                                const parsedP = rawP !== "" && Number(rawP) > 0 ? Number(rawP) : undefined;
+                                onSimBuy(w, parsedQ, tradeModeMap[w.id] ?? "SWING", parsedP);
                                 setCustomQtyMap((prev) => ({ ...prev, [w.id]: "" }));
+                                setCustomPriceMap((prev) => ({ ...prev, [w.id]: "" }));
                               }}
                               className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/25"
                             >

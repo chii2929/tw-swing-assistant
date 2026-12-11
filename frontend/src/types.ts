@@ -154,6 +154,11 @@ export interface ETFAdvice {
   monthly_buy_shares: number;
   monthly_alloc_ntd: number;
   reason: string;
+  dip_buy_price?: number;
+  ma60_ref_price?: number;
+  overheat_sell_price?: number;
+  taiex_dip_level?: number;
+  taiex_overheat_level?: number;
 }
 
 export interface ETFPlan {
@@ -447,6 +452,16 @@ export interface AppSimPortfolio {
   pendingOrders?: SimPendingOrder[];
   closedTrades: TradeRecord[];
   logs: string[];
+}
+
+export interface AiDayTradeSimState {
+  enabled: boolean;
+  initialCapital: number;
+  cash: number;
+  positions: LocalPaperPosition[];
+  closedTrades: TradeRecord[];
+  logs: string[];
+  lastScanAt?: string;
 }
 
 export interface BlindStrategySummary {

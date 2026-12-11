@@ -18,6 +18,17 @@ FINMIND_URL = "https://api.finmindtrade.com/api/v4/data"
 TWSE_OPEN_URL = "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"
 TPEX_OPEN_URL = "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes"
 EQUITY_CODE_RE = re.compile(r"^\d{4}$")
+INVERSE_CODE_RE = re.compile(r"^\d{4,5}R$", re.IGNORECASE)
+
+
+def is_etf_code(code: str) -> bool:
+    c = str(code).strip().upper()
+    return c.startswith("00")
+
+
+def is_inverse_etf(code: str, name: str = "") -> bool:
+    c = str(code).strip().upper()
+    return bool(INVERSE_CODE_RE.match(c)) or ("反1" in name) or ("反一" in name)
 
 # Curated TW50 + Mid100 + high-turnover swing universe (fits comfortably within FinMind free 600 req/hr)
 PRIORITY_SWING_CODES = [
@@ -191,7 +202,32 @@ def parse_price_frame(raw_df: pd.DataFrame, div_df: Optional[pd.DataFrame] = Non
             "cash_div": div_df.get("CashEarningsDistribution", 0.0),
             "stock_div": div_df.get("StockEarningsDistribution", 0.0),
         })
-    return adjust_prices(out, actions)
+    adj = adjust_prices(out, actions)
+
+    # Backward-adjust unrecorded ETF/stock splits or reverse-splits (e.g. 00632R 1:7, 00631L 22:1)
+    # strictly within visible df.index (zero lookahead). Taiwan daily limit is +-10%, so an overnight
+    # jump >= 1.8x or <= 0.55x on adjusted price is an unrecorded split/reverse-split discontinuity.
+    if len(adj) >= 2:
+        ratios = adj["open"] / adj["close"].shift(1)
+        jump_dates = adj.index[(ratios >= 1.8) | (ratios <= 0.55)]
+        if len(jump_dates) > 0:
+            split_factor = pd.Series(1.0, index=adj.index)
+            for j_dt in sorted(jump_dates, reverse=True):
+                prev_mask = adj.index < j_dt
+                if not prev_mask.any():
+                    continue
+                r_val = float(adj.loc[j_dt, "open"]) / float(adj.loc[prev_mask, "close"].iloc[-1])
+                # Snap near-integer split/reverse-split ratios (e.g. 7.04 -> 7.0, 1/22.5 -> 1/22)
+                if r_val >= 1.8:
+                    clean_r = round(r_val) if abs(r_val - round(r_val)) / r_val < 0.08 else r_val
+                else:
+                    inv = 1.0 / r_val
+                    clean_r = (1.0 / round(inv)) if abs(inv - round(inv)) / inv < 0.08 else r_val
+                split_factor.loc[prev_mask] *= clean_r
+            for col in ("open", "high", "low", "close"):
+                adj[col] = adj[col] * split_factor
+            adj["volume"] = adj["volume"] / split_factor
+    return adj
 
 
 def parse_institutional_frame(inst_df: pd.DataFrame, index: pd.DatetimeIndex) -> pd.DataFrame:
@@ -421,12 +457,17 @@ def fetch_live_universe(
         except Exception:
             pass
 
+        all_info_by_id = info_df.drop_duplicates("stock_id").set_index(info_df["stock_id"].astype(str))
         eq_df = info_df[info_df["stock_id"].astype(str).str.match(EQUITY_CODE_RE)].drop_duplicates("stock_id")
         if "type" in eq_df.columns:
             eq_df = eq_df[eq_df["type"].astype(str).str.lower().isin(["twse", "tpex"])]
         by_id = eq_df.set_index(eq_df["stock_id"].astype(str))
-        must_set = {str(c).strip() for c in (must_include_codes or []) if str(c).strip()}
-        ordered_codes: list[str] = [c for c in (must_include_codes or []) if c in by_id.index]
+        must_set = {str(c).strip().upper() for c in (must_include_codes or []) if str(c).strip()}
+        ordered_codes: list[str] = [
+            str(c).strip().upper()
+            for c in (must_include_codes or [])
+            if str(c).strip().upper() in all_info_by_id.index
+        ]
         for ac in fetch_twse_tpex_audition_codes(by_id, disp_codes, cfg, eff_limit):
             if ac not in ordered_codes:
                 ordered_codes.append(ac)
@@ -447,7 +488,8 @@ def fetch_live_universe(
 
         for code in ordered_codes:
             is_must = code in must_set
-            row = by_id.loc[code]
+            lookup_table = by_id if code in by_id.index else all_info_by_id
+            row = lookup_table.loc[code]
             if isinstance(row, pd.DataFrame):
                 row = row.iloc[0]
             names[code] = str(row.get("stock_name", code))

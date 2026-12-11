@@ -7,10 +7,20 @@ const BUILTIN_DIRECTORY: Record<string, [string, string]> = {
   "0050": ["元大台灣50", "ETF"],
   "0056": ["元大高股息", "ETF"],
   "006208": ["富邦台50", "ETF"],
-  "00631L": ["元大台灣50正2", "ETF"],
-  "00675L": ["富邦臺灣加權正2", "ETF"],
-  "00663L": ["國泰臺灣加權正2", "ETF"],
-  "00685L": ["群益臺灣加權正2", "ETF"],
+  "00631L": ["元大台灣50正2", "槓桿型ETF"],
+  "00632R": ["元大台灣50反1", "反向型ETF"],
+  "00633L": ["富邦上証正2", "槓桿型ETF"],
+  "00637L": ["元大滬深300正2", "槓桿型ETF"],
+  "00648R": ["元大S&P500反1", "反向型ETF"],
+  "00651R": ["FH香港反1", "反向型ETF"],
+  "00663L": ["國泰臺灣加權正2", "槓桿型ETF"],
+  "00664R": ["國泰臺灣加權反1", "反向型ETF"],
+  "00670L": ["富邦NASDAQ正2", "槓桿型ETF"],
+  "00671R": ["富邦NASDAQ反1", "反向型ETF"],
+  "00675L": ["富邦臺灣加權正2", "槓桿型ETF"],
+  "00676R": ["富邦臺灣加權反1", "反向型ETF"],
+  "00685L": ["群益臺灣加權正2", "槓桿型ETF"],
+  "00686R": ["群益臺灣加權反1", "反向型ETF"],
   "00713": ["元大台灣高息低波", "ETF"],
   "00878": ["國泰永續高股息", "ETF"],
   "00919": ["群益台灣精選高息", "ETF"],
@@ -101,6 +111,23 @@ const BUILTIN_DIRECTORY: Record<string, [string, string]> = {
 };
 
 const runtimeCache: Record<string, StockMeta> = {};
+
+export function isEtfCode(rawCode: string, industry?: string): boolean {
+  const c = rawCode.trim().toUpperCase();
+  if (!c) return false;
+  if (c.startsWith("00")) return true;
+  if (industry && industry.toUpperCase().includes("ETF")) return true;
+  const hit = BUILTIN_DIRECTORY[c];
+  return Boolean(hit && hit[1].includes("ETF"));
+}
+
+export function isInverseEtf(rawCode: string, name?: string): boolean {
+  const c = rawCode.trim().toUpperCase();
+  if (!c) return false;
+  if (/^\d{4,5}R$/.test(c)) return true;
+  const hitName = name || BUILTIN_DIRECTORY[c]?.[0] || runtimeCache[c]?.name || "";
+  return /反1|反一|反向/.test(hitName);
+}
 
 export function lookupStockSync(
   rawCode: string,

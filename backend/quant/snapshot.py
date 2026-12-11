@@ -115,7 +115,9 @@ def _build_watchlist_updates(
     directory: dict[str, list[str]],
     market_allows_entry: bool,
 ) -> list[dict]:
-    """Compute daily update + suggested shares for custom watchlist codes."""
+    """Compute daily update + suggested shares for custom watchlist codes (including Inverse ETFs like 00632R)."""
+    from .finmind_client import is_etf_code, is_inverse_etf
+
     updates: list[dict] = []
     ref_cap = float(cfg.forward.initial_budget)
     for raw_code in watchlist_codes:
@@ -123,6 +125,13 @@ def _build_watchlist_updates(
         df = u.prices.get(code)
         if df is None or len(df) < 15:
             continue
+        m_info = masters.get(code, {})
+        dir_info = directory.get(code)
+        name = m_info.get("name") or (dir_info[0] if dir_info else code)
+        industry = m_info.get("industry") or (dir_info[1] if dir_info else u.industry.get(code, "台股"))
+        is_etf = is_etf_code(code)
+        is_inv = is_inverse_etf(code, name)
+
         close = float(df["close"].iloc[-1])
         prev_close = float(df["close"].iloc[-2]) if len(df) >= 2 else close
         day_ret = (close / prev_close - 1.0) if prev_close > 0 else 0.0
@@ -136,51 +145,79 @@ def _build_watchlist_updates(
         ma60 = None if pd.isna(ma60_s.iloc[-1]) else round(float(ma60_s.iloc[-1]), 2)
         atr14 = float(atr_s.iloc[-1]) if not pd.isna(atr_s.iloc[-1]) else close * 0.03
 
+        stop_mult = 1.8 if is_inv else cfg.risk.atr_stop_multiple
+        gap_mult = 0.35 if is_inv else cfg.risk.gap_atr_multiple
         raw_stop = max(
-            close - cfg.risk.atr_stop_multiple * atr14,
-            min(low, ma20 if ma20 is not None else low),
+            close - stop_mult * atr14,
+            min(low, (ma20 * 0.985 if is_inv else ma20) if ma20 is not None else low),
         )
-        stop_trig = floor_tw_tick(raw_stop)
+        stop_trig = floor_tw_tick(raw_stop, is_etf=is_etf)
         if stop_trig >= close:
-            stop_trig = floor_tw_tick(close * 0.95)
-        limit_buy = floor_tw_tick(close + cfg.risk.gap_atr_multiple * atr14)
-        risk_gap = max(0.5, limit_buy - stop_trig)
+            stop_trig = floor_tw_tick(close * (0.965 if is_inv else 0.95), is_etf=is_etf)
+        limit_buy = floor_tw_tick(close + gap_mult * atr14, is_etf=is_etf)
+        risk_gap = max(0.05 if is_etf else 0.5, limit_buy - stop_trig)
+        cap_pct = 0.40 if is_inv else cfg.risk.max_position_pct
         sug_shares = max(
             1,
             min(
                 math.floor((ref_cap * cfg.risk.max_risk_per_trade) / risk_gap),
-                math.floor((ref_cap * cfg.risk.max_position_pct) / limit_buy),
+                math.floor((ref_cap * cap_pct) / limit_buy),
             ),
         )
         est_cost = round(limit_buy * sug_shares + broker_fee(limit_buy * sug_shares, cfg.fees))
 
-        trend_ok = (
-            ma20 is not None
-            and ma60 is not None
-            and close > ma20
-            and ma20 > ma60
-        )
-        if trend_ok and market_allows_entry:
-            verdict_badge = "🟢 多頭偏強（可依限價布局）"
-            verdict_tone = "buy"
-            action_plan = f"建議限價 <= {limit_buy:.2f} 元買進 {sug_shares} 股（約 NT${est_cost:,}），停損 {stop_trig:.2f} 元。"
-        elif trend_ok:
-            verdict_badge = "🟡 逆勢多頭（大盤空頭期僅小倉）"
-            verdict_tone = "warn"
-            action_plan = f"個股走強但大盤偏空，若切入限價 <= {limit_buy:.2f} 元、建議 {sug_shares} 股內嚴守停損 {stop_trig:.2f}。"
-        elif ma60 is not None and close > ma60:
-            verdict_badge = "🟡 季線上整理（等轉強）"
-            verdict_tone = "warn"
-            action_plan = f"暫不追價，觀察站回 20MA ({ma20 or close:.2f}) 再評估，參考建議股數 {sug_shares} 股。"
+        if is_inv:
+            bias20 = ((close - ma20) / ma20) if (ma20 is not None and ma20 > 0) else 0.0
+            inv_up = ma20 is not None and close > ma20
+            if not market_allows_entry and inv_up and bias20 <= 0.05:
+                verdict_badge = "🟢 大盤空頭順風（反一波段可布局）"
+                verdict_tone = "buy"
+                action_plan = (
+                    f"大盤空頭保護期為反一順風區，建議限價 <= {limit_buy:.2f} 元買進 {sug_shares} 股"
+                    f"（約 NT${est_cost:,}），停損 {stop_trig:.2f} 元，達 +6%~+10% 或跌破 10MA 分批鎖利。"
+                )
+            elif not market_allows_entry and inv_up and bias20 > 0.05:
+                verdict_badge = "🟡 反一短線乖離偏大（勿追恐慌尾端）"
+                verdict_tone = "warn"
+                action_plan = (
+                    f"反一高於 20MA 達 {bias20*100:.1f}% (>5%)，嚴防大盤超跌暴力反彈；"
+                    f"建議等拉回 {ma10 or ma20:.2f} 附近再承接，勿追高。"
+                )
+            elif market_allows_entry:
+                verdict_badge = "🔴 大盤多頭逆風（反一宜停利/觀望）"
+                verdict_tone = "sell"
+                action_plan = (
+                    f"台股大盤位於多頭環境，反向 ETF 具期貨轉倉與波動耗損（證交稅 0.1%），"
+                    f"建議空手觀望或逢反彈減碼退場，嚴禁久抱攤平。"
+                )
+            else:
+                verdict_badge = "🟡 反一尚未站上月線（等破線確認）"
+                verdict_tone = "warn"
+                action_plan = f"反一收盤仍低於 20MA ({ma20 or close:.2f})，待站穩月線確認大盤轉弱再切入。"
         else:
-            verdict_badge = "🔴 趨勢偏弱（空手觀望）"
-            verdict_tone = "sell"
-            action_plan = f"收盤低於月/季線支撐，建議觀望不接刀，待站穩 20MA 再追蹤。"
+            trend_ok = (
+                ma20 is not None
+                and ma60 is not None
+                and close > ma20
+                and ma20 > ma60
+            )
+            if trend_ok and market_allows_entry:
+                verdict_badge = "🟢 多頭偏強（可依限價布局）"
+                verdict_tone = "buy"
+                action_plan = f"建議限價 <= {limit_buy:.2f} 元買進 {sug_shares} 股（約 NT${est_cost:,}），停損 {stop_trig:.2f} 元。"
+            elif trend_ok:
+                verdict_badge = "🟡 逆勢多頭（大盤空頭期僅小倉）"
+                verdict_tone = "warn"
+                action_plan = f"個股走強但大盤偏空，若切入限價 <= {limit_buy:.2f} 元、建議 {sug_shares} 股內嚴守停損 {stop_trig:.2f}。"
+            elif ma60 is not None and close > ma60:
+                verdict_badge = "🟡 季線上整理（等轉強）"
+                verdict_tone = "warn"
+                action_plan = f"暫不追價，觀察站回 20MA ({ma20 or close:.2f}) 再評估，參考建議股數 {sug_shares} 股。"
+            else:
+                verdict_badge = "🔴 趨勢偏弱（空手觀望）"
+                verdict_tone = "sell"
+                action_plan = f"收盤低於月/季線支撐，建議觀望不接刀，待站穩 20MA 再追蹤。"
 
-        m_info = masters.get(code, {})
-        dir_info = directory.get(code)
-        name = m_info.get("name") or (dir_info[0] if dir_info else code)
-        industry = m_info.get("industry") or (dir_info[1] if dir_info else u.industry.get(code, "台股"))
         dt_str = str(df.index[-1].date()) if hasattr(df.index[-1], "date") else str(df.index[-1])
 
         updates.append({

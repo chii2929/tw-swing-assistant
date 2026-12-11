@@ -33,6 +33,11 @@ class ETFActionAdvice:
     monthly_buy_shares: int
     monthly_alloc_ntd: int
     reason: str
+    dip_buy_price: float = 0.0
+    ma60_ref_price: float = 0.0
+    overheat_sell_price: float = 0.0
+    taiex_dip_level: float = 0.0
+    taiex_overheat_level: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -177,6 +182,23 @@ def compute_etf_plan(
             "盤勢震盪整理中，暫不新買正二以免承受橫盤波動耗損",
         )
 
+    from .defense import floor_tw_tick
+
+    taiex_dip_lvl = round(hi60 * (1.0 - ec.dip_drawdown_006208), 0)
+    taiex_overheat_lvl = round(ma60 * (1.0 + ec.overheat_bias_ma60), 0)
+    dip_rel = (taiex_dip_lvl / close - 1.0) if close > 0 else -ec.dip_drawdown_006208
+    ma60_rel = (ma60 / close - 1.0) if close > 0 else 0.0
+    over_rel = (taiex_overheat_lvl / close - 1.0) if close > 0 else ec.overheat_bias_ma60
+
+    dip_px_6208 = floor_tw_tick(max(0.01, price_006208 * (1.0 + dip_rel)), is_etf=True)
+    ma60_px_6208 = floor_tw_tick(max(0.01, price_006208 * (1.0 + ma60_rel)), is_etf=True)
+    over_px_6208 = floor_tw_tick(max(0.01, price_006208 * (1.0 + over_rel)), is_etf=True)
+
+    # 00631L has 2x daily beta to TAIEX
+    dip_px_631l = floor_tw_tick(max(0.01, price_00631l * max(0.3, 1.0 + 2.0 * dip_rel)), is_etf=True)
+    ma60_px_631l = floor_tw_tick(max(0.01, price_00631l * max(0.3, 1.0 + 2.0 * ma60_rel)), is_etf=True)
+    over_px_631l = floor_tw_tick(max(0.01, price_00631l * max(0.3, 1.0 + 2.0 * over_rel)), is_etf=True)
+
     adv_6208 = ETFActionAdvice(
         code="006208",
         name="富邦台50",
@@ -191,6 +213,11 @@ def compute_etf_plan(
         monthly_buy_shares=m_shares_6208,
         monthly_alloc_ntd=m_ntd_6208,
         reason=sig_6208[2],
+        dip_buy_price=dip_px_6208,
+        ma60_ref_price=ma60_px_6208,
+        overheat_sell_price=over_px_6208,
+        taiex_dip_level=taiex_dip_lvl,
+        taiex_overheat_level=taiex_overheat_lvl,
     )
 
     adv_631l = ETFActionAdvice(
@@ -202,11 +229,16 @@ def compute_etf_plan(
         target_weight=round(w_631l, 3),
         current_shares=held_00631l_shares,
         current_value=round(val_631l, 0),
-        current_weight=round(cur_w_631l, 4),
+        current_weight=round(val_631l / total_cap, 4),
         rebalance_delta_shares=raw_delta_631l,
         monthly_buy_shares=m_shares_631l,
         monthly_alloc_ntd=m_ntd_631l,
         reason=sig_631l[2],
+        dip_buy_price=dip_px_631l,
+        ma60_ref_price=ma60_px_631l,
+        overheat_sell_price=over_px_631l,
+        taiex_dip_level=taiex_dip_lvl,
+        taiex_overheat_level=taiex_overheat_lvl,
     )
 
     return ETFAllocationPlan(

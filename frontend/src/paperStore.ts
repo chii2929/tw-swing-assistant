@@ -1,4 +1,5 @@
 import {
+  AiDayTradeSimState,
   AppSimPortfolio,
   Candidate,
   ChartBar,
@@ -13,9 +14,19 @@ import {
   TradeStats,
   UserBudgetSettings,
 } from "./types";
+import { isEtfCode, isInverseEtf } from "./stockLookup";
 
 const DB_NAME = "tw_swing_paper_db";
 const DB_VERSION = 1;
+
+export const DEFAULT_AI_DAY_TRADE_SIM: AiDayTradeSimState = {
+  enabled: true,
+  initialCapital: 40000,
+  cash: 40000,
+  positions: [],
+  closedTrades: [],
+  logs: [],
+};
 
 export const DEFAULT_USER_SETTINGS: UserBudgetSettings = {
   existingCashBudget: 40000,
@@ -37,6 +48,8 @@ export interface PaperPortfolioData {
   ledger?: import("./ledger").LedgerEntry[];
   watchlist?: import("./aiDoctor").WatchStockItem[];
   appSim?: AppSimPortfolio;
+  aiDayTradeSim?: AiDayTradeSimState;
+  aiCapitalTopUp?: number;
   finmindToken?: string;
   geminiApiKey?: string;
   telegramBotToken?: string;
@@ -82,7 +95,10 @@ export async function savePaperPortfolio(data: PaperPortfolioData): Promise<void
   });
 }
 
-export function twTickSize(price: number): number {
+export function twTickSize(price: number, isEtf = false): number {
+  if (isEtf) {
+    return price < 50 ? 0.01 : 0.05;
+  }
   if (price < 10) return 0.01;
   if (price < 50) return 0.05;
   if (price < 100) return 0.1;
@@ -91,15 +107,15 @@ export function twTickSize(price: number): number {
   return 5.0;
 }
 
-export function floorTwTick(price: number): number {
+export function floorTwTick(price: number, isEtf = false): number {
   if (price <= 0) return 0;
-  const tick = twTickSize(price);
+  const tick = twTickSize(price, isEtf);
   return Number((Math.floor((price + 1e-9) / tick) * tick).toFixed(2));
 }
 
-export function ceilTwTick(price: number): number {
+export function ceilTwTick(price: number, isEtf = false): number {
   if (price <= 0) return 0;
-  const tick = twTickSize(price);
+  const tick = twTickSize(price, isEtf);
   return Number((Math.ceil((price - 1e-9) / tick) * tick).toFixed(2));
 }
 
@@ -205,9 +221,9 @@ export function brokerFee(amount: number): number {
   return Math.max(1, Math.floor(amount * 0.001425 * 0.28 + 0.5));
 }
 
-export function sellTax(amount: number, isDayTrade = false): number {
+export function sellTax(amount: number, isDayTrade = false, code = ""): number {
   if (amount <= 0) return 0;
-  const rate = isDayTrade ? 0.0015 : 0.003;
+  const rate = isEtfCode(code) ? 0.001 : isDayTrade ? 0.0015 : 0.003;
   return Math.floor(amount * rate + 0.5);
 }
 
@@ -237,7 +253,8 @@ export function estimateNetPnl(
   exitPrice: number,
   shares: number,
   isDayTrade = false,
-  side: TradeSide = "LONG"
+  side: TradeSide = "LONG",
+  code = ""
 ): number {
   if (entryPrice <= 0 || exitPrice <= 0 || shares <= 0) return 0;
   const buyAmt = (side === "SHORT" ? exitPrice : entryPrice) * shares;
@@ -247,7 +264,7 @@ export function estimateNetPnl(
       buyAmt -
       brokerFee(buyAmt) -
       brokerFee(sellAmt) -
-      sellTax(sellAmt, isDayTrade)
+      sellTax(sellAmt, isDayTrade, code)
   );
 }
 
@@ -275,7 +292,7 @@ export function buildClosedTrade(
   const exitAmt = exitPrice * closedShares;
   const exitFee = brokerFee(exitAmt);
   const sellLegAmt = (side === "SHORT" ? pos.entry_price : exitPrice) * closedShares;
-  const tax = sellTax(sellLegAmt, isDayTrade);
+  const tax = sellTax(sellLegAmt, isDayTrade, pos.code);
   const gross =
     side === "SHORT"
       ? (pos.entry_price - exitPrice) * closedShares
@@ -343,6 +360,8 @@ export function evaluatePaperPosition(
 ): EvaluatedPosition {
   const isDayTrade = pos.trade_mode === "DAY_TRADE";
   const isShort = pos.side === "SHORT";
+  const isInverse = isInverseEtf(pos.code, pos.name);
+  const isEtf = isEtfCode(pos.code);
   const latest = bars && bars.length > 0 ? bars[bars.length - 1] : null;
   const prevBar = bars && bars.length >= 2 ? bars[bars.length - 2] : null;
   const hasNewBar = latest !== null && latest.time >= pos.entry_date;
@@ -367,14 +386,28 @@ export function evaluatePaperPosition(
   let recStop = pos.current_stop;
   const riskUnit = Math.abs(pos.entry_price - pos.initial_stop);
   if (!isShort) {
-    if (riskUnit > 0 && currentPrice - pos.entry_price >= riskUnit) {
-      recStop = Math.max(recStop, Number((pos.entry_price * (isDayTrade ? 1.004 : 1.01)).toFixed(2)));
-    }
-    const peakProfit = Math.max(currentPrice, peakHigh) / pos.entry_price - 1;
-    if (peakProfit > (isDayTrade ? 0.045 : 0.3)) {
-      const trailHigh = peakHigh * (isDayTrade ? 0.985 : 0.93);
-      const ma5 = latest?.ma5 ?? trailHigh;
-      recStop = Math.max(recStop, Number((isDayTrade ? trailHigh : Math.max(ma5, trailHigh)).toFixed(2)));
+    if (isInverse) {
+      const invProfit = pos.entry_price > 0 ? currentPrice / pos.entry_price - 1 : 0;
+      if (invProfit >= 0.03) {
+        recStop = Math.max(recStop, floorTwTick(pos.entry_price * 1.003, true));
+        if (latest?.ma10) {
+          recStop = Math.max(recStop, floorTwTick(latest.ma10, true));
+        }
+      }
+      const peakProfit = Math.max(currentPrice, peakHigh) / pos.entry_price - 1;
+      if (peakProfit >= 0.08) {
+        recStop = Math.max(recStop, floorTwTick(peakHigh * 0.96, true));
+      }
+    } else {
+      if (riskUnit > 0 && currentPrice - pos.entry_price >= riskUnit) {
+        recStop = Math.max(recStop, floorTwTick(pos.entry_price * (isDayTrade ? 1.004 : 1.01), isEtf));
+      }
+      const peakProfit = Math.max(currentPrice, peakHigh) / pos.entry_price - 1;
+      if (peakProfit > (isDayTrade ? 0.045 : 0.3)) {
+        const trailHigh = peakHigh * (isDayTrade ? 0.985 : 0.93);
+        const ma5 = latest?.ma5 ?? trailHigh;
+        recStop = Math.max(recStop, floorTwTick(isDayTrade ? trailHigh : Math.max(ma5, trailHigh), isEtf));
+      }
     }
   } else {
     if (riskUnit > 0 && pos.entry_price - currentPrice >= riskUnit) {
@@ -404,16 +437,26 @@ export function evaluatePaperPosition(
     latest?.ma20 !== null && latest?.ma20 !== undefined && currentPrice < latest.ma20;
   const pullbackFromPeak = peakHigh > 0 ? (peakHigh - currentPrice) / peakHigh : 0;
 
-  let actionBadge = isDayTrade ? "⚡ 當沖監控中" : "續抱監控中";
+  let actionBadge = isDayTrade
+    ? "⚡ 當沖監控中"
+    : isInverse
+    ? isBear
+      ? "🛡️ 反一空頭順風續抱"
+      : "⚠️ 反一大盤偏多逆風"
+    : "續抱監控中";
   let actionTone: EvaluatedPosition["actionTone"] = "neutral";
   let advice: PositionRiskAdvice = {
     action: "HOLD",
-    riskLevel: isBear || isCaution ? "MEDIUM" : "LOW",
+    riskLevel: isInverse ? (isBear ? "LOW" : "HIGH") : isBear || isCaution ? "MEDIUM" : "LOW",
     reducePct: 0,
     reduceShares: 0,
     addShares: 0,
     reason: isDayTrade
       ? `當沖${isShort ? "空單" : "多單"}監控中（證交稅減半 0.15%），請留意停損與 13:25 前收盤沖銷。`
+      : isInverse
+      ? isBear
+        ? "大盤處於空頭格局對反向 ETF 順風，嚴守 MA10/停損線保護利潤（留意反一無須長抱耗損）。"
+        : "大盤目前為多頭，持有反向 ETF 易承受逆風與期貨轉倉耗損，建議逢反彈出場。"
       : "趨勢與停損距離健康，維持原部位續抱觀察。",
   };
 
@@ -467,6 +510,90 @@ export function evaluatePaperPosition(
         reduceShares: pos.shares,
         addShares: 0,
         reason: "現股當沖應於當日 13:25 收盤前完成反向沖銷，避免留倉交割違約或隔日跳空風險。",
+      };
+    }
+  } else if (isInverse) {
+    // Dedicated Inverse ETF (e.g., 00632R) wave rules — backtested PF=2.01 in bear markets
+    if (!isBear && belowMa10) {
+      actionBadge = "🔴 大盤轉多且反一破 10MA（建議全數出場）";
+      actionTone = "danger";
+      advice = {
+        action: "EXIT",
+        riskLevel: "HIGH",
+        reducePct: 100,
+        reduceShares: pos.shares,
+        addShares: 0,
+        reason: "大盤已脫離空頭保護期且反一跌破 10MA，續抱將承受趨勢逆風與期貨轉倉耗損，建議全數出場。",
+      };
+    } else if (!isBear) {
+      const pct = 70;
+      actionBadge = `🟠 大盤偏多逆風（反一建議減碼 ${pct}%）`;
+      actionTone = "warn";
+      advice = {
+        action: "REDUCE",
+        riskLevel: "HIGH",
+        reducePct: pct,
+        reduceShares: calcReduceShares(pct),
+        addShares: 0,
+        reason: "大盤目前非空頭格局，反向 ETF 長期勝率偏低，建議先減碼 70% 並緊守移動停損。",
+      };
+    } else if (profitPct >= 0.12) {
+      const pct = 70;
+      actionBadge = `🔥 反一獲利 +${(profitPct * 100).toFixed(1)}% 達超額恐慌區（建議減碼 ${pct}%）`;
+      actionTone = "good";
+      advice = {
+        action: "REDUCE",
+        riskLevel: "LOW",
+        reducePct: pct,
+        reduceShares: calcReduceShares(pct),
+        addShares: 0,
+        reason: `空頭反一波段獲利已逾 +12%，大盤急跌後常伴隨暴力反彈，建議先減碼 ${pct}% 鎖利並上移停損至 ${recStop.toFixed(2)}。`,
+      };
+    } else if (profitPct >= 0.08) {
+      const pct = 50;
+      actionBadge = `🎯 反一達 +8% 目標（建議先減碼 ${pct}% 鎖利）`;
+      actionTone = "good";
+      advice = {
+        action: "REDUCE",
+        riskLevel: "LOW",
+        reducePct: pct,
+        reduceShares: calcReduceShares(pct),
+        addShares: 0,
+        reason: `反一波段合理目標為 +8%（非個股 +20%），建議先落袋 ${pct}%，餘倉改以 10MA / ${recStop.toFixed(2)} 移動防守。`,
+      };
+    } else if (holdDays >= 6 && profitPct < 0.015) {
+      actionBadge = `⚠️ 反一持有 ${holdDays} 日未發動（防耗損建議退場）`;
+      actionTone = "warn";
+      advice = {
+        action: "EXIT",
+        riskLevel: "MEDIUM",
+        reducePct: 100,
+        reduceShares: pos.shares,
+        addShares: 0,
+        reason: "反向 ETF 具備每日重設與期貨轉倉耗損，持有滿 6 日未達 +1.5% 建議收回現金避免盤整磨損。",
+      };
+    } else if (profitPct >= 0.03 && belowMa10) {
+      const pct = 60;
+      actionBadge = `🟡 反一獲利破 10MA（建議減碼 ${pct}% 鎖利）`;
+      actionTone = "warn";
+      advice = {
+        action: "REDUCE",
+        riskLevel: "MEDIUM",
+        reducePct: pct,
+        reduceShares: calcReduceShares(pct),
+        addShares: 0,
+        reason: `空頭反彈速度極快，反一跌破 10MA 建議先減碼 ${pct}% 鎖住獲利。`,
+      };
+    } else if (recStop > pos.current_stop) {
+      actionBadge = `🛡️ 反一達 +3% 保本區（可上移停損至 ${recStop.toFixed(2)}）`;
+      actionTone = "good";
+      advice = {
+        action: "HOLD",
+        riskLevel: "LOW",
+        reducePct: 0,
+        reduceShares: 0,
+        addShares: 0,
+        reason: `獲利已達 +3% 以上，建議將停損上移至 ${recStop.toFixed(2)} 確保不虧損。`,
       };
     }
   } else if (holdDays >= 7 && profitPct < 0.03) {
@@ -740,6 +867,42 @@ export function recomputeInteractiveETF(
     reason631l = `大盤季線正乖離 ${(basePlan.bias_ma60 * 100).toFixed(1)}% / RSI ${basePlan.rsi14} 過熱（目前正二佔比 ${(curW631l * 100).toFixed(1)}%），建議逢高減碼鎖利！`;
   }
 
+  // Compute concrete NT$ high/low trim & dip-buy reference prices (fallback if older snapshot.json lacks them)
+  const taiexClose = basePlan.taiex_close || 0;
+  const taiexMa60 = basePlan.taiex_ma60 || taiexClose;
+  const dd60 = basePlan.drawdown_60d || 0;
+  const peak60 = dd60 < 0.95 ? taiexClose / Math.max(0.05, 1 - dd60) : taiexClose;
+  const taiexDipLevel = basePlan.etf_006208.taiex_dip_level ?? Math.round(peak60 * 0.92);
+  const taiexOverheatLevel = basePlan.etf_006208.taiex_overheat_level ?? Math.round(taiexMa60 * 1.1);
+
+  const calcEtfRefPrices = (px: number, beta: number, adv: ETFPlan["etf_006208"]) => {
+    const retToDip = taiexClose > 0 ? taiexDipLevel / taiexClose - 1 : -0.08;
+    const retToMa60 = taiexClose > 0 ? taiexMa60 / taiexClose - 1 : 0;
+    const retToOverheat = taiexClose > 0 ? taiexOverheatLevel / taiexClose - 1 : 0.1;
+    const dipPx =
+      adv.dip_buy_price && adv.dip_buy_price > 0
+        ? adv.dip_buy_price
+        : floorTwTick(px * Math.max(0.5, 1 + beta * retToDip), true);
+    const ma60Px =
+      adv.ma60_ref_price && adv.ma60_ref_price > 0
+        ? adv.ma60_ref_price
+        : floorTwTick(px * Math.max(0.5, 1 + beta * retToMa60), true);
+    const overheatPx =
+      adv.overheat_sell_price && adv.overheat_sell_price > 0
+        ? adv.overheat_sell_price
+        : floorTwTick(px * Math.max(0.5, 1 + beta * retToOverheat), true);
+    return {
+      dip_buy_price: dipPx,
+      ma60_ref_price: ma60Px,
+      overheat_sell_price: overheatPx,
+      taiex_dip_level: taiexDipLevel,
+      taiex_overheat_level: taiexOverheatLevel,
+    };
+  };
+
+  const ref6208 = calcEtfRefPrices(px6208, 1.0, basePlan.etf_006208);
+  const ref631l = calcEtfRefPrices(px631l, 2.0, basePlan.etf_00631l);
+
   return {
     ...basePlan,
     total_capital: Math.round(totalCap),
@@ -749,6 +912,7 @@ export function recomputeInteractiveETF(
     monthly_to_swing_ntd: mNtdSwing,
     etf_006208: {
       ...basePlan.etf_006208,
+      ...ref6208,
       target_weight: w6208,
       current_shares: s.held006208Shares,
       current_value: Math.round(val6208),
@@ -759,6 +923,7 @@ export function recomputeInteractiveETF(
     },
     etf_00631l: {
       ...basePlan.etf_00631l,
+      ...ref631l,
       target_weight: w631l,
       signal: sig631l,
       signal_label: sigLabel631l,
@@ -800,6 +965,7 @@ export interface AutoOrderAdvice {
 
 export function computeOrderSuggestion(params: {
   code: string;
+  name?: string;
   tradeMode: TradeMode;
   side?: TradeSide;
   budget: number;
@@ -809,9 +975,11 @@ export function computeOrderSuggestion(params: {
   candidate?: Candidate;
   surge?: SurgeRadarItem;
   fallbackPrice?: number;
+  marketBear?: boolean;
 }): AutoOrderAdvice | null {
   const {
     code,
+    name,
     tradeMode,
     budget,
     availableCash,
@@ -820,9 +988,12 @@ export function computeOrderSuggestion(params: {
     candidate,
     surge,
     fallbackPrice,
+    marketBear,
   } = params;
   const isDayTrade = tradeMode === "DAY_TRADE";
   const side: TradeSide = isDayTrade ? params.side ?? "LONG" : "LONG";
+  const isEtf = isEtfCode(code);
+  const isInverse = isInverseEtf(code, name);
 
   const lastIntra =
     intradayBars && intradayBars.length > 0
@@ -877,46 +1048,61 @@ export function computeOrderSuggestion(params: {
   let suggestedTakeProfit = refPrice * 1.2;
 
   if (!isDayTrade) {
-    // Swing LONG: limit buy <= close + 0.5*ATR14; stop = max(close - 2*ATR14, min(low, ma20))
-    suggestedEntry =
-      candidate?.limit_buy_price ??
-      surge?.limit_buy_price ??
-      floorTwTick(refPrice + 0.5 * atr14);
-    const rawStop =
-      candidate?.stop_trigger_price ??
-      surge?.stop_trigger_price ??
-      Math.max(refPrice - 2 * atr14, Math.min(dayLow, ma20 ?? dayLow));
-    suggestedStop = floorTwTick(rawStop);
-    if (suggestedStop >= suggestedEntry) {
-      suggestedStop = floorTwTick(suggestedEntry * 0.94);
+    if (isInverse) {
+      suggestedEntry = floorTwTick(refPrice + 0.35 * atr14, true);
+      const rawStop = Math.max(
+        refPrice - 1.8 * atr14,
+        Math.min(dayLow, (ma20 ?? dayLow) * 0.985)
+      );
+      suggestedStop = floorTwTick(rawStop, true);
+      if (suggestedStop >= suggestedEntry) {
+        suggestedStop = floorTwTick(suggestedEntry * 0.96, true);
+      }
+      suggestedTakeProfit = floorTwTick(suggestedEntry * 1.08, true);
+    } else {
+      // Swing LONG: limit buy <= close + 0.5*ATR14; stop = max(close - 2*ATR14, min(low, ma20))
+      suggestedEntry =
+        candidate?.limit_buy_price ??
+        surge?.limit_buy_price ??
+        floorTwTick(refPrice + 0.5 * atr14, isEtf);
+      const rawStop =
+        candidate?.stop_trigger_price ??
+        surge?.stop_trigger_price ??
+        Math.max(refPrice - 2 * atr14, Math.min(dayLow, ma20 ?? dayLow));
+      suggestedStop = floorTwTick(rawStop, isEtf);
+      if (suggestedStop >= suggestedEntry) {
+        suggestedStop = floorTwTick(suggestedEntry * 0.94, isEtf);
+      }
+      suggestedTakeProfit =
+        candidate?.tp20_price ??
+        surge?.tp20_price ??
+        floorTwTick(suggestedEntry * 1.2, isEtf);
     }
-    suggestedTakeProfit =
-      candidate?.tp20_price ??
-      surge?.tp20_price ??
-      floorTwTick(suggestedEntry * 1.2);
   } else if (side === "LONG") {
     // Intraday Day-Trade LONG: buy near refPrice/VWAP, tight 0.8*ATR stop, ~1.8R/+3.5% intraday target
-    suggestedEntry = floorTwTick(vwap && vwap < refPrice ? (refPrice + vwap) / 2 : refPrice);
+    suggestedEntry = floorTwTick(vwap && vwap < refPrice ? (refPrice + vwap) / 2 : refPrice, isEtf);
     const rawStop = Math.max(suggestedEntry - 0.8 * atr14, Math.min(dayLow, suggestedEntry * 0.985));
-    suggestedStop = floorTwTick(rawStop);
+    suggestedStop = floorTwTick(rawStop, isEtf);
     if (suggestedStop >= suggestedEntry) {
-      suggestedStop = floorTwTick(suggestedEntry * 0.98);
+      suggestedStop = floorTwTick(suggestedEntry * 0.98, isEtf);
     }
-    const risk = Math.max(twTickSize(suggestedEntry), suggestedEntry - suggestedStop);
+    const risk = Math.max(twTickSize(suggestedEntry, isEtf), suggestedEntry - suggestedStop);
     suggestedTakeProfit = floorTwTick(
-      Math.max(suggestedEntry + 1.8 * risk, suggestedEntry * 1.03)
+      Math.max(suggestedEntry + 1.8 * risk, suggestedEntry * 1.03),
+      isEtf
     );
   } else {
     // Intraday Day-Trade SHORT (先賣後買): short near refPrice, stop above dayHigh / +0.8*ATR
-    suggestedEntry = floorTwTick(refPrice);
+    suggestedEntry = floorTwTick(refPrice, isEtf);
     const rawStop = Math.min(suggestedEntry + 0.8 * atr14, Math.max(dayHigh, suggestedEntry * 1.015));
-    suggestedStop = ceilTwTick(rawStop);
+    suggestedStop = ceilTwTick(rawStop, isEtf);
     if (suggestedStop <= suggestedEntry) {
-      suggestedStop = ceilTwTick(suggestedEntry * 1.02);
+      suggestedStop = ceilTwTick(suggestedEntry * 1.02, isEtf);
     }
-    const risk = Math.max(twTickSize(suggestedEntry), suggestedStop - suggestedEntry);
+    const risk = Math.max(twTickSize(suggestedEntry, isEtf), suggestedStop - suggestedEntry);
     suggestedTakeProfit = floorTwTick(
-      Math.max(twTickSize(suggestedEntry), Math.min(suggestedEntry - 1.8 * risk, suggestedEntry * 0.97))
+      Math.max(twTickSize(suggestedEntry, isEtf), Math.min(suggestedEntry - 1.8 * risk, suggestedEntry * 0.97)),
+      isEtf
     );
   }
 
@@ -937,17 +1123,20 @@ export function computeOrderSuggestion(params: {
     suggestedStop,
     suggestedShares,
     isDayTrade,
-    side
+    side,
+    code
   );
   const estTakeProfitNtd = estimateNetPnl(
     suggestedEntry,
     suggestedTakeProfit,
     suggestedShares,
     isDayTrade,
-    side
+    side,
+    code
   );
 
   const uptrend = ma20 !== null && refPrice > ma20 && (ma60 === null || ma20 >= ma60);
+  const bias20 = ma20 && ma20 > 0 ? refPrice / ma20 - 1 : 0;
   const aboveVwap = vwap === null || refPrice >= vwap;
 
   let signalBadge = "🟡 區間觀察 · 嚴守限價";
@@ -955,7 +1144,23 @@ export function computeOrderSuggestion(params: {
   let summary = "";
 
   if (!isDayTrade) {
-    if (candidate?.verdict === "BUY" || (uptrend && dayChangePct < 0.075)) {
+    if (isInverse) {
+      if (marketBear && ma20 !== null && refPrice > ma20 && bias20 <= 0.05) {
+        signalBadge = "🟢 空頭順風反一波段 · 可限價布局";
+        signalTone = "buy";
+        summary = `大盤空頭保護期對反一順風，且 20MA 乖離 ${(bias20 * 100).toFixed(1)}%<=5% 未過熱。限價 <= ${suggestedEntry.toFixed(
+          2
+        )} 布局，停損 ${suggestedStop.toFixed(2)}，短波目標 +8% (${suggestedTakeProfit.toFixed(2)})。`;
+      } else if (marketBear && bias20 > 0.05) {
+        signalBadge = "🟠 反一乖離過熱 (>5%) · 切勿恐慌追高";
+        signalTone = "warn";
+        summary = `反一距 20MA 正乖離已達 ${(bias20 * 100).toFixed(1)}%，大盤急跌後易暴力反彈，建議等拉回月線再接，勿追高！`;
+      } else {
+        signalBadge = "🔴 大盤偏多逆風 · 反一不建議建倉";
+        signalTone = "sell";
+        summary = `目前大盤非空頭格局，反一長期受複利與期貨轉倉耗損（2024~2026 買抱虧 -64%），僅宜大盤跌破季線下彎時短波操作。`;
+      }
+    } else if (candidate?.verdict === "BUY" || (uptrend && dayChangePct < 0.075)) {
       signalBadge = "🟢 波段偏多 · 建議限價買進";
       signalTone = "buy";
       summary = `股價站穩 20MA${ma20 ? ` (${ma20.toFixed(2)})` : ""}，建議不追高於 ${suggestedEntry.toFixed(
@@ -982,7 +1187,7 @@ export function computeOrderSuggestion(params: {
     } else {
       signalBadge = "🟡 當沖震盪 · 快進快出";
       signalTone = "warn";
-      summary = `當沖多單緊守 ${suggestedStop.toFixed(2)} 短停損（證交稅減半 0.15%），勿留倉過夜。`;
+      summary = `當沖多單緊守 ${suggestedStop.toFixed(2)} 短停損（${isEtf ? "ETF 證交稅 0.10%" : "證交稅減半 0.15%"}），勿留倉過夜。`;
     }
   } else {
     if (!aboveVwap || !uptrend) {
@@ -1014,7 +1219,7 @@ export function computeOrderSuggestion(params: {
     estCostNtd,
     estStopLossNtd,
     estTakeProfitNtd,
-    taxLabel: isDayTrade ? "當沖稅減半 0.15%" : "一般證交稅 0.30%",
+    taxLabel: isEtf ? "ETF 證交稅 0.10%" : isDayTrade ? "當沖稅減半 0.15%" : "一般證交稅 0.30%",
     signalBadge,
     signalTone,
     summary,

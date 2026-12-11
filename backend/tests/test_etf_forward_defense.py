@@ -249,3 +249,74 @@ def test_midday_skips_locked_limit_up_and_bear_blocks_surge_by_default(cfg):
     assert "3000" not in held_codes
     assert "3001" in held_codes
 
+
+def test_etf_allocator_outputs_concrete_dip_and_overheat_prices(cfg):
+    idx_bull = make_index(n=120, drift=0.0005)
+    plan = compute_etf_plan(
+        idx_bull, price_006208=110.0, price_00631l=220.0, cfg=cfg,
+        existing_cash_budget=100_000, monthly_budget=10_000,
+    )
+    for adv in (plan.etf_006208, plan.etf_00631l):
+        assert adv.dip_buy_price > 0
+        assert adv.ma60_ref_price > 0
+        assert adv.overheat_sell_price > adv.dip_buy_price
+        assert adv.taiex_overheat_level > adv.taiex_dip_level > 0
+
+
+def test_forward_account_morning_drawdown_uses_full_equity_not_cash_only(cfg):
+    """Regression test: when ETF holdings > 15% of capital, cash < 0.85*peak_equity must NOT falsely trigger CIRCUIT_BREAKER."""
+    u_full = make_backtest_universe(n=160)
+    u_day1 = make_backtest_universe(n=160)
+    u_day1.index = u_full.index.iloc[:-1]
+    u_day1.prices = {k: v.iloc[:-1] for k, v in u_full.prices.items()}
+    u_day1.etf_prices = {"006208": 110.0, "00631L": 220.0}
+    u_full.etf_prices = {"006208": 110.0, "00631L": 220.0}
+
+    plan = compute_etf_plan(
+        u_day1.index, price_006208=110.0, price_00631l=220.0, cfg=cfg,
+        existing_cash_budget=100_000, monthly_budget=10_000,
+    )
+    conn = connect()
+    migrate(conn)
+    d1_str = str(u_day1.index.index[-1].date())
+    cand_day1 = [{
+        "code": "3000", "name": "晶創光電", "industry": "半導體",
+        "close": float(u_day1.prices["3000"]["close"].iloc[-1]),
+        "atr14": 1.2,
+        "stop_price": float(u_day1.prices["3000"]["close"].iloc[-1]) - 2.5,
+    }]
+    # Day 1: buys ~50% ETFs (cash drops to ~50k << 85% of 100k peak!) AND queues a pending stock order
+    fwd1 = step_forward_account(
+        conn, d1_str, u_day1, cand_day1, True, cfg,
+        default_budget=100_000, etf_plan=plan, stage="final",
+    )
+    assert fwd1["cash"] < 80_000
+    assert len(fwd1["orders"]) == 1 and fwd1["orders"][0]["status"] == "PENDING"
+
+    # Day 2: morning pending stock order MUST fill (full equity ~100k, drawdown ~0%)!
+    d2_str = str(u_full.index.index[-1].date())
+    u_full.prices["3000"].iloc[-1, u_full.prices["3000"].columns.get_loc("open")] = cand_day1[0]["close"]
+    fwd2 = step_forward_account(
+        conn, d2_str, u_full, [], True, cfg,
+        default_budget=100_000, etf_plan=plan, stage="final",
+    )
+    assert fwd2["orders"][0]["status"] == "FILLED"
+    assert len(fwd2["active_positions"]) == 1
+
+
+def test_parse_price_frame_adjusts_inverse_etf_reverse_split():
+    from quant.finmind_client import is_etf_code, is_inverse_etf, parse_price_frame
+
+    assert is_etf_code("00632R") and is_inverse_etf("00632R")
+    assert not is_inverse_etf("006208")
+    rows = [
+        {"date": "2024-12-09", "open": 3.30, "max": 3.35, "min": 3.25, "close": 3.28, "Trading_Volume": 100000, "Trading_money": 328000},
+        {"date": "2024-12-10", "open": 3.28, "max": 3.32, "min": 3.26, "close": 3.28, "Trading_Volume": 100000, "Trading_money": 328000},
+        {"date": "2024-12-11", "open": 23.09, "max": 23.20, "min": 22.90, "close": 23.05, "Trading_Volume": 15000, "Trading_money": 345750},
+    ]
+    df = parse_price_frame(pd.DataFrame(rows))
+    # Pre-split close (3.28) must be scaled up by ~7.04x to match 23.09 seamlessly
+    assert 22.5 < float(df["close"].iloc[0]) < 23.5
+    assert abs(float(df["close"].iloc[2]) / float(df["close"].iloc[1]) - 1.0) < 0.05
+
+

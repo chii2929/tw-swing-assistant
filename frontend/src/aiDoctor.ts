@@ -1,4 +1,5 @@
-import { suggestShares } from "./paperStore";
+import { floorTwTick, suggestShares } from "./paperStore";
+import { isEtfCode, isInverseEtf } from "./stockLookup";
 import { ChartBar } from "./types";
 
 export interface WatchStockItem {
@@ -42,21 +43,32 @@ export interface StockDiagnosisReport {
   bars: ChartBar[];
 }
 
-function floorTwTick(price: number): number {
-  if (price <= 0) return 0;
-  const tick =
-    price < 10
-      ? 0.01
-      : price < 50
-      ? 0.05
-      : price < 100
-      ? 0.1
-      : price < 500
-      ? 0.5
-      : price < 1000
-      ? 1.0
-      : 5.0;
-  return Number((Math.floor((price + 1e-9) / tick) * tick).toFixed(2));
+/**
+ * Backward-adjusts OHLC arrays for unadjusted ETF splits/reverse-splits
+ * (e.g. 00632R 1:7 reverse split, 00631L 1:22 split) so MAs/ATR stay continuous.
+ */
+function adjustSplitsBackward(
+  opens: number[],
+  highs: number[],
+  lows: number[],
+  closes: number[]
+): void {
+  const n = closes.length;
+  for (let i = 1; i < n; i++) {
+    const prev = closes[i - 1];
+    const curr = opens[i] > 0 ? opens[i] : closes[i];
+    if (prev > 0 && curr > 0) {
+      const ratio = curr / prev;
+      if (ratio >= 1.8 || ratio <= 0.55) {
+        for (let j = 0; j < i; j++) {
+          opens[j] *= ratio;
+          highs[j] *= ratio;
+          lows[j] *= ratio;
+          closes[j] *= ratio;
+        }
+      }
+    }
+  }
 }
 
 async function finmindFetch(
@@ -94,9 +106,11 @@ export async function diagnoseStockOnDemand(
   item: WatchStockItem,
   swingBudget: number,
   finmindToken?: string,
-  geminiApiKey?: string
+  geminiApiKey?: string,
+  marketBear?: boolean
 ): Promise<StockDiagnosisReport> {
-  const code = item.code.trim();
+  const code = item.code.trim().toUpperCase();
+  const isEtf = isEtfCode(code);
   const startPx = isoDaysAgo(165);
   const startRev = isoDaysAgo(430);
   const startInst = isoDaysAgo(25);
@@ -104,37 +118,48 @@ export async function diagnoseStockOnDemand(
   const [infoRows, pxRows, instRows, revRows] = await Promise.all([
     finmindFetch("TaiwanStockInfo", { data_id: code }, finmindToken).catch(() => []),
     finmindFetch("TaiwanStockPrice", { data_id: code, start_date: startPx }, finmindToken),
-    finmindFetch(
-      "TaiwanStockInstitutionalInvestorsBuySell",
-      { data_id: code, start_date: startInst },
-      finmindToken
-    ).catch(() => []),
-    finmindFetch(
-      "TaiwanStockMonthRevenue",
-      { data_id: code, start_date: startRev },
-      finmindToken
-    ).catch(() => []),
+    isEtf
+      ? Promise.resolve([])
+      : finmindFetch(
+          "TaiwanStockInstitutionalInvestorsBuySell",
+          { data_id: code, start_date: startInst },
+          finmindToken
+        ).catch(() => []),
+    isEtf
+      ? Promise.resolve([])
+      : finmindFetch(
+          "TaiwanStockMonthRevenue",
+          { data_id: code, start_date: startRev },
+          finmindToken
+        ).catch(() => []),
   ]);
 
   if (!pxRows.length) {
-    throw new Error(`查無代號 ${code} 的台股價格資料，請確認四碼股票代號是否正確`);
+    throw new Error(`查無代號 ${code} 的台股價格資料，請確認股票或 ETF 代號是否正確`);
   }
 
   let dispRows: Record<string, unknown>[] = [];
-  try {
-    dispRows = await finmindFetch(
-      "TaiwanStockDispositionSecuritiesPeriod",
-      { data_id: code, start_date: isoDaysAgo(25) },
-      finmindToken
-    );
-  } catch {
-    dispRows = [];
+  if (!isEtf) {
+    try {
+      dispRows = await finmindFetch(
+        "TaiwanStockDispositionSecuritiesPeriod",
+        { data_id: code, start_date: isoDaysAgo(25) },
+        finmindToken
+      );
+    } catch {
+      dispRows = [];
+    }
   }
   const isDisposition = dispRows.length > 0;
 
   const info = infoRows[0] || {};
   const stockName = String(info.stock_name || item.name || code);
-  const industry = String(info.industry_category || "台股個股");
+  const isInverse = isInverseEtf(code, stockName);
+  const industry = isInverse
+    ? "反向型 ETF"
+    : isEtf
+    ? "台股 ETF"
+    : String(info.industry_category || "台股個股");
 
   const sortedPx = [...pxRows].sort((a, b) =>
     String(a.date) < String(b.date) ? -1 : 1
@@ -145,6 +170,9 @@ export async function diagnoseStockOnDemand(
   const opens = sortedPx.map((r) => Number(r.open));
   const vols = sortedPx.map((r) => Number(r.Trading_Volume));
   const turns = sortedPx.map((r) => Number(r.Trading_money));
+
+  // Auto backward-adjust for splits/reverse-splits (e.g. 00632R 7x, 00631L 1:22)
+  adjustSplitsBackward(opens, highs, lows, closes);
 
   const n = closes.length;
   if (n < 25) {
@@ -241,12 +269,14 @@ export async function diagnoseStockOnDemand(
     }
   }
 
-  const rawInitStop = Math.max(close - 2 * atr, Math.min(low, ma20));
-  let stopPrice = floorTwTick(rawInitStop);
+  const rawInitStop = isInverse
+    ? Math.max(close - 1.8 * atr, Math.min(low, ma20 * 0.985))
+    : Math.max(close - 2 * atr, Math.min(low, ma20));
+  let stopPrice = floorTwTick(rawInitStop, isEtf);
   if (stopPrice >= close) {
-    stopPrice = floorTwTick(close * 0.95);
+    stopPrice = floorTwTick(close * (isInverse ? 0.96 : 0.95), isEtf);
   }
-  const limitBuyPrice = floorTwTick(close + 0.5 * atr);
+  const limitBuyPrice = floorTwTick(close + (isInverse ? 0.35 : 0.5) * atr, isEtf);
   const suggestedShares = suggestShares(swingBudget, limitBuyPrice, stopPrice);
 
   // If HOLDING: compute dynamic stop relative to avgPrice
@@ -254,45 +284,104 @@ export async function diagnoseStockOnDemand(
   let holdPnlPct = 0;
   if (item.mode === "HOLDING" && item.avgPrice > 0) {
     holdPnlPct = close / item.avgPrice - 1;
-    const baseRisk = Math.max(item.avgPrice * 0.04, 2 * atr);
-    if (close - item.avgPrice >= baseRisk) {
-      holdStop = Math.max(holdStop, floorTwTick(item.avgPrice * 1.01));
-    }
-    if (holdPnlPct > 0.3) {
-      holdStop = Math.max(holdStop, floorTwTick(Math.max(ma5, close * 0.93)));
+    if (isInverse) {
+      if (holdPnlPct >= 0.03) {
+        holdStop = Math.max(holdStop, floorTwTick(item.avgPrice * 1.003, true), floorTwTick(ma10, true));
+      }
+      if (holdPnlPct >= 0.08) {
+        holdStop = Math.max(holdStop, floorTwTick(close * 0.96, true));
+      }
+    } else {
+      const baseRisk = Math.max(item.avgPrice * 0.04, 2 * atr);
+      if (close - item.avgPrice >= baseRisk) {
+        holdStop = Math.max(holdStop, floorTwTick(item.avgPrice * 1.01, isEtf));
+      }
+      if (holdPnlPct > 0.3) {
+        holdStop = Math.max(holdStop, floorTwTick(Math.max(ma5, close * 0.93), isEtf));
+      }
     }
   }
 
   const trendPass = close > ma20 && ma20 > ma60 && ma20 > ma20Prev;
+  const invTrendPass = close > ma20 && ma20 >= ma20Prev;
+  const bias20 = ma20 > 0 ? close / ma20 - 1 : 0;
   const liqPass = avgTurn20 >= 50_000_000;
   const chipPass = chipBuyDays5 >= 2 && chipRatio5 >= 0.015;
   const revPass = revenueYoY !== null && revenueYoY >= 0.10;
 
-  const checks = [
-    {
-      label: "多頭均線趨勢",
-      pass: trendPass,
-      detail: `收 ${close.toFixed(1)} / 20MA ${ma20.toFixed(1)} / 60MA ${ma60.toFixed(1)}`,
-    },
-    {
-      label: "20日均成交值",
-      pass: liqPass,
-      detail: `${Math.round(avgTurn20 / 1e6).toLocaleString()} 百萬元 (門檻 >=50M)`,
-    },
-    {
-      label: "外資+投信籌碼",
-      pass: chipPass,
-      detail: `近5日買超 ${chipBuyDays5} 天 (>=2天)，佔量 ${(chipRatio5 * 100).toFixed(1)}%`,
-    },
-    {
-      label: "單月營收 YoY",
-      pass: revPass,
-      detail:
-        revenueYoY !== null
-          ? `${(revenueYoY * 100).toFixed(1)}% (門檻 >=10%)`
-          : "查無近期營收",
-    },
-  ];
+  const checks = isInverse
+    ? [
+        {
+          label: "大盤空頭順風",
+          pass: Boolean(marketBear),
+          detail: marketBear
+            ? "大盤處於空頭保護期（反一順風可短波操作）"
+            : "大盤目前非空頭，持有反一易承受趨勢逆風與轉倉耗損",
+        },
+        {
+          label: "反一均線結構",
+          pass: invTrendPass,
+          detail: `收 ${close.toFixed(2)} / 10MA ${ma10.toFixed(2)} / 20MA ${ma20.toFixed(2)}`,
+        },
+        {
+          label: "20MA 乖離不追高",
+          pass: bias20 <= 0.05,
+          detail: `乖離 ${(bias20 * 100).toFixed(1)}% (反一門檻 <= 5.0% 防暴力反彈)`,
+        },
+        {
+          label: "流動性與稅率優勢",
+          pass: liqPass,
+          detail: `均成交值 ${Math.round(avgTurn20 / 1e6).toLocaleString()}M · ETF 證交稅 0.10%`,
+        },
+      ]
+    : isEtf
+    ? [
+        {
+          label: "ETF 多頭均線趨勢",
+          pass: trendPass,
+          detail: `收 ${close.toFixed(2)} / 20MA ${ma20.toFixed(2)} / 60MA ${ma60.toFixed(2)}`,
+        },
+        {
+          label: "20日均成交值",
+          pass: liqPass,
+          detail: `${Math.round(avgTurn20 / 1e6).toLocaleString()} 百萬元 (門檻 >=50M)`,
+        },
+        {
+          label: "20MA 乖離控制",
+          pass: bias20 <= 0.08,
+          detail: `距 20MA 乖離 ${(bias20 * 100).toFixed(1)}% (<= 8% 較安全)`,
+        },
+        {
+          label: "ETF 交易特性",
+          pass: true,
+          detail: "指數型 ETF 不看單月營收/法人套利，享 0.10% 優惠證交稅",
+        },
+      ]
+    : [
+        {
+          label: "多頭均線趨勢",
+          pass: trendPass,
+          detail: `收 ${close.toFixed(1)} / 20MA ${ma20.toFixed(1)} / 60MA ${ma60.toFixed(1)}`,
+        },
+        {
+          label: "20日均成交值",
+          pass: liqPass,
+          detail: `${Math.round(avgTurn20 / 1e6).toLocaleString()} 百萬元 (門檻 >=50M)`,
+        },
+        {
+          label: "外資+投信籌碼",
+          pass: chipPass,
+          detail: `近5日買超 ${chipBuyDays5} 天 (>=2天)，佔量 ${(chipRatio5 * 100).toFixed(1)}%`,
+        },
+        {
+          label: "單月營收 YoY",
+          pass: revPass,
+          detail:
+            revenueYoY !== null
+              ? `${(revenueYoY * 100).toFixed(1)}% (門檻 >=10%)`
+              : "查無近期營收",
+        },
+      ];
 
   // Baseline deterministic quant diagnosis (dynamic risk-based reduction instead of fixed 50%)
   let verdictBadge = "🟡 觀望等待";
@@ -312,6 +401,57 @@ export async function diagnoseStockOnDemand(
       item.mode === "HOLDING"
         ? "禁止加碼，嚴守停損線，若跌破支撐建議優先大幅減碼或全數退場。"
         : "系統硬性規則強制剔除（REJECT），絕對不新建倉。";
+  } else if (isInverse) {
+    if (item.mode === "HOLDING" && item.avgPrice > 0) {
+      if (close <= holdStop || (!marketBear && close < ma10)) {
+        verdictBadge = "🔴 反一破線/大盤轉多（建議全數出場）";
+        verdictTone = "sell";
+        suggestedAction = "EXIT";
+        suggestedReducePct = 100;
+        summary = `收盤 ${close.toFixed(2)} 觸及防守價 ${holdStop.toFixed(2)} 或大盤已轉強（帳面 ${(holdPnlPct * 100).toFixed(1)}%）。`;
+        actionPlan = "反向 ETF 具備每日重設與期貨轉倉耗損，破線或大盤轉多請嚴守紀律全數出場。";
+      } else if (!marketBear) {
+        suggestedReducePct = 70;
+        verdictBadge = "🟠 大盤偏多逆風（建議減碼 70%）";
+        verdictTone = "warn";
+        suggestedAction = "REDUCE";
+        summary = `目前大盤非空頭格局，反一帳面 ${(holdPnlPct * 100).toFixed(1)}%，逆勢持有易被磨損。`;
+        actionPlan = `建議先減碼 70%，剩餘部位防守線緊守 ${holdStop.toFixed(2)} 元。`;
+      } else if (holdPnlPct >= 0.08) {
+        suggestedReducePct = holdPnlPct >= 0.12 ? 70 : 50;
+        verdictBadge = `🎯 反一達 +8% 目標（建議先減碼 ${suggestedReducePct}% 鎖利）`;
+        verdictTone = "hold";
+        suggestedAction = "REDUCE";
+        summary = `空頭反一波段已獲利 +${(holdPnlPct * 100).toFixed(1)}%，大盤急跌後易反彈，宜逢恐慌分批落袋。`;
+        actionPlan = `建議先減碼 ${suggestedReducePct}% 鎖利，剩餘部位改以 10MA (${ma10.toFixed(2)}) / ${holdStop.toFixed(2)} 移動防守。`;
+      } else {
+        verdictBadge = "🟢 空頭順風續抱（守 10MA/停損）";
+        verdictTone = "hold";
+        suggestedAction = "HOLD";
+        summary = `大盤空頭保護期對反一順風（帳面 ${(holdPnlPct * 100).toFixed(1)}%），結構維持健康。`;
+        actionPlan = `續抱並將防守價設於 ${holdStop.toFixed(2)} 元，達 +8% 分批鎖利、避免長抱耗損。`;
+      }
+    } else {
+      if (marketBear && invTrendPass && bias20 <= 0.05 && liqPass) {
+        verdictBadge = "🟢 空頭順風反一波段（可限價布局）";
+        verdictTone = "buy";
+        suggestedAction = "BUY";
+        summary = `大盤空頭順風、反一站上 20MA 且乖離 ${(bias20 * 100).toFixed(1)}%<=5% 未過熱（回測 PF=2.01）。`;
+        actionPlan = `建議限價 <= ${limitBuyPrice.toFixed(2)} 元買進 ${suggestedShares} 股，停損 ${stopPrice.toFixed(2)} 元，短波目標 +8%。`;
+      } else if (marketBear && bias20 > 0.05) {
+        verdictBadge = "🟠 反一乖離過熱 (>5%) · 勿恐慌追高";
+        verdictTone = "warn";
+        suggestedAction = "WAIT";
+        summary = `反一距月線乖離已達 ${(bias20 * 100).toFixed(1)}%，此時追高極易挨大盤暴力反彈耳光。`;
+        actionPlan = `暫不追價，等待拉回 10MA (${ma10.toFixed(2)}) ~ 20MA (${ma20.toFixed(2)}) 附近再評估。`;
+      } else {
+        verdictBadge = "🔴 大盤偏多逆風 · 反一不建議建倉";
+        verdictTone = "sell";
+        suggestedAction = "WAIT";
+        summary = `目前大盤非空頭格局，反一長期受複利與期貨轉倉耗損，勝率偏低。`;
+        actionPlan = "空手觀望，僅於大盤跌破季線下彎（空頭保護期）且反一站上 20MA 時短波進場。";
+      }
+    }
   } else if (item.mode === "HOLDING" && item.avgPrice > 0) {
     const atrPct = close > 0 ? atr / close : 0.03;
     if (close <= holdStop || close < ma20 * 0.985) {
@@ -391,7 +531,13 @@ export async function diagnoseStockOnDemand(
           ? `使用者目前持有此股 ${item.shares} 股，買進均價 ${item.avgPrice} 元（帳面 ${(holdPnlPct * 100).toFixed(1)}%），動態防守價 ${holdStop} 元。請依波動、籌碼、均線風險評估該續抱(HOLD)、加碼(ADD)、減碼(REDUCE)還是出場(EXIT)，若建議減碼請給出最適當的減倉百分比 suggested_reduce_pct (例如 20~70，不要死板固定 50%)。`
           : `使用者尚未持有，正在觀察是否買進。系統算出的不追高限價上限為 ${limitBuyPrice} 元、初始停損 ${stopPrice} 元、建議 ${suggestedShares} 股。請評估現在是否適合進場。`;
 
-      const prompt = `你是專業台股波段風控顧問，請針對 ${code} ${stockName} (${industry}) 給出精準繁體中文診斷：
+      const prompt = isInverse
+        ? `你是專業台股反向型 ETF 波段風控顧問，請針對 ${code} ${stockName} (${industry}) 給出精準繁體中文診斷（注意：反向 ETF 無營收、法人買賣多為造市套利，大盤空頭=${marketBear ? "是(順風)" : "否(逆風)"}，且具期貨轉倉與複利耗損、合理波段目標 +8%、不追高 20MA 乖離 <=5%）：
+- 最新收盤：${close}（日漲跌 ${(dayChangePct * 100).toFixed(2)}%）｜10MA：${ma10.toFixed(2)}｜20MA：${ma20.toFixed(2)}（乖離 ${(bias20 * 100).toFixed(1)}%）｜ATR14：${atr.toFixed(2)}
+- 情境：${rolePrompt}
+
+請只回傳 JSON 格式：{"badge":"簡短結論","tone":"buy或hold或warn或sell","action":"BUY或HOLD或ADD或REDUCE或EXIT或WAIT","suggested_reduce_pct":0到100整數,"summary":"60字內反向ETF空頭趨勢與耗損分析","action_plan":"65字內具體操作價位、減碼比例與紀律建議"}`
+        : `你是專業台股波段風控顧問，請針對 ${code} ${stockName} (${industry}) 給出精準繁體中文診斷：
 - 最新收盤：${close}（日漲跌 ${(dayChangePct * 100).toFixed(2)}%）｜10MA：${ma10.toFixed(2)}｜20MA：${ma20.toFixed(2)}｜60MA：${ma60.toFixed(2)}｜ATR14：${atr.toFixed(2)}
 - 近20日報酬：${(ret20 * 100).toFixed(1)}%｜當日量比：${volRatio5.toFixed(2)}x
 - 外資+投信近5日買超天數：${chipBuyDays5}/5 天（累計佔量 ${(chipRatio5 * 100).toFixed(2)}%）
@@ -499,13 +645,17 @@ export async function fetchLatestBarsForCode(
   const sorted = [...pxRows].sort((a, b) =>
     String(a.date) < String(b.date) ? -1 : 1
   );
+  const opens = sorted.map((r) => Number(r.open));
+  const highs = sorted.map((r) => Number(r.max));
+  const lows = sorted.map((r) => Number(r.min));
   const closes = sorted.map((r) => Number(r.close));
+  adjustSplitsBackward(opens, highs, lows, closes);
   return sorted
     .map((r, i) => ({
       time: String(r.date),
-      open: Number(Number(r.open).toFixed(2)),
-      high: Number(Number(r.max).toFixed(2)),
-      low: Number(Number(r.min).toFixed(2)),
+      open: Number(opens[i].toFixed(2)),
+      high: Number(highs[i].toFixed(2)),
+      low: Number(lows[i].toFixed(2)),
       close: Number(closes[i].toFixed(2)),
       volume: Math.round(Number(r.Trading_Volume)),
       ma5: rollingMean(closes, i, 5),

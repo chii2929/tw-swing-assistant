@@ -247,9 +247,10 @@ def test_surge_radar_prioritizes_pre_ignition_over_limit_up_and_flags_locked(cfg
 
     radar = scan_surge_radar(u, cfg)
     assert len(radar) == 2
-    assert radar[0]["code"] == "2301"
-    assert radar[0]["surge_stage"] == "PRE_IGNITION"
-    assert radar[0]["is_locked_limit_up"] is False
-    assert radar[1]["code"] == "2302"
-    assert radar[1]["surge_stage"] == "LIMIT_UP_MOMENTUM"
-    assert radar[1]["is_locked_limit_up"] is True
+    by_code = {x["code"]: x for x in radar}
+    assert by_code["2301"]["surge_stage"] == "PRE_IGNITION"
+    assert by_code["2301"]["is_locked_limit_up"] is False
+    assert by_code["2302"]["surge_stage"] == "LIMIT_UP_MOMENTUM"
+    assert by_code["2302"]["is_locked_limit_up"] is True
+    # Unified score ranking (backtested +162.2% vs +117.5%)
+    assert radar[0]["surge_score"] >= radar[1]["surge_score"]

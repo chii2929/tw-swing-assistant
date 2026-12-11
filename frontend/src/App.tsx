@@ -52,6 +52,7 @@ import {
   buildClosedTrade,
   computeLocalTradeStats,
   computeOrderSuggestion,
+  DEFAULT_AI_DAY_TRADE_SIM,
   DEFAULT_USER_SETTINGS,
   estimateNetPnl,
   estimateOrderCost,
@@ -66,6 +67,7 @@ import {
   suggestShares,
 } from "./paperStore";
 import {
+  AiDayTradeSimState,
   AppSimPortfolio,
   Candidate,
   ChartBar,
@@ -196,6 +198,8 @@ export default function App() {
         ledger: loaded.ledger || [],
         watchlist: loaded.watchlist || [],
         appSim: loaded.appSim,
+        aiDayTradeSim: loaded.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM,
+        aiCapitalTopUp: loaded.aiCapitalTopUp ?? 0,
         finmindToken: loaded.finmindToken || "",
         geminiApiKey: loaded.geminiApiKey || "",
         telegramBotToken: loaded.telegramBotToken || "",
@@ -232,6 +236,7 @@ export default function App() {
   const [stopAlerts, setStopAlerts] = useState<StopLossAlertEvent[]>([]);
   const [aiSimItems, setAiSimItems] = useState<AiIntradaySimItem[]>([]);
   const [aiSimLogs, setAiSimLogs] = useState<string[]>([]);
+  const [realLedgerKind, setRealLedgerKind] = useState<"STOCK" | "ETF">("STOCK");
 
   // Universal Quick Sim Order Modal (with Day-Trade, Auto Buy/Sell & Stop Advice, Custom Shares, Next-Day Pending)
   const [quickOrderModal, setQuickOrderModal] = useState<{
@@ -511,7 +516,8 @@ export default function App() {
   const handleSimBuyFromWatchlist = async (
     w: WatchStockItem,
     customShares?: number,
-    tradeMode: TradeMode = "SWING"
+    tradeMode: TradeMode = "SWING",
+    customPrice?: number
   ) => {
     if (!snap) return;
     const rep = w.lastReport;
@@ -519,6 +525,7 @@ export default function App() {
     const iBars = liveIntraCharts[w.code] ?? snap.intraday_charts?.[w.code];
     const adv = computeOrderSuggestion({
       code: w.code,
+      name: rep?.name || w.name,
       tradeMode,
       side: "LONG",
       budget: Math.max(20000, settings.allocatedForwardBudget) * snap.forward_live.defense.risk_scale,
@@ -526,11 +533,17 @@ export default function App() {
       bars,
       intradayBars: iBars,
       fallbackPrice: rep?.close || w.avgPrice,
+      marketBear: snap.dashboard.market.bear,
     });
     if (!adv || adv.refPrice <= 0) {
       notify(`${w.code} 尚未有最新報價，請先點擊評估更新`);
       return;
     }
+    const entryPx = customPrice !== undefined && customPrice > 0 ? customPrice : adv.suggestedEntry;
+    const stopPx =
+      adv.suggestedStop < entryPx
+        ? adv.suggestedStop
+        : Number((entryPx * (tradeMode === "DAY_TRADE" ? 0.98 : 0.94)).toFixed(2));
     const ok = await placeUnifiedSimOrder({
       code: w.code,
       name: rep?.name || w.name,
@@ -538,8 +551,8 @@ export default function App() {
         rep?.industry || lookupStockSync(w.code, snap.stock_directory)?.industry || "自選觀察",
       tradeMode,
       side: "LONG",
-      entryPrice: adv.suggestedEntry,
-      stopPrice: adv.suggestedStop,
+      entryPrice: entryPx,
+      stopPrice: stopPx,
       takeProfitPrice: adv.suggestedTakeProfit,
       customShares,
       note: tradeMode === "DAY_TRADE" ? "由自選觀察轉當沖模擬" : "由自選觀察轉波段模擬",
@@ -565,8 +578,8 @@ export default function App() {
     }
   };
 
-  // Silent 5-Minute Background Refresh + Stop-Loss Alert Dispatcher + AI Simultaneous Intraday Screen/Sim
-  const runSilentFiveMinCycle = async () => {
+  // Silent 5-Minute Background Refresh + Stop-Loss Alert Dispatcher + AI Simultaneous Intraday Screen/Sim + AI Day-Trading
+  const runSilentFiveMinCycle = async (forceAiDayTrade = false) => {
     if (!snap || refreshingCharts) return;
     const cands = snap.dashboard.candidates ?? [];
     const surges = snap.dashboard.surge_radar ?? [];
@@ -774,6 +787,107 @@ export default function App() {
         stopOuts.length ? ` (${stopOuts.map((b) => b.code).join(",")})` : ""
       }`;
       setAiSimLogs((prev) => [summaryLog, ...prev].slice(0, 12));
+
+      // 4. Independent AI Day-Trading Simulation (runs automatically intraday if enabled, or on manual click)
+      const curAiDt: AiDayTradeSimState = paper.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM;
+      if ((curAiDt.enabled && sess.isIntraday) || forceAiDayTrade) {
+        let dtCash = curAiDt.cash;
+        let dtPositions = [...curAiDt.positions];
+        const dtClosed = [...curAiDt.closedTrades];
+        const dtLogs = [...curAiDt.logs];
+        const isEodOffset = sess.isIntraday && sess.minutesTw >= 13 * 60 + 20;
+        const allQ = { ...liveQuotes, ...quotes };
+
+        // 4a. Check exits (Stop-Loss / Take-Profit / 13:20 EOD Offset)
+        const remaining: LocalPaperPosition[] = [];
+        for (const p of dtPositions) {
+          const q = allQ[p.code];
+          const px = q?.close ?? p.entry_price;
+          const hitStop = (q?.low ?? px) <= p.current_stop;
+          const hitTp = p.take_profit !== undefined && p.take_profit > 0 && (q?.high ?? px) >= p.take_profit;
+          if (hitStop || hitTp || isEodOffset) {
+            const exitPx = hitStop ? p.current_stop : hitTp && p.take_profit ? p.take_profit : px;
+            const reason = hitStop ? "AI_DT_STOP" : hitTp ? "AI_DT_TP" : "AI_DT_EOD_OFFSET";
+            const tr = buildClosedTrade(p, sess.todayTw || snap.meta.trade_date, exitPx, p.shares, 0, reason, true, p.note);
+            const entryFeePaid = brokerFee(p.entry_price * p.shares);
+            dtCash = Math.round(dtCash + p.entry_price * p.shares + entryFeePaid + tr.net_pnl);
+            dtClosed.unshift(tr);
+            dtLogs.unshift(
+              `${sess.todayTw} ${nowStr} [AI當沖平倉 ${reason}] ${p.code} ${p.name} ${p.shares}股 @ ${exitPx.toFixed(2)} (${fmtNtd(tr.net_pnl)})`
+            );
+          } else {
+            remaining.push(p);
+          }
+        }
+        dtPositions = remaining;
+
+        // 4b. Open new AI day-trade positions (max 2 concurrent, skip before 13:10 unless manual test)
+        const canOpen = forceAiDayTrade || (sess.isIntraday && sess.minutesTw < 13 * 60 + 10);
+        if (canOpen && dtPositions.length < 2) {
+          const candidatesForDt = aiRes.filter(
+            (x) =>
+              (x.aiAction === "AI_DAYTRADE_LONG" || x.aiAction === "AI_BUY_BREAKOUT") &&
+              !dtPositions.some((p) => p.code === x.code)
+          );
+          for (const item of candidatesForDt) {
+            if (dtPositions.length >= 2) break;
+            const adv = computeOrderSuggestion({
+              code: item.code,
+              name: item.name,
+              tradeMode: "DAY_TRADE",
+              side: "LONG",
+              budget: curAiDt.initialCapital,
+              availableCash: dtCash,
+              bars: nextDaily[item.code],
+              intradayBars: nextIntra[item.code],
+              fallbackPrice: item.price,
+              marketBear: snap.dashboard.market.bear,
+            });
+            if (!adv || adv.suggestedEntry <= 0 || adv.suggestedStop >= adv.suggestedEntry) continue;
+            const qty = adv.suggestedShares;
+            const cost = estimateOrderCost(adv.suggestedEntry, qty);
+            if (qty <= 0 || cost > dtCash) continue;
+            dtCash = Math.round(dtCash - cost);
+            dtPositions.unshift({
+              id: `aidt-${Date.now()}-${item.code}`,
+              code: item.code,
+              name: item.name,
+              industry: item.industry,
+              entry_date: sess.todayTw || snap.meta.trade_date,
+              entry_price: adv.suggestedEntry,
+              shares: qty,
+              initial_shares: qty,
+              initial_stop: adv.suggestedStop,
+              current_stop: adv.suggestedStop,
+              take_profit: adv.suggestedTakeProfit,
+              highest_price: adv.suggestedEntry,
+              lowest_price: adv.suggestedEntry,
+              partial_exit_done: false,
+              breakeven_done: false,
+              session: "INTRADAY",
+              trade_mode: "DAY_TRADE",
+              side: "LONG",
+              note: `AI盤中當沖模擬 (${item.aiReason})`,
+            });
+            dtLogs.unshift(
+              `${sess.todayTw} ${nowStr} [AI當沖開倉] ${item.code} ${item.name} ${qty}股 @ ${adv.suggestedEntry.toFixed(2)} (含費 $${cost.toLocaleString()} · 停損 ${adv.suggestedStop.toFixed(2)})`
+            );
+          }
+        }
+
+        const nextAiDt: AiDayTradeSimState = {
+          ...curAiDt,
+          cash: dtCash,
+          positions: dtPositions,
+          closedTrades: dtClosed.slice(0, 60),
+          logs: dtLogs.slice(0, 30),
+          lastScanAt: `${sess.todayTw} ${nowStr}`,
+        };
+        await updatePaper({ ...paper, aiDayTradeSim: nextAiDt });
+        if (forceAiDayTrade) {
+          notify(`AI 當沖掃描完成！目前持有 ${dtPositions.length} 檔當沖部位`);
+        }
+      }
     } finally {
       setRefreshingCharts(false);
     }
@@ -782,16 +896,20 @@ export default function App() {
   // Run initial silent intraday scan once snapshot loads
   useEffect(() => {
     if (!snap) return;
-    void runSilentFiveMinCycle();
+    void runSilentFiveMinCycle(false);
   }, [snap?.meta.trade_date]);
 
-  // 5-Minute (300s) Countdown Interval — completely silent UI refresh
+  // 5-Minute (300s) Countdown Interval — ONLY runs automatically during Taiwan intraday hours (09:00~13:30 Mon-Fri)
   useEffect(() => {
     if (!autoRefreshEnabled || !snap) return;
     const timer = window.setInterval(() => {
+      if (!getTaiwanMarketSession().isIntraday) {
+        setSecondsUntilRefresh(300);
+        return;
+      }
       setSecondsUntilRefresh((prev) => {
         if (prev <= 1) {
-          void runSilentFiveMinCycle();
+          void runSilentFiveMinCycle(false);
           return 300;
         }
         return prev - 1;
@@ -804,6 +922,7 @@ export default function App() {
     paper.watchlist?.length,
     paper.appSim?.stockPositions.length,
     paper.positions.length,
+    paper.aiDayTradeSim?.enabled,
   ]);
 
   const handleApplyStopRaise = async (id: string, newStop: number) => {
@@ -1692,6 +1811,7 @@ export default function App() {
               watchlist={paper.watchlist ?? []}
               ledgerHoldings={stockReplay.holdings}
               swingBudget={settings.allocatedForwardBudget}
+              marketBear={market.bear}
               finmindToken={paper.finmindToken ?? ""}
               geminiApiKey={paper.geminiApiKey ?? ""}
               stockDirectory={snap.stock_directory}
@@ -2103,6 +2223,42 @@ export default function App() {
                       </div>
                     </div>
                   </div>
+                  {etf.dip_buy_price && etf.overheat_sell_price && (
+                    <div className="rounded-xl border border-amber-500/25 bg-bgDeep/70 p-2.5 space-y-1.5 text-xs">
+                      <div className="text-[11px] font-semibold text-amber-300">
+                        🎯 高低點加減碼實際參考價位（依大盤位階換算）
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="rounded-lg bg-red-500/10 border border-red-500/25 p-2">
+                          <div className="text-[10px] text-slate-400">🟢 逢低加碼買點</div>
+                          <div className="font-bold text-twUp">
+                            &le; {etf.dip_buy_price.toFixed(2)} 元
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            大盤 &le; {etf.taiex_dip_level?.toLocaleString()} 點
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-slate-800/70 border border-slate-700 p-2">
+                          <div className="text-[10px] text-slate-400">⚖️ 季線支撐參考</div>
+                          <div className="font-bold text-slate-100">
+                            {(etf.ma60_ref_price ?? etf.price).toFixed(2)} 元
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            大盤 60MA {Math.round(liveEtfPlan.taiex_ma60).toLocaleString()} 點
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/25 p-2">
+                          <div className="text-[10px] text-slate-400">🟠 高檔減碼／不追高</div>
+                          <div className="font-bold text-twDown">
+                            &ge; {etf.overheat_sell_price.toFixed(2)} 元
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            大盤 &ge; {etf.taiex_overheat_level?.toLocaleString()} 點
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -2187,355 +2343,217 @@ export default function App() {
             allocationMode={settings.allocationMode ?? "AI_AUTO"}
             appSim={paper.appSim}
             onChangeSim={(nextSim) => updatePaper({ ...paper, appSim: nextSim })}
+            aiCapitalTopUp={paper.aiCapitalTopUp ?? 0}
+            onChangeAiCapitalTopUp={(nextTopUp) =>
+              updatePaper({ ...paper, aiCapitalTopUp: nextTopUp })
+            }
+            aiDayTradeSim={paper.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM}
+            onChangeAiDayTradeSim={(nextAiDt) =>
+              updatePaper({ ...paper, aiDayTradeSim: nextAiDt })
+            }
+            onRunAiDayTradeScan={() => void runSilentFiveMinCycle(true)}
+            runningAiDayTrade={refreshingCharts}
             onGoETF={() => setTab("etf")}
             notify={notify}
           />
         )}
 
-        {/* ================= TAB 4: 手動模擬與覆盤日誌 ================= */}
-        {tab === "journal" && (
-          <div className="space-y-4">
-            {/* Real stock ledger: actual daily buys/sells */}
-            <div className="rounded-2xl border border-red-500/30 bg-panel p-4">
-              <h2 className="mb-2.5 text-sm font-semibold">
-                我的真實個股成績單（依實際進出帳本，已扣手續費與 0.3% 證交稅）
-              </h2>
-              <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-                <div className="rounded-xl bg-panelSoft p-2.5">
-                  <div className="text-slate-400">真實勝率</div>
-                  <div className="mt-0.5 text-base font-bold text-twUp">
-                    {realStats.total_trades === 0
-                      ? "尚無賣出"
-                      : `${(realStats.win_rate * 100).toFixed(1)}% (${realStats.wins}勝${realStats.losses}敗)`}
+        {/* ================= TAB 4: 真實帳本（個股＋ETF 合併成績單，無重複模擬表單） ================= */}
+        {tab === "journal" && (() => {
+          const etfRealizedPnl = etfReplay.realized.reduce((s, t) => s + t.net_pnl, 0);
+          const stockUnrealizedPnl = stockReplay.holdings.reduce((s, h) => {
+            const px = latestPrices[h.code] ?? h.avgPrice;
+            return s + (px - h.avgPrice) * h.shares;
+          }, 0);
+          const etfUnrealizedPnl =
+            etfReplay.holdings.length > 0
+              ? etfReplay.holdings.reduce((s, h) => {
+                  const px = latestPrices[h.code] ?? h.avgPrice;
+                  return s + (px - h.avgPrice) * h.shares;
+                }, 0)
+              : pnl6208 + pnl631l;
+          const totalRealizedAll = realStats.total_net_pnl + etfRealizedPnl;
+          const totalUnrealizedAll = Math.round(stockUnrealizedPnl + etfUnrealizedPnl);
+          const combinedTotalPnl = totalRealizedAll + totalUnrealizedAll;
+          const allRealizedList = [...stockReplay.realized, ...etfReplay.realized].sort((a, b) =>
+            a.exit_date < b.exit_date ? 1 : -1
+          );
+          const totalHeldCount =
+            stockReplay.holdings.length +
+            (etfReplay.holdings.length > 0
+              ? etfReplay.holdings.length
+              : (effectiveSettings.held006208Shares > 0 ? 1 : 0) +
+                (effectiveSettings.held00631LShares > 0 ? 1 : 0));
+
+          return (
+            <div className="space-y-4">
+              {/* Unified Real Performance Scoreboard (Stocks + ETFs combined!) */}
+              <div className="rounded-2xl border border-red-500/30 bg-panel p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-100">
+                      📒 我的真實總投資成績單（個股 ＋ ETF 合併計算）
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      僅記錄真實券商成交的個股與 ETF（已扣手續費與證交稅）；虛擬演練請至「模擬操盤」分頁，兩者完全分流不重疊。
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={handleExportJson}
+                      className="flex items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                    >
+                      <Download className="h-3.5 w-3.5" /> 備份匯出
+                    </button>
+                    <label className="flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800">
+                      <Upload className="h-3.5 w-3.5" /> 還原匯入
+                      <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
+                    </label>
                   </div>
                 </div>
-                <div className="rounded-xl bg-panelSoft p-2.5">
-                  <div className="text-slate-400">已實現淨損益</div>
-                  <div className={`mt-0.5 text-base font-bold ${twColor(realStats.total_net_pnl)}`}>
-                    {fmtNtd(realStats.total_net_pnl)}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-panelSoft p-2.5">
-                  <div className="text-slate-400">賺賠比 / PF</div>
-                  <div className="mt-0.5 text-base font-bold text-amber-300">
-                    {realStats.payoff_ratio.toFixed(2)} / {realStats.profit_factor.toFixed(2)}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-panelSoft p-2.5">
-                  <div className="text-slate-400">持倉檔數</div>
-                  <div className="mt-0.5 text-base font-bold">
-                    {stockReplay.holdings.length} / 4 檔
-                  </div>
-                </div>
-              </div>
-              {stockReplay.realized.length > 0 && (
-                <div className="mt-3 space-y-1.5">
-                  {[...stockReplay.realized].reverse().map((t, i) => (
-                    <div key={i} className="flex justify-between rounded-xl bg-panelSoft px-3 py-2 text-xs">
-                      <span>
-                        {t.code} {t.name} · {t.shares}股 ({t.entry_price} → {t.exit_price}) · 持有 {t.hold_days} 天
-                      </span>
-                      <span className={`font-bold ${twColor(t.net_pnl)}`}>{fmtNtd(t.net_pnl)}</span>
+
+                <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                  <div className="rounded-xl bg-panelSoft p-2.5">
+                    <div className="text-slate-400">合併總損益 (已實現+未實現)</div>
+                    <div className={`mt-0.5 text-base font-bold ${twColor(combinedTotalPnl)}`}>
+                      {fmtNtd(combinedTotalPnl)}
                     </div>
-                  ))}
+                  </div>
+                  <div className="rounded-xl bg-panelSoft p-2.5">
+                    <div className="text-slate-400">已實現淨損益 (股/ETF)</div>
+                    <div className={`mt-0.5 text-base font-bold ${twColor(totalRealizedAll)}`}>
+                      {fmtNtd(totalRealizedAll)}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      股 {fmtNtd(realStats.total_net_pnl)} · ETF {fmtNtd(etfRealizedPnl)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-panelSoft p-2.5">
+                    <div className="text-slate-400">未實現損益 (股/ETF)</div>
+                    <div className={`mt-0.5 text-base font-bold ${twColor(totalUnrealizedAll)}`}>
+                      {fmtNtd(totalUnrealizedAll)}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      股 {fmtNtd(stockUnrealizedPnl)} · ETF {fmtNtd(etfUnrealizedPnl)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-panelSoft p-2.5">
+                    <div className="text-slate-400">真實個股勝率 / 總持股</div>
+                    <div className="mt-0.5 text-base font-bold text-twUp">
+                      {realStats.total_trades === 0
+                        ? `尚無賣出 (${totalHeldCount}檔)`
+                        : `${(realStats.win_rate * 100).toFixed(1)}% (${realStats.wins}勝${realStats.losses}敗)`}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      真實持倉共 {totalHeldCount} 檔（含 ETF）
+                    </div>
+                  </div>
                 </div>
-              )}
-            </div>
 
-            <LedgerPanel
-              kind="STOCK"
-              title="個股每日實際進出帳本（只填代號自動帶出名稱＆產業）"
-              hint="輸入四碼代號即自動帶出股票名稱與產業，只需填實際股數與成交均價。系統以移動平均成本計算持倉與真實勝率。"
-              entries={ledger}
-              today={snap.meta.trade_date}
-              latestPrices={latestPrices}
-              stockDirectory={snap.stock_directory}
-              finmindToken={paper.finmindToken}
-              onAdd={addLedger}
-              onDelete={deleteLedger}
-              notify={notify}
-            />
-
-            <div className="rounded-xl bg-panelSoft px-3 py-2 text-[11px] text-slate-400">
-              以下為「模擬追蹤」區（用於試算停損/減碼提示，不計入上方真實成績）。
-            </div>
-            {/* Active Manual Positions */}
-            <div className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold">
-                  手動追蹤中部位（{evaluatedPositions.length} / 4 檔）
-                </h2>
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={handleExportJson}
-                    className="flex items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
-                  >
-                    <Download className="h-3.5 w-3.5" /> 匯出
-                  </button>
-                  <label className="flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800">
-                    <Upload className="h-3.5 w-3.5" /> 匯入
-                    <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
-                  </label>
-                </div>
-              </div>
-
-              {evaluatedPositions.length === 0 ? (
-                <div className="py-4 text-center text-xs text-slate-400">
-                  <ShieldAlert className="mx-auto mb-1.5 h-6 w-6 text-slate-500" />
-                  尚無手動追蹤部位，可由「今日決策」加入或由下方表單建立。
-                </div>
-              ) : (
-                evaluatedPositions.map((ev) => {
-                  const p = ev.pos;
-                  return (
-                    <div key={p.id} className="rounded-xl bg-panelSoft p-3.5 space-y-2 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="font-bold text-sm">
-                          {p.code} {p.name} ({p.shares} 股 @ {p.entry_price.toFixed(2)})
-                        </span>
-                        <span className="rounded-full border border-slate-700 bg-bgDeep px-2.5 py-0.5 text-[11px]">
-                          {ev.actionBadge}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        🤖 AI 風險評估：{ev.advice.reason}
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-slate-300">
+                {allRealizedList.length > 0 && (
+                  <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
+                    <div className="text-[11px] font-semibold text-slate-300">
+                      近期真實已實現損益明細（個股＋ETF 合併）：
+                    </div>
+                    {allRealizedList.slice(0, 12).map((t, i) => (
+                      <div key={i} className="flex justify-between rounded-xl bg-panelSoft px-3 py-2 text-xs">
                         <span>
-                          現價 {ev.currentPrice.toFixed(2)}{" "}
-                          <span className={`font-semibold ${twColor(ev.dayChangePct)}`}>
-                            (日 {ev.dayChangePct >= 0 ? "+" : ""}
-                            {(ev.dayChangePct * 100).toFixed(1)}%)
-                          </span>{" "}
-                          · 未實現{" "}
-                          <strong className={twColor(ev.unrealizedPnl)}>
-                            {fmtNtd(ev.unrealizedPnl)} ({ev.unrealizedPct >= 0 ? "+" : ""}
-                            {(ev.unrealizedPct * 100).toFixed(1)}%)
-                          </strong>{" "}
-                          · 停損 <strong className="text-twDown">{p.current_stop.toFixed(2)}</strong>
+                          <strong>{t.code} {t.name}</strong> · {t.shares}股 ({t.entry_price} → {t.exit_price}) · 持有 {t.hold_days} 天
                         </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {ev.recommendedStop > p.current_stop && (
-                            <button
-                              onClick={() => handleApplyStopRaise(p.id, ev.recommendedStop)}
-                              className="rounded-lg bg-amber-500/20 px-2.5 py-1 text-amber-300"
-                            >
-                              上移停損 {ev.recommendedStop.toFixed(2)}
-                            </button>
-                          )}
-                          {ev.advice.action === "REDUCE" &&
-                            ev.advice.reducePct > 0 &&
-                            ev.advice.reducePct < 100 &&
-                            p.shares >= 2 && (
-                              <button
-                                onClick={() =>
-                                  handlePartialReduce(
-                                    p,
-                                    ev.advice.reduceShares,
-                                    ev.currentPrice,
-                                    ev.holdDays,
-                                    `AI依風險建議減碼 ${ev.advice.reducePct}%`
-                                  )
-                                }
-                                className="rounded-lg bg-amber-500 px-2.5 py-1 font-semibold text-slate-950"
-                              >
-                                依AI減碼 {ev.advice.reducePct}% ({ev.advice.reduceShares}股)
-                              </button>
-                            )}
-                          {p.shares >= 2 && (
-                            <button
-                              onClick={() => {
-                                const raw = window.prompt(
-                                  `輸入 ${p.code} 減碼比例 %（目前 ${p.shares} 股，AI 建議 ${
-                                    ev.advice.reducePct > 0 && ev.advice.reducePct < 100
-                                      ? ev.advice.reducePct
-                                      : 30
-                                  }%）：`,
-                                  String(
-                                    ev.advice.reducePct > 0 && ev.advice.reducePct < 100
-                                      ? ev.advice.reducePct
-                                      : 30
-                                  )
-                                );
-                                const pct = Number(raw);
-                                if (pct > 0 && pct < 100) {
-                                  const qty = Math.max(1, Math.round((p.shares * pct) / 100));
-                                  void handlePartialReduce(
-                                    p,
-                                    qty,
-                                    ev.currentPrice,
-                                    ev.holdDays,
-                                    `自訂減碼 ${pct}%`
-                                  );
-                                }
-                              }}
-                              className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-200"
-                            >
-                              自訂減碼%
-                            </button>
-                          )}
-                          <button
-                            onClick={() => handleRemovePositionWithoutScore(p)}
-                            title="移除誤加項目（不計入覆盤成績單）"
-                            className="rounded-lg border border-slate-700 px-2 py-1 text-slate-400 hover:text-red-400"
-                          >
-                            移除
-                          </button>
-                          <button
-                            onClick={() => {
-                              setClosingPos(p);
-                              setClosePrice(ev.currentPrice.toFixed(2));
-                            }}
-                            className="rounded-lg bg-emerald-600 px-2.5 py-1 font-semibold text-white"
-                          >
-                            平倉
-                          </button>
-                        </div>
+                        <span className={`font-bold ${twColor(t.net_pnl)}`}>{fmtNtd(t.net_pnl)}</span>
                       </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
-            {/* Manual Scoreboard */}
-            <div className="rounded-2xl border border-slate-800 bg-panel p-4">
-              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-slate-300">
-                  個人手動覆盤成績單（已扣手續費與 0.3% 證交稅）
-                </h3>
-                {paper.closedTrades.length > 0 && (
+              {/* Switcher between Real Stock Ledger & Real ETF Ledger */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex rounded-xl border border-slate-700 bg-panel p-0.5 text-xs">
                   <button
                     type="button"
-                    onClick={handleResetScoreboard}
-                    className="inline-flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/10 px-2.5 py-1 text-[11px] font-semibold text-red-300 hover:bg-red-500/20"
+                    onClick={() => setRealLedgerKind("STOCK")}
+                    className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${
+                      realLedgerKind === "STOCK"
+                        ? "bg-red-500 text-white"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
                   >
-                    <Trash2 className="h-3 w-3" />
-                    清空成績單重來
+                    📈 個股真實帳本 ({stockReplay.holdings.length}檔)
                   </button>
-                )}
-              </div>
-              <div className="grid grid-cols-3 gap-2 text-xs">
-                <div className="rounded-xl bg-panelSoft p-2.5">
-                  <div className="text-slate-400">勝率</div>
-                  <div className="mt-0.5 text-base font-bold text-twUp">
-                    {(localStats.win_rate * 100).toFixed(1)}% ({localStats.wins}勝{localStats.losses}敗)
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRealLedgerKind("ETF")}
+                    className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${
+                      realLedgerKind === "ETF"
+                        ? "bg-amber-500 text-slate-950"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    📦 ETF 真實帳本 ({etfReplay.holdings.length}檔)
+                  </button>
                 </div>
-                <div className="rounded-xl bg-panelSoft p-2.5">
-                  <div className="text-slate-400">累計淨損益</div>
-                  <div className={`mt-0.5 text-base font-bold ${twColor(localStats.total_net_pnl)}`}>
-                    {fmtNtd(localStats.total_net_pnl)}
-                  </div>
-                </div>
-                <div className="rounded-xl bg-panelSoft p-2.5">
-                  <div className="text-slate-400">平均 R 倍數</div>
-                  <div className="mt-0.5 text-base font-bold">{localStats.avg_r.toFixed(2)}R</div>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setTab("forward")}
+                  className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20"
+                >
+                  前往模擬操盤艙 →
+                </button>
               </div>
 
-              {paper.closedTrades.length > 0 && (
-                <div className="mt-3 space-y-2">
-                  {paper.closedTrades.map((t, idx) => (
-                    <div
-                      key={idx}
-                      className="rounded-xl bg-panelSoft p-2.5 text-xs flex items-center justify-between gap-2"
-                    >
-                      <div>
-                        <strong>
-                          {t.code} {t.name ?? ""}
-                        </strong>{" "}
-                        · {t.shares}股 ({t.entry_price} → {t.exit_price})
-                        {t.note ? <span className="block text-[11px] text-slate-400">{t.note}</span> : null}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className={`font-bold ${twColor(t.net_pnl)}`}>
-                          {fmtNtd(t.net_pnl)} ({t.r_multiple ?? 0}R)
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteClosedTrade(idx)}
-                          title="刪除此筆紀錄"
-                          className="rounded p-1 text-slate-500 hover:text-red-400"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
+              {realLedgerKind === "STOCK" ? (
+                <LedgerPanel
+                  kind="STOCK"
+                  title="個股每日實際進出帳本（只填代號自動帶出名稱＆產業）"
+                  hint="輸入代號（個股或反一如 00632R）自動帶出名稱，只需填實際股數與成交均價。系統自動計算未實現與已實現淨損益。"
+                  entries={ledger}
+                  today={snap.meta.trade_date}
+                  latestPrices={latestPrices}
+                  stockDirectory={snap.stock_directory}
+                  finmindToken={paper.finmindToken}
+                  onAdd={addLedger}
+                  onDelete={deleteLedger}
+                  notify={notify}
+                />
+              ) : (
+                <LedgerPanel
+                  kind="ETF"
+                  title="ETF 實際買賣帳本（006208 / 00631L · 同步連動 ETF 配置頁）"
+                  hint="記錄實際買賣 ETF 紀錄後，系統自動更新持有股數、均價並同步計入上方合併總成績單與「ETF配置」頁。"
+                  entries={ledger}
+                  today={snap.meta.trade_date}
+                  latestPrices={latestPrices}
+                  stockDirectory={snap.stock_directory}
+                  finmindToken={paper.finmindToken}
+                  onAdd={addLedger}
+                  onDelete={deleteLedger}
+                  notify={notify}
+                />
+              )}
+
+              {evaluatedPositions.length > 0 && (
+                <div className="rounded-xl border border-slate-800 bg-panelSoft px-3.5 py-2.5 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    ℹ️ 偵測到你有 {evaluatedPositions.length} 筆舊版手動追蹤紀錄（已整合至「盤中盯盤」與「模擬操盤」以避免重複）。
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (window.confirm("確定清除舊版重複的追蹤清單（不影響真實帳本與模擬操盤倉）？")) {
+                        void updatePaper({ ...paper, positions: [] });
+                        notify("已清除舊版重複追蹤清單");
+                      }
+                    }}
+                    className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 hover:text-red-300"
+                  >
+                    清除舊版重複追蹤
+                  </button>
                 </div>
               )}
             </div>
-
-            {/* Manual Entry Form: Code-Only Auto-Lookup */}
-            <form
-              onSubmit={handleCustomCreate}
-              className="rounded-2xl border border-slate-800 bg-panel p-4 space-y-3"
-            >
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <span className="flex items-center gap-1.5">
-                  <PlusCircle className="h-4 w-4 text-red-400" />
-                  手動新增追蹤部位（只填代號自動帶出名稱＆產業）
-                </span>
-                {lookupStockSync(mCode, snap.stock_directory) && (
-                  <span className="rounded-lg bg-amber-500/15 px-2.5 py-0.5 text-[11px] text-amber-300">
-                    {lookupStockSync(mCode, snap.stock_directory)?.name} ·{" "}
-                    {lookupStockSync(mCode, snap.stock_directory)?.industry}
-                  </span>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 text-xs">
-                <input
-                  value={mCode}
-                  onChange={(e) => setMCode(e.target.value)}
-                  placeholder="股票代號 (如 2330)"
-                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  value={mEntry}
-                  onChange={(e) => setMEntry(e.target.value)}
-                  placeholder="買進均價"
-                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
-                />
-                <input
-                  type="number"
-                  step="0.01"
-                  value={mStop}
-                  onChange={(e) => setMStop(e.target.value)}
-                  placeholder="停損價"
-                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
-                />
-                <input
-                  type="number"
-                  value={mShares}
-                  onChange={(e) => setMShares(e.target.value)}
-                  placeholder={`股數 (建議 ${suggestShares(
-                    settings.allocatedForwardBudget,
-                    Number(mEntry) || 0,
-                    Number(mStop) || 0
-                  )} 股)`}
-                  className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2"
-                />
-              </div>
-              <div className="flex gap-2">
-                <input
-                  value={mNote}
-                  onChange={(e) => setMNote(e.target.value)}
-                  placeholder="進場筆記…"
-                  className="flex-1 rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-xs"
-                />
-                <button
-                  type="submit"
-                  className="rounded-xl bg-red-500 px-4 py-2 text-xs font-semibold text-white"
-                >
-                  新增追蹤
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ================= TAB 5: 歷史回測基準與失敗防禦診斷 ================= */}
         {tab === "eval" && (
@@ -2821,6 +2839,7 @@ export default function App() {
         const sess = getTaiwanMarketSession();
         const modalAdvice = computeOrderSuggestion({
           code: quickOrderModal.code,
+          name: quickOrderModal.name,
           tradeMode: quickOrderModal.tradeMode,
           side: quickOrderModal.side,
           budget: settings.allocatedForwardBudget * fwd.defense.risk_scale,
@@ -2830,6 +2849,7 @@ export default function App() {
             liveIntraCharts[quickOrderModal.code] ?? snap.intraday_charts?.[quickOrderModal.code],
           candidate: quickOrderModal.candidate,
           surge: quickOrderModal.surge,
+          marketBear: market.bear,
         });
         const defSh = modalAdvice?.suggestedShares ?? 1;
         const entryNum = Number(quickOrderModal.entryInput) || modalAdvice?.suggestedEntry || 0;
@@ -2841,12 +2861,13 @@ export default function App() {
             : defSh;
         const isDt = quickOrderModal.tradeMode === "DAY_TRADE";
         const estCost = estimateOrderCost(entryNum, chosenSh);
-        const estStop = estimateNetPnl(entryNum, stopNum, chosenSh, isDt, quickOrderModal.side);
-        const estTp = tpNum > 0 ? estimateNetPnl(entryNum, tpNum, chosenSh, isDt, quickOrderModal.side) : 0;
+        const estStop = estimateNetPnl(entryNum, stopNum, chosenSh, isDt, quickOrderModal.side, quickOrderModal.code);
+        const estTp = tpNum > 0 ? estimateNetPnl(entryNum, tpNum, chosenSh, isDt, quickOrderModal.side, quickOrderModal.code) : 0;
 
         const switchModalMode = (nextMode: TradeMode, nextSide: TradeSide) => {
           const nextAdv = computeOrderSuggestion({
             code: quickOrderModal.code,
+            name: quickOrderModal.name,
             tradeMode: nextMode,
             side: nextSide,
             budget: settings.allocatedForwardBudget * fwd.defense.risk_scale,
@@ -2856,6 +2877,7 @@ export default function App() {
               liveIntraCharts[quickOrderModal.code] ?? snap.intraday_charts?.[quickOrderModal.code],
             candidate: quickOrderModal.candidate,
             surge: quickOrderModal.surge,
+            marketBear: market.bear,
           });
           setQuickOrderModal({
             ...quickOrderModal,
@@ -2986,8 +3008,8 @@ export default function App() {
 
               <div className="grid grid-cols-3 gap-2 rounded-xl bg-panelSoft p-2.5 text-[11px]">
                 <div>
-                  <div className="text-slate-400">預估投入/保證金</div>
-                  <div className="font-bold text-slate-100">NT${estCost.toLocaleString()}</div>
+                  <div className="text-slate-400">預估金額（含手續費）</div>
+                  <div className="font-bold text-amber-300">NT${estCost.toLocaleString()}</div>
                 </div>
                 <div>
                   <div className="text-slate-400">萬一停損淨損益</div>
@@ -3113,7 +3135,7 @@ export default function App() {
             { key: "etf", label: "ETF配置", icon: PieChart },
             {
               key: "journal",
-              label: `實際帳本${paper.positions.length ? `(${paper.positions.length})` : ""}`,
+              label: "真實帳本",
               icon: BookOpen,
             },
             { key: "eval", label: "回測診斷", icon: BarChart3 },

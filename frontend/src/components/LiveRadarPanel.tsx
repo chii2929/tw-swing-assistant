@@ -394,13 +394,19 @@ export function LiveRadarPanel({
               type="button"
               onClick={onToggleAutoRefresh}
               className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 font-semibold transition ${
-                autoRefreshEnabled
+                autoRefreshEnabled && marketSession.isIntraday
                   ? "border-sky-500/50 bg-sky-500/15 text-sky-300"
+                  : autoRefreshEnabled
+                  ? "border-amber-500/40 bg-amber-500/10 text-amber-200"
                   : "border-slate-700 bg-panelSoft text-slate-400"
               }`}
             >
               <Clock className="h-3.5 w-3.5" />
-              {autoRefreshEnabled ? `自動刷新 ON (${mm}:${ss})` : "自動刷新已暫停"}
+              {!autoRefreshEnabled
+                ? "自動刷新已關閉"
+                : marketSession.isIntraday
+                ? `盤中自動刷新 ON (${mm}:${ss})`
+                : "🌙 盤後待命（09:00自動啟用）"}
             </button>
             <button
               type="button"

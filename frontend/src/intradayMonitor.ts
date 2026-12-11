@@ -1,5 +1,6 @@
 import { fetchLatestBarsForCode } from "./aiDoctor";
 import { floorTwTick } from "./paperStore";
+import { isEtfCode, isInverseEtf } from "./stockLookup";
 import {
   Candidate,
   ChartBar,
@@ -409,13 +410,15 @@ export function runAiIntradayScreen(params: {
   const surgeMap = new Map(surgeList.map((s) => [s.code, s]));
 
   return targets.map((t) => {
+    const isEtf = isEtfCode(t.code, t.industry);
+    const isInv = isInverseEtf(t.code, t.name);
     const q = quotes[t.code];
     const price = q?.close ?? candMap.get(t.code)?.close ?? surgeMap.get(t.code)?.close ?? t.limitBuyPrice;
     const low = q?.low ?? price;
     const dayRet = q?.dayRet ?? surgeMap.get(t.code)?.day_ret ?? 0;
     const vwap = q?.vwap ?? price;
-    const stop = t.stopPrice > 0 ? t.stopPrice : floorTwTick(price * 0.94);
-    const limitBuy = t.limitBuyPrice > 0 ? t.limitBuyPrice : floorTwTick(price * 1.015);
+    const stop = t.stopPrice > 0 ? t.stopPrice : floorTwTick(price * (isInv ? 0.965 : 0.94), isEtf);
+    const limitBuy = t.limitBuyPrice > 0 ? t.limitBuyPrice : floorTwTick(price * 1.015, isEtf);
 
     if (low <= stop) {
       return {
@@ -433,6 +436,45 @@ export function runAiIntradayScreen(params: {
         aiTone: "danger",
         aiReason: `盤中低點 ${low.toFixed(2)} <= 停損 ${stop.toFixed(2)}，AI 模擬自動執行停損剔除。`,
       };
+    }
+
+    if (isInv) {
+      if (marketBear && price >= vwap && dayRet >= 0.004 && dayRet < 0.045) {
+        return {
+          code: t.code,
+          name: t.name,
+          industry: t.industry,
+          price,
+          dayRet,
+          vwap,
+          stopPrice: stop,
+          limitBuyPrice: limitBuy,
+          suggestedShares: t.suggestedShares,
+          aiAction: "AI_BUY_BREAKOUT",
+          aiLabel: "🟢 AI 反一空頭順風達標",
+          aiTone: "buy",
+          aiReason: `大盤處於空頭順風期，反一守穩盤中均價線 VWAP (${vwap.toFixed(
+            2
+          )}) 且未過度追高，適合短波段避險/價差（ETF稅 0.1%）。`,
+        };
+      }
+      if (!marketBear) {
+        return {
+          code: t.code,
+          name: t.name,
+          industry: t.industry,
+          price,
+          dayRet,
+          vwap,
+          stopPrice: stop,
+          limitBuyPrice: limitBuy,
+          suggestedShares: t.suggestedShares,
+          aiAction: "AI_WAIT",
+          aiLabel: "⚠️ 大盤多頭逆風（反一勿久抱）",
+          aiTone: "warn",
+          aiReason: `目前大盤位於多頭環境，反向 ETF 具波動與轉倉耗損，僅宜急跌短打或逢彈減碼。`,
+        };
+      }
     }
 
     if (!marketBear && price >= vwap && dayRet >= 0.025 && dayRet < 0.075 && price <= limitBuy * 1.01) {

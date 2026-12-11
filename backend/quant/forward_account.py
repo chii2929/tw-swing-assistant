@@ -370,7 +370,19 @@ def step_forward_account(
         held_inds = [ind for _, _, ind in cur_positions]
 
         trades_so_far = _load_forward_trades(conn)
-        cur_dd = max(0.0, (peak_eq - cash) / peak_eq) if peak_eq > 0 else 0.0
+        # Bug fix: compute true mark-to-market equity (cash + stocks + ETFs), NOT cash alone!
+        # Using cash alone falsely triggered CIRCUIT_BREAKER (max_positions=0) whenever ETFs > 15%.
+        etf_px_cur = getattr(u, "etf_prices", None) or {"006208": 114.55, "00631L": 238.40}
+        etf_val_cur = sum(
+            h["shares"] * float(etf_px_cur.get(c, h["avg_price"]))
+            for c, h in _load_etf_holdings(conn).items()
+        )
+        stock_val_cur = sum(
+            (float(u.prices[p.code]["close"].iloc[-1]) if p.code in u.prices else p.entry_price) * p.shares
+            for p, _, _ in cur_positions
+        )
+        eq_now = cash + stock_val_cur + etf_val_cur
+        cur_dd = max(0.0, (peak_eq - eq_now) / peak_eq) if peak_eq > 0 else 0.0
         defense_now = evaluate_defense_mode(trades_so_far, cur_dd, cfg)
 
         for od in pend_rows:
