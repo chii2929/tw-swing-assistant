@@ -1069,6 +1069,48 @@ export function AppSimPanel({
             </div>
           </button>
         </div>
+
+        {/* Anytime Ad-hoc Capital Top-Up Bar for BOTH User & AI (Not limited to monthly!) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3 py-2 text-xs">
+          <span className="font-semibold text-emerald-300">
+            💰 隨時新增模擬本金（不限每月固定，隨時自由追加）：
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="number"
+              min={1000}
+              step={1000}
+              value={addCapInput}
+              onChange={(e) => setAddCapInput(e.target.value)}
+              placeholder="輸入金額"
+              className="w-24 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-slate-100"
+            />
+            <button
+              type="button"
+              onClick={handleAddUserCapital}
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-amber-400"
+            >
+              <PlusCircle className="h-3.5 w-3.5" /> +加自己本金
+            </button>
+            {onChangeAiCapitalTopUp && (
+              <button
+                type="button"
+                onClick={() => {
+                  const amt = Math.round(Number(addCapInput) || 0);
+                  if (amt <= 0) {
+                    notify("請輸入大於 0 的追加金額");
+                    return;
+                  }
+                  onChangeAiCapitalTopUp(aiCapitalTopUp + amt);
+                  notify(`已隨時為 AI 模擬倉追加本金 +NT$${amt.toLocaleString()}！`);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg bg-red-500 px-2.5 py-1 font-semibold text-white hover:bg-red-600"
+              >
+                <PlusCircle className="h-3.5 w-3.5" /> +加 AI 本金
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* ===================================================================== */}

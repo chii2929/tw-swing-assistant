@@ -17,9 +17,14 @@ interface Props {
   notify: (msg: string) => void;
 }
 
-const ETF_OPTIONS = [
+const ETF_QUICK_PRESETS = [
   { code: "006208", name: "富邦台50" },
-  { code: "00631L", name: "元大台灣50正2" },
+  { code: "00631L", name: "台灣50正2" },
+  { code: "00632R", name: "台灣50反1" },
+  { code: "0050", name: "元大台灣50" },
+  { code: "00878", name: "國泰永續高股息" },
+  { code: "0056", name: "元大高股息" },
+  { code: "00919", name: "群益台灣精選高息" },
 ];
 
 function twColor(val: number): string {
@@ -58,15 +63,19 @@ export function LedgerPanel({
   const [note, setNote] = useState("");
 
   useEffect(() => {
-    if (kind === "ETF") return;
     const c = code.trim().toUpperCase();
     if (!c) {
       setResolved(null);
       return;
     }
+    const presetHit = ETF_QUICK_PRESETS.find((o) => o.code === c);
     const syncHit = lookupStockSync(c, stockDirectory);
     if (syncHit) {
       setResolved(syncHit);
+      return;
+    }
+    if (presetHit) {
+      setResolved({ name: presetHit.name, industry: "ETF" });
       return;
     }
     if (c.length >= 4) {
@@ -91,16 +100,11 @@ export function LedgerPanel({
       notify("請填寫代號、股數與成交均價");
       return;
     }
-    let finalName = c;
-    let finalInd = "ETF";
-    if (kind === "ETF") {
-      finalName = ETF_OPTIONS.find((o) => o.code === c)?.name ?? c;
-    } else {
-      const meta =
-        resolved || (await lookupStockAsync(c, stockDirectory, finmindToken));
-      finalName = meta.name;
-      finalInd = meta.industry;
-    }
+    const presetHit = ETF_QUICK_PRESETS.find((o) => o.code === c);
+    const meta =
+      resolved || (await lookupStockAsync(c, stockDirectory, finmindToken));
+    const finalName = meta?.name && meta.name !== c ? meta.name : presetHit?.name ?? c;
+    const finalInd = kind === "ETF" ? (meta?.industry && meta.industry !== "台股個股" ? meta.industry : "ETF") : meta.industry;
 
     const entry: LedgerEntry = {
       id: `${Date.now()}-${c}-${Math.random().toString(36).slice(2, 6)}`,
@@ -173,8 +177,27 @@ export function LedgerPanel({
         </div>
       )}
 
-      {/* Streamlined Form: ONLY Code + Shares + AvgPrice (Name & Industry auto-resolved!) */}
+      {/* Streamlined Form: Free Code Input for BOTH Stocks & Any ETF + Quick ETF Preset Chips */}
       <form onSubmit={submit} className="space-y-2">
+        {kind === "ETF" && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-slate-400">常用 ETF 快選（或下方自由輸入任何代號）：</span>
+            {ETF_QUICK_PRESETS.map((o) => (
+              <button
+                key={o.code}
+                type="button"
+                onClick={() => setCode(o.code)}
+                className={`rounded-lg border px-2 py-0.5 transition ${
+                  code.trim().toUpperCase() === o.code
+                    ? "border-amber-400 bg-amber-500/20 text-amber-200 font-semibold"
+                    : "border-slate-700 bg-panelSoft text-slate-300 hover:border-slate-500"
+                }`}
+              >
+                {o.code} {o.name}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <input
             type="date"
@@ -190,33 +213,23 @@ export function LedgerPanel({
             <option value="BUY">買進</option>
             <option value="SELL">賣出</option>
           </select>
-          {kind === "ETF" ? (
-            <select
+          <div className="col-span-2 flex items-center gap-2">
+            <input
               value={code}
               onChange={(e) => setCode(e.target.value)}
-              className={`${inputCls} col-span-2`}
-            >
-              {ETF_OPTIONS.map((o) => (
-                <option key={o.code} value={o.code}>
-                  {o.code} {o.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <div className="col-span-2 flex items-center gap-2">
-              <input
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder="輸入代號 (如 2330)"
-                className={inputCls}
-              />
-              {resolved && (
-                <span className="shrink-0 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300">
-                  {resolved.name} · {resolved.industry}
-                </span>
-              )}
-            </div>
-          )}
+              placeholder={
+                kind === "ETF"
+                  ? "輸入任意 ETF 代號 (如 006208 / 00632R / 00878)"
+                  : "輸入股票代號 (如 2330)"
+              }
+              className={inputCls}
+            />
+            {resolved && (
+              <span className="shrink-0 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-300">
+                {resolved.name} · {resolved.industry}
+              </span>
+            )}
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           <input

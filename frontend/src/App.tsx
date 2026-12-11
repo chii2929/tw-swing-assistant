@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Download,
   Eye,
   PieChart,
@@ -32,11 +33,21 @@ import {
   YAxis,
 } from "recharts";
 import { AppSimPanel } from "./components/AppSimPanel";
+import { CloudSyncModal } from "./components/CloudSyncModal";
 import { KLineChart } from "./components/KLineChart";
 import { LedgerPanel } from "./components/LedgerPanel";
 import { LiveRadarPanel } from "./components/LiveRadarPanel";
 import { StockDoctorPanel } from "./components/StockDoctorPanel";
 import { fetchLatestBarsForCode, WatchStockItem } from "./aiDoctor";
+import {
+  fetchCloudBackup,
+  getDefaultGoogleClientId,
+  GoogleUserSession,
+  saveLocalGoogleClientId,
+  signInWithGmail,
+  signOutGmail,
+  uploadCloudBackup,
+} from "./googleSync";
 import {
   AiIntradaySimItem,
   buildSession5mFromDailyBar,
@@ -84,7 +95,7 @@ import {
   Verdict,
 } from "./types";
 
-type TabKey = "decision" | "live" | "forward" | "etf" | "journal" | "eval";
+type TabKey = "decision" | "live" | "forward" | "journal" | "eval";
 
 const STAGE_LABELS: Record<string, string> = {
   universe: "全市場標的",
@@ -200,6 +211,8 @@ export default function App() {
         appSim: loaded.appSim,
         aiDayTradeSim: loaded.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM,
         aiCapitalTopUp: loaded.aiCapitalTopUp ?? 0,
+        updatedAt: loaded.updatedAt,
+        googleClientId: loaded.googleClientId || getDefaultGoogleClientId(),
         finmindToken: loaded.finmindToken || "",
         geminiApiKey: loaded.geminiApiKey || "",
         telegramBotToken: loaded.telegramBotToken || "",
@@ -237,7 +250,18 @@ export default function App() {
   const [aiSimItems, setAiSimItems] = useState<AiIntradaySimItem[]>([]);
   const [aiSimLogs, setAiSimLogs] = useState<string[]>([]);
   const [realLedgerKind, setRealLedgerKind] = useState<"STOCK" | "ETF">("STOCK");
+  const [journalSubTab, setJournalSubTab] = useState<"ledger" | "etf_plan">("ledger");
   const [surgePreIgnitionOnly, setSurgePreIgnitionOnly] = useState(false);
+
+  // Gmail / Google Drive Cross-Device Cloud Sync state
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState(() => getDefaultGoogleClientId());
+  const [googleSession, setGoogleSession] = useState<GoogleUserSession | null>(null);
+  const [autoCloudSync, setAutoCloudSync] = useState(true);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudFileId, setCloudFileId] = useState<string | undefined>(undefined);
+  const [cloudModifiedAt, setCloudModifiedAt] = useState("");
+  const [lastSyncedAt, setLastSyncedAt] = useState("");
 
   // Universal Quick Sim Order Modal (with Day-Trade, Auto Buy/Sell & Stop Advice, Custom Shares, Next-Day Pending)
   const [quickOrderModal, setQuickOrderModal] = useState<{
@@ -279,20 +303,22 @@ export default function App() {
     }
   };
 
-  // Auto-fetch latest bars for any simulated / tracked positions missing from snapshot.json
+  // Auto-fetch latest bars for any simulated / tracked positions or custom ledger ETFs/stocks missing from snapshot.json
   useEffect(() => {
     if (!snap) return;
+    const ledgerCodes = (paper.ledger ?? []).map((e) => e.code);
     const allPosCodes = [
       ...paper.positions.map((p) => p.code),
       ...(paper.appSim?.stockPositions ?? []).map((p) => p.code),
+      ...ledgerCodes,
     ];
     const missing = Array.from(new Set(allPosCodes)).filter(
-      (c) => !snap.charts[c] && !liveCharts[c]
+      (c) => c && c !== "006208" && c !== "00631L" && !snap.charts[c] && !liveCharts[c]
     );
     if (missing.length > 0) {
       void refreshLiveCharts(missing);
     }
-  }, [snap, paper.positions.length, paper.appSim?.stockPositions.length]);
+  }, [snap, paper.positions.length, paper.appSim?.stockPositions.length, paper.ledger?.length]);
 
   const handleAddToWatchlistOnly = async (code: string, name: string) => {
     const clean = code.trim().toUpperCase();
@@ -313,9 +339,133 @@ export default function App() {
     notify(`已加入純觀察追蹤：${clean} ${name}（不計入模擬下單與覆盤成績）`);
   };
 
-  const updatePaper = async (next: PaperPortfolioData) => {
-    setPaper(next);
-    await savePaperPortfolio(next);
+  const updatePaper = async (next: PaperPortfolioData, skipCloudPush = false) => {
+    const stamped: PaperPortfolioData = {
+      ...next,
+      updatedAt: new Date().toISOString(),
+    };
+    setPaper(stamped);
+    await savePaperPortfolio(stamped);
+    if (
+      !skipCloudPush &&
+      autoCloudSync &&
+      googleSession &&
+      googleSession.expiresAt > Date.now()
+    ) {
+      uploadCloudBackup(googleSession.accessToken, stamped, cloudFileId)
+        .then((res) => {
+          setCloudFileId(res.fileId);
+          setCloudModifiedAt(res.modifiedTime);
+          setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+        })
+        .catch(() => {
+          // keep silent on transient network hiccup; manual sync remains available
+        });
+    }
+  };
+
+  const handleGmailSignIn = async () => {
+    const cid = (googleClientId || paper.googleClientId || "").trim();
+    if (!cid) {
+      notify("請先貼上 Google OAuth Client ID（可點上方「如何免費取得」3 步驟）");
+      return;
+    }
+    setCloudSyncing(true);
+    try {
+      saveLocalGoogleClientId(cid);
+      const sess = await signInWithGmail(cid);
+      setGoogleSession(sess);
+      const backup = await fetchCloudBackup(sess.accessToken);
+      if (backup) {
+        setCloudFileId(backup.fileId);
+        setCloudModifiedAt(backup.modifiedTime);
+        const cloudTs = backup.data.updatedAt || backup.modifiedTime || "";
+        const localTs = paper.updatedAt || "";
+        const localIsEmpty =
+          (paper.ledger?.length ?? 0) === 0 &&
+          (paper.watchlist?.length ?? 0) === 0 &&
+          (paper.appSim?.stockPositions.length ?? 0) === 0;
+        if (localIsEmpty || (cloudTs && (!localTs || cloudTs > localTs))) {
+          const merged: PaperPortfolioData = {
+            ...paper,
+            ...backup.data,
+            googleClientId: cid,
+            settings: { ...DEFAULT_USER_SETTINGS, ...(backup.data.settings || {}) },
+          };
+          await updatePaper(merged, true);
+          setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+          notify(`已登入 ${sess.email} 並自動從雲端同步最新追蹤進度！`);
+        } else {
+          const res = await uploadCloudBackup(sess.accessToken, { ...paper, googleClientId: cid }, backup.fileId);
+          setCloudFileId(res.fileId);
+          setCloudModifiedAt(res.modifiedTime);
+          setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+          notify(`已登入 ${sess.email} 並將本機最新進度同步至雲端！`);
+        }
+      } else {
+        const res = await uploadCloudBackup(sess.accessToken, { ...paper, googleClientId: cid });
+        setCloudFileId(res.fileId);
+        setCloudModifiedAt(res.modifiedTime);
+        setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+        notify(`已登入 ${sess.email} 並建立首份跨裝置雲端同步備份！`);
+      }
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "Gmail 登入或同步失敗");
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handlePushCloud = async () => {
+    if (!googleSession) return;
+    setCloudSyncing(true);
+    try {
+      const res = await uploadCloudBackup(googleSession.accessToken, paper, cloudFileId);
+      setCloudFileId(res.fileId);
+      setCloudModifiedAt(res.modifiedTime);
+      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      notify("已將本機進度上傳至 Gmail 雲端！");
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "上傳雲端失敗，請重新登入 Gmail");
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handlePullCloud = async () => {
+    if (!googleSession) return;
+    setCloudSyncing(true);
+    try {
+      const backup = await fetchCloudBackup(googleSession.accessToken);
+      if (!backup) {
+        notify("雲端尚無備份檔，請先點擊「上傳本機到雲端」");
+        return;
+      }
+      setCloudFileId(backup.fileId);
+      setCloudModifiedAt(backup.modifiedTime);
+      await updatePaper(
+        {
+          ...paper,
+          ...backup.data,
+          googleClientId: googleClientId || paper.googleClientId,
+          settings: { ...DEFAULT_USER_SETTINGS, ...(backup.data.settings || {}) },
+        },
+        true
+      );
+      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      notify("已從 Gmail 雲端還原最新追蹤進度！");
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "從雲端還原失敗");
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handleGmailSignOut = () => {
+    signOutGmail(googleSession?.accessToken);
+    setGoogleSession(null);
+    setCloudFileId(undefined);
+    notify("已登出 Gmail 雲端同步（本機資料完整保留）");
   };
 
   const updateSettings = async (patch: Partial<UserBudgetSettings>) => {
@@ -1248,6 +1398,9 @@ export default function App() {
   Object.entries(snap.charts).forEach(([code, bars]) => {
     if (bars.length) latestPrices[code] = bars[bars.length - 1].close;
   });
+  Object.entries(liveCharts).forEach(([code, bars]) => {
+    if (bars.length) latestPrices[code] = bars[bars.length - 1].close;
+  });
 
   return (
     <div className="min-h-screen bg-bgDeep text-slate-100 pb-safe">
@@ -1277,6 +1430,17 @@ export default function App() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setSyncModalOpen(true)}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                googleSession
+                  ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
+                  : "border-slate-700 bg-panel text-slate-300 hover:border-sky-400 hover:text-sky-300"
+              }`}
+            >
+              <Cloud className="h-3 w-3" />
+              {googleSession ? googleSession.email.split("@")[0] : "Gmail同步"}
+            </button>
             <button
               onClick={() => setTab("live")}
               className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
@@ -1916,8 +2080,155 @@ export default function App() {
           </div>
         )}
 
-        {/* ================= TAB 2: ETF 核心池配置（006208 + 00631L + 自訂比例滑桿） ================= */}
-        {tab === "etf" && (
+        {/* ================= TAB 4 (UNIFIED): 真實帳本＆ETF 配置（個股＋任意ETF合併，無4檔上限） ================= */}
+        {tab === "journal" && (() => {
+          const etfRealizedPnl = etfReplay.realized.reduce((s, t) => s + t.net_pnl, 0);
+          const stockUnrealizedPnl = stockReplay.holdings.reduce((s, h) => {
+            const px = latestPrices[h.code] ?? h.avgPrice;
+            return s + (px - h.avgPrice) * h.shares;
+          }, 0);
+          const etfUnrealizedPnl =
+            etfReplay.holdings.length > 0
+              ? etfReplay.holdings.reduce((s, h) => {
+                  const px = latestPrices[h.code] ?? h.avgPrice;
+                  return s + (px - h.avgPrice) * h.shares;
+                }, 0)
+              : pnl6208 + pnl631l;
+          const totalRealizedAll = realStats.total_net_pnl + etfRealizedPnl;
+          const totalUnrealizedAll = Math.round(stockUnrealizedPnl + etfUnrealizedPnl);
+          const combinedTotalPnl = totalRealizedAll + totalUnrealizedAll;
+          const allRealizedList = [...stockReplay.realized, ...etfReplay.realized].sort((a, b) =>
+            a.exit_date < b.exit_date ? 1 : -1
+          );
+          const etfHeldCount =
+            etfReplay.holdings.length > 0
+              ? etfReplay.holdings.length
+              : (effectiveSettings.held006208Shares > 0 ? 1 : 0) +
+                (effectiveSettings.held00631LShares > 0 ? 1 : 0);
+          const totalHeldCount = stockReplay.holdings.length + etfHeldCount;
+
+          return (
+            <div className="space-y-4">
+              {/* Unified Real Performance Scoreboard (Stocks + ANY ETFs combined, NO 4-stock cap!) */}
+              <div className="rounded-2xl border border-red-500/30 bg-panel p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-slate-100">
+                      📒 我的真實總投資成績單（個股 ＋ 任意 ETF 合併計算）
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-slate-400">
+                      僅記錄真實券商成交的個股與所有 ETF（支援自由輸入任何 ETF 代號、無持倉檔數上限）；模擬演練統一於「模擬操盤」分頁。
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => setSyncModalOpen(true)}
+                      className="flex items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/20"
+                    >
+                      <Cloud className="h-3.5 w-3.5" /> Gmail同步
+                    </button>
+                    <button
+                      onClick={handleExportJson}
+                      className="flex items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                    >
+                      <Download className="h-3.5 w-3.5" /> 匯出
+                    </button>
+                    <label className="flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800">
+                      <Upload className="h-3.5 w-3.5" /> 匯入
+                      <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                  <div className="rounded-xl bg-panelSoft p-2.5">
+                    <div className="text-slate-400">合併總損益 (已實現+未實現)</div>
+                    <div className={`mt-0.5 text-base font-bold ${twColor(combinedTotalPnl)}`}>
+                      {fmtNtd(combinedTotalPnl)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-panelSoft p-2.5">
+                    <div className="text-slate-400">已實現淨損益 (股/ETF)</div>
+                    <div className={`mt-0.5 text-base font-bold ${twColor(totalRealizedAll)}`}>
+                      {fmtNtd(totalRealizedAll)}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      股 {fmtNtd(realStats.total_net_pnl)} · ETF {fmtNtd(etfRealizedPnl)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-panelSoft p-2.5">
+                    <div className="text-slate-400">未實現損益 (股/ETF)</div>
+                    <div className={`mt-0.5 text-base font-bold ${twColor(totalUnrealizedAll)}`}>
+                      {fmtNtd(totalUnrealizedAll)}
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      股 {fmtNtd(stockUnrealizedPnl)} · ETF {fmtNtd(etfUnrealizedPnl)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-panelSoft p-2.5">
+                    <div className="text-slate-400">真實總持倉 (無上限) / 勝率</div>
+                    <div className="mt-0.5 text-base font-bold text-slate-100">
+                      {totalHeldCount} 檔{" "}
+                      <span className="text-xs font-normal text-slate-400">
+                        (股{stockReplay.holdings.length}＋ETF{etfHeldCount})
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-twUp">
+                      {realStats.total_trades === 0
+                        ? "個股尚無已平倉賣出"
+                        : `個股勝率 ${(realStats.win_rate * 100).toFixed(1)}% (${realStats.wins}勝${realStats.losses}敗)`}
+                    </div>
+                  </div>
+                </div>
+
+                {allRealizedList.length > 0 && (
+                  <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
+                    <div className="text-[11px] font-semibold text-slate-300">
+                      近期真實已實現損益明細（個股＋ETF 合併）：
+                    </div>
+                    {allRealizedList.slice(0, 12).map((t, i) => (
+                      <div key={i} className="flex justify-between rounded-xl bg-panelSoft px-3 py-2 text-xs">
+                        <span>
+                          <strong>{t.code} {t.name}</strong> · {t.shares}股 ({t.entry_price} → {t.exit_price}) · 持有 {t.hold_days} 天
+                        </span>
+                        <span className={`font-bold ${twColor(t.net_pnl)}`}>{fmtNtd(t.net_pnl)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Top-Level Switcher inside Unified Tab: Real Ledger vs ETF Allocation & Price Levels */}
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setJournalSubTab("ledger")}
+                  className={`rounded-xl border py-2.5 font-bold transition ${
+                    journalSubTab === "ledger"
+                      ? "border-red-500 bg-red-500/15 text-red-200"
+                      : "border-slate-800 bg-panel text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  📒 真實進出帳本（個股＋任意ETF）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setJournalSubTab("etf_plan")}
+                  className={`rounded-xl border py-2.5 font-bold transition ${
+                    journalSubTab === "etf_plan"
+                      ? "border-amber-500 bg-amber-500/15 text-amber-200"
+                      : "border-slate-800 bg-panel text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  📊 ETF 配置比例＆高低點買賣價
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* SUB-TAB B: ETF 核心池配置（006208 + 00631L 比例滑桿＆高低點價位表） */}
+        {tab === "journal" && journalSubTab === "etf_plan" && (
           <div className="space-y-4">
             {/* Allocation Ratio Mode Switcher: AI Auto vs Custom Sliders */}
             <div className="rounded-2xl border border-amber-500/30 bg-panel p-4 space-y-3">
@@ -2161,18 +2472,6 @@ export default function App() {
               </div>
             </div>
 
-            <LedgerPanel
-              kind="ETF"
-              title="ETF 實際買賣帳本（006208 / 00631L）"
-              hint="逐筆記錄你實際的買進與賣出，系統自動算出持有股數與均價；一旦某檔有帳本紀錄，上方持股即以帳本為準並同步更新下方配置建議。含期初持股請以「買進」補登。"
-              entries={ledger}
-              today={snap.meta.trade_date}
-              latestPrices={latestPrices}
-              onAdd={addLedger}
-              onDelete={deleteLedger}
-              notify={notify}
-            />
-
             {/* Monthly Budget Split Banner */}
             <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-2">
               <div className="text-xs font-semibold text-amber-300">
@@ -2387,207 +2686,82 @@ export default function App() {
             }
             onRunAiDayTradeScan={() => void runSilentFiveMinCycle(true)}
             runningAiDayTrade={refreshingCharts}
-            onGoETF={() => setTab("etf")}
+            onGoETF={() => {
+              setTab("journal");
+              setJournalSubTab("etf_plan");
+            }}
             notify={notify}
           />
         )}
 
-        {/* ================= TAB 4: 真實帳本（個股＋ETF 合併成績單，無重複模擬表單） ================= */}
-        {tab === "journal" && (() => {
-          const etfRealizedPnl = etfReplay.realized.reduce((s, t) => s + t.net_pnl, 0);
-          const stockUnrealizedPnl = stockReplay.holdings.reduce((s, h) => {
-            const px = latestPrices[h.code] ?? h.avgPrice;
-            return s + (px - h.avgPrice) * h.shares;
-          }, 0);
-          const etfUnrealizedPnl =
-            etfReplay.holdings.length > 0
-              ? etfReplay.holdings.reduce((s, h) => {
-                  const px = latestPrices[h.code] ?? h.avgPrice;
-                  return s + (px - h.avgPrice) * h.shares;
-                }, 0)
-              : pnl6208 + pnl631l;
-          const totalRealizedAll = realStats.total_net_pnl + etfRealizedPnl;
-          const totalUnrealizedAll = Math.round(stockUnrealizedPnl + etfUnrealizedPnl);
-          const combinedTotalPnl = totalRealizedAll + totalUnrealizedAll;
-          const allRealizedList = [...stockReplay.realized, ...etfReplay.realized].sort((a, b) =>
-            a.exit_date < b.exit_date ? 1 : -1
-          );
-          const totalHeldCount =
-            stockReplay.holdings.length +
-            (etfReplay.holdings.length > 0
-              ? etfReplay.holdings.length
-              : (effectiveSettings.held006208Shares > 0 ? 1 : 0) +
-                (effectiveSettings.held00631LShares > 0 ? 1 : 0));
-
-          return (
-            <div className="space-y-4">
-              {/* Unified Real Performance Scoreboard (Stocks + ETFs combined!) */}
-              <div className="rounded-2xl border border-red-500/30 bg-panel p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-bold text-slate-100">
-                      📒 我的真實總投資成績單（個股 ＋ ETF 合併計算）
-                    </h2>
-                    <p className="mt-0.5 text-[11px] text-slate-400">
-                      僅記錄真實券商成交的個股與 ETF（已扣手續費與證交稅）；虛擬演練請至「模擬操盤」分頁，兩者完全分流不重疊。
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={handleExportJson}
-                      className="flex items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
-                    >
-                      <Download className="h-3.5 w-3.5" /> 備份匯出
-                    </button>
-                    <label className="flex cursor-pointer items-center gap-1 rounded-xl border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800">
-                      <Upload className="h-3.5 w-3.5" /> 還原匯入
-                      <input type="file" accept=".json" onChange={handleImportJson} className="hidden" />
-                    </label>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
-                  <div className="rounded-xl bg-panelSoft p-2.5">
-                    <div className="text-slate-400">合併總損益 (已實現+未實現)</div>
-                    <div className={`mt-0.5 text-base font-bold ${twColor(combinedTotalPnl)}`}>
-                      {fmtNtd(combinedTotalPnl)}
-                    </div>
-                  </div>
-                  <div className="rounded-xl bg-panelSoft p-2.5">
-                    <div className="text-slate-400">已實現淨損益 (股/ETF)</div>
-                    <div className={`mt-0.5 text-base font-bold ${twColor(totalRealizedAll)}`}>
-                      {fmtNtd(totalRealizedAll)}
-                    </div>
-                    <div className="text-[10px] text-slate-400">
-                      股 {fmtNtd(realStats.total_net_pnl)} · ETF {fmtNtd(etfRealizedPnl)}
-                    </div>
-                  </div>
-                  <div className="rounded-xl bg-panelSoft p-2.5">
-                    <div className="text-slate-400">未實現損益 (股/ETF)</div>
-                    <div className={`mt-0.5 text-base font-bold ${twColor(totalUnrealizedAll)}`}>
-                      {fmtNtd(totalUnrealizedAll)}
-                    </div>
-                    <div className="text-[10px] text-slate-400">
-                      股 {fmtNtd(stockUnrealizedPnl)} · ETF {fmtNtd(etfUnrealizedPnl)}
-                    </div>
-                  </div>
-                  <div className="rounded-xl bg-panelSoft p-2.5">
-                    <div className="text-slate-400">真實個股勝率 / 總持股</div>
-                    <div className="mt-0.5 text-base font-bold text-twUp">
-                      {realStats.total_trades === 0
-                        ? `尚無賣出 (${totalHeldCount}檔)`
-                        : `${(realStats.win_rate * 100).toFixed(1)}% (${realStats.wins}勝${realStats.losses}敗)`}
-                    </div>
-                    <div className="text-[10px] text-slate-400">
-                      真實持倉共 {totalHeldCount} 檔（含 ETF）
-                    </div>
-                  </div>
-                </div>
-
-                {allRealizedList.length > 0 && (
-                  <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
-                    <div className="text-[11px] font-semibold text-slate-300">
-                      近期真實已實現損益明細（個股＋ETF 合併）：
-                    </div>
-                    {allRealizedList.slice(0, 12).map((t, i) => (
-                      <div key={i} className="flex justify-between rounded-xl bg-panelSoft px-3 py-2 text-xs">
-                        <span>
-                          <strong>{t.code} {t.name}</strong> · {t.shares}股 ({t.entry_price} → {t.exit_price}) · 持有 {t.hold_days} 天
-                        </span>
-                        <span className={`font-bold ${twColor(t.net_pnl)}`}>{fmtNtd(t.net_pnl)}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Switcher between Real Stock Ledger & Real ETF Ledger */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex rounded-xl border border-slate-700 bg-panel p-0.5 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setRealLedgerKind("STOCK")}
-                    className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${
-                      realLedgerKind === "STOCK"
-                        ? "bg-red-500 text-white"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    📈 個股真實帳本 ({stockReplay.holdings.length}檔)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRealLedgerKind("ETF")}
-                    className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${
-                      realLedgerKind === "ETF"
-                        ? "bg-amber-500 text-slate-950"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    📦 ETF 真實帳本 ({etfReplay.holdings.length}檔)
-                  </button>
-                </div>
+        {/* SUB-TAB A: 真實進出帳本（個股 ＋ 任意 ETF，完全不含模擬追蹤區） */}
+        {tab === "journal" && journalSubTab === "ledger" && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-xl border border-slate-700 bg-panel p-0.5 text-xs">
                 <button
                   type="button"
-                  onClick={() => setTab("forward")}
-                  className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20"
+                  onClick={() => setRealLedgerKind("STOCK")}
+                  className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${
+                    realLedgerKind === "STOCK"
+                      ? "bg-red-500 text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
                 >
-                  前往模擬操盤艙 →
+                  📈 個股真實帳本 ({stockReplay.holdings.length}檔)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRealLedgerKind("ETF")}
+                  className={`rounded-lg px-3.5 py-1.5 font-semibold transition ${
+                    realLedgerKind === "ETF"
+                      ? "bg-amber-500 text-slate-950"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  📦 ETF 真實帳本 ({etfReplay.holdings.length}檔 · 支援任意ETF)
                 </button>
               </div>
-
-              {realLedgerKind === "STOCK" ? (
-                <LedgerPanel
-                  kind="STOCK"
-                  title="個股每日實際進出帳本（只填代號自動帶出名稱＆產業）"
-                  hint="輸入代號（個股或反一如 00632R）自動帶出名稱，只需填實際股數與成交均價。系統自動計算未實現與已實現淨損益。"
-                  entries={ledger}
-                  today={snap.meta.trade_date}
-                  latestPrices={latestPrices}
-                  stockDirectory={snap.stock_directory}
-                  finmindToken={paper.finmindToken}
-                  onAdd={addLedger}
-                  onDelete={deleteLedger}
-                  notify={notify}
-                />
-              ) : (
-                <LedgerPanel
-                  kind="ETF"
-                  title="ETF 實際買賣帳本（006208 / 00631L · 同步連動 ETF 配置頁）"
-                  hint="記錄實際買賣 ETF 紀錄後，系統自動更新持有股數、均價並同步計入上方合併總成績單與「ETF配置」頁。"
-                  entries={ledger}
-                  today={snap.meta.trade_date}
-                  latestPrices={latestPrices}
-                  stockDirectory={snap.stock_directory}
-                  finmindToken={paper.finmindToken}
-                  onAdd={addLedger}
-                  onDelete={deleteLedger}
-                  notify={notify}
-                />
-              )}
-
-              {evaluatedPositions.length > 0 && (
-                <div className="rounded-xl border border-slate-800 bg-panelSoft px-3.5 py-2.5 text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2">
-                  <span>
-                    ℹ️ 偵測到你有 {evaluatedPositions.length} 筆舊版手動追蹤紀錄（已整合至「盤中盯盤」與「模擬操盤」以避免重複）。
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (window.confirm("確定清除舊版重複的追蹤清單（不影響真實帳本與模擬操盤倉）？")) {
-                        void updatePaper({ ...paper, positions: [] });
-                        notify("已清除舊版重複追蹤清單");
-                      }
-                    }}
-                    className="rounded-lg border border-slate-700 px-2.5 py-1 text-slate-300 hover:text-red-300"
-                  >
-                    清除舊版重複追蹤
-                  </button>
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => setTab("forward")}
+                className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20"
+              >
+                前往模擬操盤艙 →
+              </button>
             </div>
-          );
-        })()}
+
+            {realLedgerKind === "STOCK" ? (
+              <LedgerPanel
+                kind="STOCK"
+                title="個股每日實際進出帳本（只填代號自動帶出名稱＆產業）"
+                hint="輸入任意台股代號自動帶出名稱，只需填實際股數與成交均價。無持倉檔數上限，自動計算未實現與已實現淨損益。"
+                entries={ledger}
+                today={snap.meta.trade_date}
+                latestPrices={latestPrices}
+                stockDirectory={snap.stock_directory}
+                finmindToken={paper.finmindToken}
+                onAdd={addLedger}
+                onDelete={deleteLedger}
+                notify={notify}
+              />
+            ) : (
+              <LedgerPanel
+                kind="ETF"
+                title="ETF 真實買賣帳本（支援自由輸入任何台股 ETF 代號）"
+                hint="不限 006208 與正二！可快選或自由輸入 00632R、0050、00878、0056、00919 等任何 ETF 代號，自動查價並合併計入上方真實總成績單。"
+                entries={ledger}
+                today={snap.meta.trade_date}
+                latestPrices={latestPrices}
+                stockDirectory={snap.stock_directory}
+                finmindToken={paper.finmindToken}
+                onAdd={addLedger}
+                onDelete={deleteLedger}
+                notify={notify}
+              />
+            )}
+          </div>
+        )}
 
         {/* ================= TAB 5: 歷史回測基準與失敗防禦診斷 ================= */}
         {tab === "eval" && (
@@ -3145,9 +3319,31 @@ export default function App() {
         </div>
       )}
 
-      {/* 6-Tab Intuitive Bottom Navigation (with dedicated 5-Min Live Radar & Pending Order badges) */}
+      {/* Gmail Cross-Device Cloud Sync Modal */}
+      <CloudSyncModal
+        open={syncModalOpen}
+        onClose={() => setSyncModalOpen(false)}
+        session={googleSession}
+        clientId={googleClientId}
+        autoSync={autoCloudSync}
+        syncing={cloudSyncing}
+        lastSyncedAt={lastSyncedAt}
+        cloudModifiedAt={cloudModifiedAt}
+        localUpdatedAt={paper.updatedAt}
+        onChangeClientId={(nextCid) => {
+          setGoogleClientId(nextCid);
+          saveLocalGoogleClientId(nextCid);
+        }}
+        onToggleAutoSync={() => setAutoCloudSync((v) => !v)}
+        onSignIn={handleGmailSignIn}
+        onSignOut={handleGmailSignOut}
+        onPushCloud={handlePushCloud}
+        onPullCloud={handlePullCloud}
+      />
+
+      {/* 5-Tab Clean Bottom Navigation (ETF & Real Ledger merged, zero overlap with Simulation!) */}
       <nav className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-800 bg-bgDeep/95 backdrop-blur nav-safe">
-        <div className="mx-auto grid max-w-2xl grid-cols-6 px-1 py-1.5">
+        <div className="mx-auto grid max-w-2xl grid-cols-5 px-1 py-1.5">
           {[
             { key: "decision", label: "今日決策", icon: CheckCircle2 },
             {
@@ -3166,10 +3362,9 @@ export default function App() {
               })(),
               icon: Bot,
             },
-            { key: "etf", label: "ETF配置", icon: PieChart },
             {
               key: "journal",
-              label: "真實帳本",
+              label: "帳本＆ETF",
               icon: BookOpen,
             },
             { key: "eval", label: "回測診斷", icon: BarChart3 },

@@ -50,6 +50,8 @@ export interface PaperPortfolioData {
   appSim?: AppSimPortfolio;
   aiDayTradeSim?: AiDayTradeSimState;
   aiCapitalTopUp?: number;
+  updatedAt?: string;
+  googleClientId?: string;
   finmindToken?: string;
   geminiApiKey?: string;
   telegramBotToken?: string;
