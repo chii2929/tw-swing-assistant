@@ -41,6 +41,14 @@ import { LiveRadarPanel } from "./components/LiveRadarPanel";
 import { StockDoctorPanel } from "./components/StockDoctorPanel";
 import { fetchLatestBarsForCode, WatchStockItem } from "./aiDoctor";
 import {
+  clearGithubSyncUser,
+  fetchGistBackup,
+  GithubSyncUser,
+  loadSavedGithubSyncUser,
+  uploadGistBackup,
+  verifyGithubToken,
+} from "./githubSync";
+import {
   fetchCloudBackup,
   getDefaultGoogleClientId,
   GoogleUserSession,
@@ -65,6 +73,7 @@ import { lookupStockAsync, lookupStockSync } from "./stockLookup";
 import {
   brokerFee,
   buildClosedTrade,
+  ceilTwTick,
   computeLocalTradeStats,
   computeOrderSuggestion,
   DEFAULT_AI_DAY_TRADE_SIM,
@@ -72,6 +81,7 @@ import {
   estimateNetPnl,
   estimateOrderCost,
   evaluatePaperPosition,
+  floorTwTick,
   getTaiwanMarketSession,
   loadPaperPortfolio,
   MarketRiskContext,
@@ -258,8 +268,12 @@ export default function App() {
   const [journalSubTab, setJournalSubTab] = useState<"ledger" | "etf_plan" | "dividends">("ledger");
   const [surgePreIgnitionOnly, setSurgePreIgnitionOnly] = useState(false);
 
-  // Gmail / Google Drive Cross-Device Cloud Sync state (persisted in localStorage across restarts!)
+  // Cross-Device Cloud Sync state (GitHub Permanent Gist + Optional Gmail Drive)
   const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [githubUser, setGithubUser] = useState<GithubSyncUser | null>(() =>
+    loadSavedGithubSyncUser()
+  );
+  const [githubGistId, setGithubGistId] = useState<string | undefined>(undefined);
   const [googleClientId, setGoogleClientId] = useState(() => getDefaultGoogleClientId());
   const [googleSession, setGoogleSession] = useState<GoogleUserSession | null>(() =>
     loadSavedGoogleSession()
@@ -360,21 +374,107 @@ export default function App() {
     };
     setPaper(stamped);
     await savePaperPortfolio(stamped);
-    if (
-      !skipCloudPush &&
-      autoCloudSync &&
-      googleSession &&
-      googleSession.expiresAt > Date.now()
-    ) {
-      uploadCloudBackup(googleSession.accessToken, stamped, cloudFileId)
-        .then((res) => {
-          setCloudFileId(res.fileId);
-          setCloudModifiedAt(res.modifiedTime);
-          setLastSyncedAt(new Date().toTimeString().slice(0, 8));
-        })
-        .catch(() => {
-          // keep silent on transient network hiccup; manual sync remains available
-        });
+    if (!skipCloudPush && autoCloudSync) {
+      if (githubUser?.token) {
+        uploadGistBackup(githubUser.token, stamped, githubGistId)
+          .then((res) => {
+            setGithubGistId(res.gistId);
+            setCloudModifiedAt(res.updatedAt);
+            setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+          })
+          .catch(() => {});
+      } else if (googleSession && googleSession.expiresAt > Date.now()) {
+        uploadCloudBackup(googleSession.accessToken, stamped, cloudFileId)
+          .then((res) => {
+            setCloudFileId(res.fileId);
+            setCloudModifiedAt(res.modifiedTime);
+            setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+          })
+          .catch(() => {
+            // keep silent on transient network hiccup; manual sync remains available
+          });
+      }
+    }
+  };
+
+  const syncBidirectionalWithGithub = async (
+    user: GithubSyncUser,
+    silentToast = false
+  ) => {
+    const latestLocal = paperRef.current;
+    const backup = await fetchGistBackup(user.token);
+    if (backup) {
+      setGithubGistId(backup.gistId);
+      setCloudModifiedAt(backup.updatedAt);
+      const merged = mergePortfolioData(latestLocal, backup.data);
+      await updatePaper(merged, true);
+      const up = await uploadGistBackup(user.token, merged, backup.gistId);
+      setGithubGistId(up.gistId);
+      setCloudModifiedAt(up.updatedAt);
+      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      if (!silentToast) {
+        notify(
+          `✅ GitHub 雙向同步完成（帳本 ${merged.ledger?.length ?? 0} 筆 · 自選 ${
+            merged.watchlist?.length ?? 0
+          } 檔 · 模擬倉 ${merged.appSim?.stockPositions.length ?? 0} 檔）！`
+        );
+      }
+    } else {
+      const up = await uploadGistBackup(user.token, latestLocal);
+      setGithubGistId(up.gistId);
+      setCloudModifiedAt(up.updatedAt);
+      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      if (!silentToast) {
+        notify(`✅ 已綁定 @${user.login} 並建立私密雲端同步檔！`);
+      }
+    }
+  };
+
+  const handleConnectGithub = async (token: string) => {
+    setCloudSyncing(true);
+    try {
+      const user = await verifyGithubToken(token);
+      setGithubUser(user);
+      await syncBidirectionalWithGithub(user, false);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "GitHub 綁定失敗");
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handleDisconnectGithub = () => {
+    clearGithubSyncUser();
+    setGithubUser(null);
+    setGithubGistId(undefined);
+    notify("已解除 GitHub 永久同步（本機資料完整保留）");
+  };
+
+  const handlePushGithub = async () => {
+    if (!githubUser) return;
+    setCloudSyncing(true);
+    try {
+      const res = await uploadGistBackup(githubUser.token, paperRef.current, githubGistId);
+      setGithubGistId(res.gistId);
+      setCloudModifiedAt(res.updatedAt);
+      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      notify("✅ 已將本機全部進度上傳至 GitHub 私密雲端！");
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "上傳失敗");
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handlePullGithub = async () => {
+    if (!githubUser) return;
+    setCloudSyncing(true);
+    try {
+      await syncBidirectionalWithGithub(githubUser, false);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : "拉取雲端失敗");
+    } finally {
+      setCloudSyncing(false);
     }
   };
 
@@ -412,9 +512,14 @@ export default function App() {
     }
   };
 
-  // Auto-restore persistent Gmail session & silently sync on app startup (no re-login needed!)
+  // Auto-restore persistent GitHub / Gmail sync & silently merge on app startup (no re-login needed!)
   useEffect(() => {
     if (!paperLoaded || autoSyncedOnBootRef.current) return;
+    if (githubUser?.token) {
+      autoSyncedOnBootRef.current = true;
+      void syncBidirectionalWithGithub(githubUser, true).catch(() => {});
+      return;
+    }
     const saved = googleSession;
     const cid = (googleClientId || paperRef.current.googleClientId || "").trim();
     if (!saved || !cid) return;
@@ -1499,14 +1604,18 @@ export default function App() {
               type="button"
               onClick={() => setSyncModalOpen(true)}
               className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition active:scale-95 sm:min-h-0 sm:rounded-full sm:py-1 ${
-                googleSession
+                githubUser || googleSession
                   ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-300"
                   : "border-slate-700 bg-panel text-slate-200 hover:border-sky-400 hover:text-sky-300"
               }`}
             >
               <Cloud className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">
-                {googleSession ? googleSession.email.split("@")[0] : "Gmail同步"}
+                {githubUser
+                  ? `@${githubUser.login}`
+                  : googleSession
+                  ? googleSession.email.split("@")[0]
+                  : "雲端同步"}
               </span>
             </button>
             <button
@@ -3260,9 +3369,36 @@ export default function App() {
                     type="number"
                     step="0.01"
                     value={quickOrderModal.entryInput}
-                    onChange={(e) =>
-                      setQuickOrderModal({ ...quickOrderModal, entryInput: e.target.value })
-                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const num = Number(val);
+                      if (num > 0 && modalAdvice) {
+                        const isEtf = quickOrderModal.code.trim().toUpperCase().startsWith("00");
+                        const riskDist = Math.max(
+                          0.01,
+                          Math.abs(modalAdvice.suggestedEntry - modalAdvice.suggestedStop)
+                        );
+                        const nextStop =
+                          quickOrderModal.side === "SHORT"
+                            ? ceilTwTick(num + riskDist, isEtf)
+                            : floorTwTick(Math.max(0.01, num - riskDist), isEtf);
+                        const tpRatio =
+                          modalAdvice.suggestedEntry > 0
+                            ? modalAdvice.suggestedTakeProfit / modalAdvice.suggestedEntry
+                            : isDt
+                            ? 1.035
+                            : 1.2;
+                        const nextTp = floorTwTick(Math.max(0.01, num * tpRatio), isEtf);
+                        setQuickOrderModal({
+                          ...quickOrderModal,
+                          entryInput: val,
+                          stopInput: String(nextStop),
+                          tpInput: String(nextTp),
+                        });
+                      } else {
+                        setQuickOrderModal({ ...quickOrderModal, entryInput: val });
+                      }
+                    }}
                     className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100 font-semibold"
                   />
                 </div>
@@ -3412,10 +3548,15 @@ export default function App() {
         </div>
       )}
 
-      {/* Gmail Cross-Device Cloud Sync Modal */}
+      {/* Cross-Device Cloud Sync Modal (GitHub Permanent Sync + Optional Gmail) */}
       <CloudSyncModal
         open={syncModalOpen}
         onClose={() => setSyncModalOpen(false)}
+        githubUser={githubUser}
+        onConnectGithub={handleConnectGithub}
+        onDisconnectGithub={handleDisconnectGithub}
+        onPushGithub={handlePushGithub}
+        onPullGithub={handlePullGithub}
         session={googleSession}
         tokenValid={isSessionTokenValid(googleSession)}
         clientId={googleClientId}

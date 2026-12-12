@@ -43,14 +43,43 @@ def _load_dotenv_if_present() -> None:
 
 TW_TZ = timezone(timedelta(hours=8))
 
+# Official TWSE market holidays (2026-2027) so non-trading days NEVER send Telegram alerts
+TWSE_HOLIDAYS = {
+    "2026-01-01",
+    "2026-02-16",
+    "2026-02-17",
+    "2026-02-18",
+    "2026-02-19",
+    "2026-02-20",
+    "2026-02-27",
+    "2026-04-03",
+    "2026-04-06",
+    "2026-05-01",
+    "2026-06-19",
+    "2026-09-25",
+    "2026-10-09",
+    "2026-12-25",
+    "2027-01-01",
+}
+
+
+def is_tw_trading_day(now_tw: datetime | None = None) -> bool:
+    """Return True only on Monday-Friday Taiwan trading days (excluding TWSE holidays)."""
+    dt = now_tw.astimezone(TW_TZ) if now_tw is not None else datetime.now(TW_TZ)
+    if dt.weekday() >= 5:
+        return False
+    return dt.strftime("%Y-%m-%d") not in TWSE_HOLIDAYS
+
 
 def is_stage_within_tw_window(stage: str, now_tw: datetime | None = None) -> tuple[bool, str]:
-    """Check whether current Taiwan time matches the scheduled stage window.
+    """Check whether current Taiwan date & time matches a valid trading-day stage window.
 
-    Prevents delayed GitHub Actions cron runs (sometimes 2-9 hrs late) from sending
-    'morning pre-open' in the afternoon or 'midday intraday' late at night.
+    Prevents weekend/holiday notifications and delayed GitHub Actions cron runs
+    from sending stale alerts outside trading hours.
     """
     dt = now_tw.astimezone(TW_TZ) if now_tw is not None else datetime.now(TW_TZ)
+    if not is_tw_trading_day(dt):
+        return False, f"TW {dt.strftime('%Y-%m-%d')} non-trading day (weekend/holiday)"
     mins = dt.hour * 60 + dt.minute
     hhmm = dt.strftime("%H:%M")
 
@@ -119,7 +148,7 @@ def execute_daily(
             snapshot["meta"]["stage"] = "morning"
             out_file.parent.mkdir(parents=True, exist_ok=True)
             out_file.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
-            should_notify = notify if notify is not None else True
+            should_notify = (notify if notify is not None else is_tw_trading_day())
             if should_notify and tg_token and tg_chat:
                 msg = format_daily_telegram_message(snapshot, stage="morning")
                 send_telegram_message(tg_token, tg_chat, msg)
@@ -199,7 +228,11 @@ def execute_daily(
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    should_notify = notify if notify is not None else (stage in ("morning", "midday", "final"))
+    should_notify = (
+        notify
+        if notify is not None
+        else (stage in ("morning", "midday", "final") and is_tw_trading_day())
+    )
     if should_notify and tg_token and tg_chat:
         msg = format_daily_telegram_message(snapshot, stage=stage)
         send_telegram_message(tg_token, tg_chat, msg)

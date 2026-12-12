@@ -15,8 +15,8 @@ import {
   WatchStockItem,
 } from "../aiDoctor";
 import { HoldingSummary } from "../ledger";
-import { estimateOrderCost } from "../paperStore";
-import { lookupStockSync } from "../stockLookup";
+import { estimateOrderCost, floorTwTick, suggestShares } from "../paperStore";
+import { isEtfCode, lookupStockSync } from "../stockLookup";
 import { TradeMode, WatchlistDailyUpdate } from "../types";
 import { KLineChart } from "./KLineChart";
 
@@ -522,15 +522,30 @@ export function StockDoctorPanel({
                       {(() => {
                         const rawQty = (customQtyMap[w.id] ?? "").trim();
                         const rawPx = (customPriceMap[w.id] ?? "").trim();
-                        const effQty = rawQty !== "" && Number(rawQty) > 0 ? Math.floor(Number(rawQty)) : rep.suggestedShares;
-                        const effPx = rawPx !== "" && Number(rawPx) > 0 ? Number(rawPx) : rep.limitBuyPrice;
+                        const hasCustomPx = rawPx !== "" && Number(rawPx) > 0;
+                        const effPx = hasCustomPx ? Number(rawPx) : rep.limitBuyPrice;
+                        const riskDist = Math.max(0.01, rep.limitBuyPrice - rep.stopPrice);
+                        const effStop = hasCustomPx
+                          ? floorTwTick(Math.max(0.01, effPx - riskDist), isEtfCode(w.code))
+                          : rep.stopPrice;
+                        const effDefQty =
+                          effPx > 0 && effStop > 0 && effStop < effPx
+                            ? suggestShares(
+                                swingBudget,
+                                effPx,
+                                effStop,
+                                (tradeModeMap[w.id] ?? "SWING") === "DAY_TRADE"
+                              )
+                            : rep.suggestedShares;
+                        const effQty =
+                          rawQty !== "" && Number(rawQty) > 0 ? Math.floor(Number(rawQty)) : effDefQty;
                         const estCost = estimateOrderCost(effPx, effQty);
                         return (
                           <span>
-                            限價 <strong className="text-twUp">&le;{rep.limitBuyPrice}</strong> ·
-                            建議 <strong className="text-slate-100">{rep.suggestedShares} 股</strong> ·
-                            預估金額(含手續費) <strong className="text-amber-300">NT${estCost.toLocaleString()}</strong> ·
-                            停損 <strong className="text-twDown">{rep.stopPrice}</strong>
+                            買價 <strong className="text-twUp">{effPx}</strong> ·
+                            股數 <strong className="text-slate-100">{effQty} 股</strong> ·
+                            金額(含手續費) <strong className="text-amber-300">NT${estCost.toLocaleString()}</strong> ·
+                            對應停損 <strong className="text-twDown">{effStop}</strong>
                             {w.mode === "HOLDING" &&
                               rep.suggestedReducePct &&
                               rep.suggestedReducePct > 0 && (

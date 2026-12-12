@@ -102,6 +102,27 @@ export function KLineChart({
       wickDownColor: "#22c55e",
     });
 
+    // Reserve top 72% for candlesticks & bottom 24% for volume histogram bars
+    candleSeries.priceScale().applyOptions({
+      scaleMargins: {
+        top: 0.08,
+        bottom: 0.28,
+      },
+    });
+
+    const volumeSeries = chart.addHistogramSeries({
+      priceFormat: {
+        type: "volume",
+      },
+      priceScaleId: "vol",
+    });
+    chart.priceScale("vol").applyOptions({
+      scaleMargins: {
+        top: 0.76,
+        bottom: 0,
+      },
+    });
+
     if (isIntra && intradayBars) {
       // Deduplicate and sort strictly ascending timestamps for lightweight-charts
       const seen = new Set<number>();
@@ -120,6 +141,17 @@ export function KLineChart({
           high: b.high,
           low: b.low,
           close: b.close,
+        }))
+      );
+
+      volumeSeries.setData(
+        cleanIntra.map((b) => ({
+          time: b.ts as UTCTimestamp,
+          value: Math.max(0, b.volume || 0),
+          color:
+            b.close >= b.open
+              ? "rgba(239, 68, 68, 0.52)"
+              : "rgba(34, 197, 94, 0.52)",
         }))
       );
 
@@ -158,6 +190,17 @@ export function KLineChart({
           high: b.high,
           low: b.low,
           close: b.close,
+        }))
+      );
+
+      volumeSeries.setData(
+        bars.map((b) => ({
+          time: b.time,
+          value: Math.max(0, b.volume || 0),
+          color:
+            b.close >= b.open
+              ? "rgba(239, 68, 68, 0.52)"
+              : "rgba(34, 197, 94, 0.52)",
         }))
       );
 
@@ -281,6 +324,7 @@ export function KLineChart({
             </>
           )}
           {stopPrice ? <span className="text-emerald-400">┄ 停損線</span> : null}
+          <span className="text-slate-400">▊ 成交量</span>
         </span>
       </div>
       <div ref={containerRef} className="w-full" />

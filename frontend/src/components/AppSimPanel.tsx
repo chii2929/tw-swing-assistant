@@ -18,16 +18,19 @@ import { buildSession5mFromDailyBar } from "../intradayMonitor";
 import {
   brokerFee,
   buildClosedTrade,
+  ceilTwTick,
   computeLocalTradeStats,
   computeOrderSuggestion,
   DEFAULT_AI_DAY_TRADE_SIM,
+  estimateNetPnl,
   estimateOrderCost,
   evaluatePaperPosition,
+  floorTwTick,
   getTaiwanMarketSession,
   MarketRiskContext,
   suggestShares,
 } from "../paperStore";
-import { lookupStockAsync, lookupStockSync } from "../stockLookup";
+import { isEtfCode, isInverseEtf, lookupStockAsync, lookupStockSync } from "../stockLookup";
 import {
   AiDayTradeSimState,
   AppSimPortfolio,
@@ -329,6 +332,45 @@ export function AppSimPanel({
     forwardLive.defense.risk_scale,
     sim.cash,
   ]);
+
+  // Recalculate stop-loss & take-profit proportionally whenever user types a custom entry price
+  const recalcLevelsForCustomEntry = (
+    newEntry: number,
+    mode: TradeMode,
+    side: TradeSide,
+    codeStr: string,
+    nameStr?: string,
+    baseEntry?: number,
+    baseStop?: number,
+    baseTp?: number,
+    atr14?: number
+  ): { stop: number; tp: number } => {
+    const isEtf = isEtfCode(codeStr);
+    const isInv = isInverseEtf(codeStr, nameStr);
+    const isDt = mode === "DAY_TRADE";
+    const defaultRiskDist =
+      baseEntry && baseStop && Math.abs(baseEntry - baseStop) > 0
+        ? Math.abs(baseEntry - baseStop)
+        : atr14 && atr14 > 0
+        ? (isDt ? 0.8 : isInv ? 1.8 : 2.0) * atr14
+        : newEntry * (isDt ? 0.02 : isInv ? 0.04 : 0.06);
+    const stop =
+      side === "SHORT"
+        ? ceilTwTick(newEntry + defaultRiskDist, isEtf)
+        : floorTwTick(Math.max(0.01, newEntry - defaultRiskDist), isEtf);
+    const tpMult =
+      baseEntry && baseTp && baseEntry > 0
+        ? baseTp / baseEntry
+        : isDt
+        ? side === "SHORT"
+          ? 0.965
+          : 1.035
+        : isInv
+        ? 1.08
+        : 1.2;
+    const tp = floorTwTick(Math.max(0.01, newEntry * tpMult), isEtf);
+    return { stop, tp };
+  };
 
   // Automatically pre-fill entry/stop/tp whenever advice changes for a typed code!
   useEffect(() => {
@@ -743,8 +785,22 @@ export function AppSimPanel({
       marketBear: marketContext.bear,
     });
     const px = customPx ?? advice?.suggestedEntry ?? c.limit_buy_price;
-    const stop = advice?.suggestedStop ?? c.stop_trigger_price;
-    const tp = advice?.suggestedTakeProfit ?? c.tp20_price;
+    const { stop: recalcStop, tp: recalcTp } = customPx
+      ? recalcLevelsForCustomEntry(
+          px,
+          mode,
+          "LONG",
+          c.code,
+          c.name,
+          advice?.suggestedEntry ?? c.limit_buy_price,
+          advice?.suggestedStop ?? c.stop_trigger_price,
+          advice?.suggestedTakeProfit ?? c.tp20_price,
+          advice?.atr14 ?? c.atr14
+        )
+      : {
+          stop: advice?.suggestedStop ?? c.stop_trigger_price,
+          tp: advice?.suggestedTakeProfit ?? c.tp20_price,
+        };
     const ok = submitSimulatedStockOrder({
       code: c.code,
       name: c.name,
@@ -752,8 +808,8 @@ export function AppSimPanel({
       tradeMode: mode,
       side: "LONG",
       entryPrice: px,
-      stopPrice: stop < px ? stop : Number((px * 0.94).toFixed(2)),
-      takeProfitPrice: tp,
+      stopPrice: recalcStop,
+      takeProfitPrice: recalcTp,
       customShares,
       note: mode === "DAY_TRADE" ? "AI推薦轉當沖模擬" : "AI推薦轉波段模擬",
     });
@@ -868,10 +924,19 @@ export function AppSimPanel({
       return;
     }
     const entryPx = customPx ?? advice.suggestedEntry;
-    const stopPx =
-      advice.suggestedStop < entryPx
-        ? advice.suggestedStop
-        : Number((entryPx * (mode === "DAY_TRADE" ? 0.98 : 0.94)).toFixed(2));
+    const { stop: stopPx, tp: tpPx } = customPx
+      ? recalcLevelsForCustomEntry(
+          entryPx,
+          mode,
+          "LONG",
+          w.code,
+          rep?.name || w.name,
+          advice.suggestedEntry,
+          advice.suggestedStop,
+          advice.suggestedTakeProfit,
+          advice.atr14
+        )
+      : { stop: advice.suggestedStop, tp: advice.suggestedTakeProfit };
     const ok = submitSimulatedStockOrder({
       code: w.code,
       name: rep?.name || w.name,
@@ -883,7 +948,7 @@ export function AppSimPanel({
       side: "LONG",
       entryPrice: entryPx,
       stopPrice: stopPx,
-      takeProfitPrice: advice.suggestedTakeProfit,
+      takeProfitPrice: tpPx,
       customShares,
       note: mode === "DAY_TRADE" ? "自選轉當沖模擬" : "自選觀察轉波段模擬",
     });
@@ -1887,7 +1952,26 @@ export function AppSimPanel({
                   type="number"
                   step="0.01"
                   value={simEntry}
-                  onChange={(e) => setSimEntry(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSimEntry(val);
+                    const num = Number(val);
+                    if (num > 0) {
+                      const { stop, tp } = recalcLevelsForCustomEntry(
+                        num,
+                        simTradeMode,
+                        simTradeMode === "DAY_TRADE" ? simSide : "LONG",
+                        cleanSimCode,
+                        codeHint?.name,
+                        liveOrderAdvice?.suggestedEntry,
+                        liveOrderAdvice?.suggestedStop,
+                        liveOrderAdvice?.suggestedTakeProfit,
+                        liveOrderAdvice?.atr14
+                      );
+                      setSimStop(String(stop));
+                      setSimTp(String(tp));
+                    }
+                  }}
                   placeholder={simSide === "SHORT" ? "模擬先賣價" : "模擬買進價"}
                   className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
                 />
@@ -1933,30 +2017,52 @@ export function AppSimPanel({
               {(() => {
                 const effEntry = Number(simEntry) || 0;
                 const effStop = Number(simStop) || 0;
+                const effTp = Number(simTp) || 0;
+                const isDt = simTradeMode === "DAY_TRADE";
+                const effSide: TradeSide = isDt ? simSide : "LONG";
                 const defQty =
-                  liveOrderAdvice?.suggestedShares ??
-                  (effEntry > 0 && effStop > 0
+                  effEntry > 0 && effStop > 0
                     ? suggestShares(
                         swingTargetBudget * forwardLive.defense.risk_scale,
                         effEntry,
                         effStop,
-                        simTradeMode === "DAY_TRADE"
+                        isDt
                       )
-                    : 0);
+                    : liveOrderAdvice?.suggestedShares ?? 0;
                 const effQty =
                   simQty.trim() !== "" && Number(simQty) > 0 ? Math.floor(Number(simQty)) : defQty;
                 if (effEntry <= 0 || effQty <= 0) return null;
                 const rawAmt = Math.round(effEntry * effQty);
                 const fee = brokerFee(rawAmt);
                 const totalWithFee = rawAmt + fee;
+                const stopPnl =
+                  effStop > 0
+                    ? estimateNetPnl(effEntry, effStop, effQty, isDt, effSide, cleanSimCode)
+                    : 0;
+                const tpPnl =
+                  effTp > 0
+                    ? estimateNetPnl(effEntry, effTp, effQty, isDt, effSide, cleanSimCode)
+                    : 0;
                 return (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panelSoft px-3 py-1.5 text-[11px] text-slate-300">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panelSoft px-3 py-2 text-[11px] text-slate-300">
                     <span>
                       預計下單：<strong className="text-slate-100">{effQty} 股</strong> ×{" "}
-                      <strong>{effEntry.toFixed(2)}</strong> 元（手續費約 NT${fee}）
+                      <strong>{effEntry.toFixed(2)}</strong>（含手續費{" "}
+                      <strong className="text-amber-300">NT${totalWithFee.toLocaleString()}</strong>）
                     </span>
-                    <span className="font-bold text-amber-300">
-                      總金額（含手續費）：NT${totalWithFee.toLocaleString()}
+                    <span className="flex flex-wrap items-center gap-2.5">
+                      {effStop > 0 && (
+                        <span>
+                          停損 {effStop.toFixed(2)}：
+                          <strong className="text-twDown">{fmtNtd(stopPnl)}</strong>
+                        </span>
+                      )}
+                      {effTp > 0 && (
+                        <span>
+                          目標 {effTp.toFixed(2)}：
+                          <strong className="text-twUp">{fmtNtd(tpPnl)}</strong>
+                        </span>
+                      )}
                     </span>
                   </div>
                 );
@@ -2081,12 +2187,36 @@ export function AppSimPanel({
                     fallbackPrice: rep?.close || w.avgPrice,
                     marketBear: marketContext.bear,
                   });
-                  const defSh = adv?.suggestedShares ?? rep?.suggestedShares ?? 1;
                   const defPx = adv?.suggestedEntry ?? rep?.limitBuyPrice ?? 0;
-                  const effPx =
-                    (wlCustomPrice[w.id] ?? "").trim() !== "" && Number(wlCustomPrice[w.id]) > 0
-                      ? Number(wlCustomPrice[w.id])
-                      : defPx;
+                  const hasCustomPx =
+                    (wlCustomPrice[w.id] ?? "").trim() !== "" && Number(wlCustomPrice[w.id]) > 0;
+                  const effPx = hasCustomPx ? Number(wlCustomPrice[w.id]) : defPx;
+                  const { stop: effStop, tp: effTp } =
+                    hasCustomPx && adv
+                      ? recalcLevelsForCustomEntry(
+                          effPx,
+                          mode,
+                          "LONG",
+                          w.code,
+                          rep?.name || w.name,
+                          adv.suggestedEntry,
+                          adv.suggestedStop,
+                          adv.suggestedTakeProfit,
+                          adv.atr14
+                        )
+                      : {
+                          stop: adv?.suggestedStop ?? rep?.stopPrice ?? 0,
+                          tp: adv?.suggestedTakeProfit ?? 0,
+                        };
+                  const defSh =
+                    effPx > 0 && effStop > 0 && effStop < effPx
+                      ? suggestShares(
+                          swingTargetBudget * forwardLive.defense.risk_scale,
+                          effPx,
+                          effStop,
+                          mode === "DAY_TRADE"
+                        )
+                      : adv?.suggestedShares ?? rep?.suggestedShares ?? 1;
                   const effSh =
                     (wlCustomQty[w.id] ?? "").trim() !== "" && Number(wlCustomQty[w.id]) > 0
                       ? Math.floor(Number(wlCustomQty[w.id]))
@@ -2103,8 +2233,9 @@ export function AppSimPanel({
                         </strong>{" "}
                         {adv ? (
                           <span className="text-[11px] text-slate-400">
-                            · 建議買價 {adv.suggestedEntry} · 停損 {adv.suggestedStop} · 目標{" "}
-                            {adv.suggestedTakeProfit} · 預設 {defSh}股 ·{" "}
+                            · 買價 <strong className="text-slate-100">{effPx}</strong> · 停損{" "}
+                            <strong className="text-twDown">{effStop}</strong> · 目標{" "}
+                            <strong className="text-twUp">{effTp}</strong> · 預設 {defSh}股 ·{" "}
                             <strong className="text-amber-300">
                               含手續費 NT${estWithFee.toLocaleString()}
                             </strong>

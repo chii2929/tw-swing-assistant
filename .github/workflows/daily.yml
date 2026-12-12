@@ -66,13 +66,17 @@ jobs:
             RESPECT_WIN="--respect-window"
           fi
 
-          # Check actual Taiwan time (UTC+8) for scheduled runs so delayed jobs never send stale alerts
+          # Check actual Taiwan day & time (UTC+8) for scheduled runs so weekends/holidays & delayed jobs NEVER send alerts
           if [ "${{ github.event_name }}" = "schedule" ]; then
+            TW_DOW=$(TZ="Asia/Taipei" date +%u)
             TW_MIN=$(TZ="Asia/Taipei" date +%-H)
             TW_M=$(TZ="Asia/Taipei" date +%-M)
             TOTAL_MIN=$((TW_MIN * 60 + TW_M))
-            echo "Scheduled stage=$STAGE running at Taiwan time $(TZ='Asia/Taipei' date +%H:%M)"
-            if [ "$STAGE" = "morning" ] && { [ "$TOTAL_MIN" -lt 450 ] || [ "$TOTAL_MIN" -gt 555 ]; }; then
+            echo "Scheduled stage=$STAGE running at Taiwan time $(TZ='Asia/Taipei' date '+%Y-%m-%d %H:%M') (dow=$TW_DOW)"
+            if [ "$TW_DOW" -ge 6 ]; then
+              echo "Skipping weekend cron on non-trading day (dow=$TW_DOW)."
+              SKIP="true"
+            elif [ "$STAGE" = "morning" ] && { [ "$TOTAL_MIN" -lt 450 ] || [ "$TOTAL_MIN" -gt 555 ]; }; then
               echo "Skipping stale morning cron outside 07:30-09:15 TW."
               SKIP="true"
             elif [ "$STAGE" = "midday" ] && { [ "$TOTAL_MIN" -lt 540 ] || [ "$TOTAL_MIN" -gt 815 ]; }; then

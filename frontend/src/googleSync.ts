@@ -212,7 +212,7 @@ async function findSyncFile(
   accessToken: string
 ): Promise<{ id: string; modifiedTime: string } | null> {
   const q = encodeURIComponent(`name='${SYNC_FILE_NAME}' and trashed=false`);
-  const url = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name,modifiedTime)&q=${q}`;
+  const url = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&orderBy=modifiedTime%20desc&fields=files(id,name,modifiedTime)&q=${q}`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });

@@ -320,3 +320,25 @@ def test_parse_price_frame_adjusts_inverse_etf_reverse_split():
     assert abs(float(df["close"].iloc[2]) / float(df["close"].iloc[1]) - 1.0) < 0.05
 
 
+def test_run_daily_blocks_telegram_window_on_weekends_and_twse_holidays():
+    from datetime import datetime, timedelta, timezone
+    from quant.run_daily import is_stage_within_tw_window, is_tw_trading_day
+
+    tw_tz = timezone(timedelta(hours=8))
+    sat = datetime(2026, 12, 12, 18, 26, tzinfo=tw_tz)  # Saturday
+    sun = datetime(2026, 12, 13, 8, 23, tzinfo=tw_tz)   # Sunday
+    holiday = datetime(2026, 12, 25, 18, 26, tzinfo=tw_tz)  # TWSE holiday
+    fri = datetime(2026, 12, 11, 18, 26, tzinfo=tw_tz)  # Friday
+
+    assert is_tw_trading_day(sat) is False
+    assert is_tw_trading_day(sun) is False
+    assert is_tw_trading_day(holiday) is False
+    assert is_tw_trading_day(fri) is True
+
+    assert is_stage_within_tw_window("final", sat)[0] is False
+    assert is_stage_within_tw_window("morning", sun)[0] is False
+    assert is_stage_within_tw_window("final", holiday)[0] is False
+    assert is_stage_within_tw_window("final", fri)[0] is True
+
+
+

@@ -18,6 +18,7 @@ import {
   AiIntradaySimItem,
   buildSession5mFromDailyBar,
   IntradayQuoteSnapshot,
+  sendTestTelegramStopLoss,
 } from "../intradayMonitor";
 import {
   computeOrderSuggestion,
@@ -463,20 +464,38 @@ export function LiveRadarPanel({
                 {notifGranted ? "✅ 瀏覽器系統通知已啟用" : "🔔 點此開啟瀏覽器通知"}
               </button>
             </div>
-            <div className="grid gap-2 sm:grid-cols-3">
+            <div className="text-[11px] text-amber-200/90">
+              💡 線上網頁版（GitHub Pages）無法讀取你電腦的 `.env`，請在此貼入一次你的 Telegram Bot Token 與 Chat ID（會隨跨裝置雲端同步一起備份），盤中觸及停損即立刻推播！
+            </div>
+            <div className="grid gap-2 sm:grid-cols-4">
               <input
                 type="password"
                 value={tgTokenInput}
                 onChange={(e) => setTgTokenInput(e.target.value)}
-                placeholder="Telegram Bot Token（選填，本機儲存）"
+                placeholder="Telegram Bot Token"
                 className="rounded-xl border border-slate-700 bg-bgDeep px-3 py-2 text-slate-100"
               />
               <input
                 value={tgChatInput}
                 onChange={(e) => setTgChatInput(e.target.value)}
-                placeholder="Telegram Chat ID（選填，若後端已設 .env 可免填）"
+                placeholder="Telegram Chat ID"
                 className="rounded-xl border border-slate-700 bg-bgDeep px-3 py-2 text-slate-100"
               />
+              <button
+                type="button"
+                onClick={async () => {
+                  onSaveTelegramConfig(tgTokenInput.trim(), tgChatInput.trim());
+                  const r = await sendTestTelegramStopLoss(tgTokenInput, tgChatInput);
+                  if (r.ok) {
+                    notify("✅ 已發送測試訊息到你的 Telegram！");
+                  } else {
+                    notify(`❌ Telegram 測試失敗：${r.error}`);
+                  }
+                }}
+                className="rounded-xl border border-sky-500/40 bg-sky-500/15 py-2 font-semibold text-sky-300 hover:bg-sky-500/25"
+              >
+                🧪 測試發送
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -486,7 +505,7 @@ export function LiveRadarPanel({
                 }}
                 className="rounded-xl bg-red-500 py-2 font-semibold text-white hover:bg-red-600"
               >
-                儲存停損推播設定
+                儲存設定
               </button>
             </div>
           </div>

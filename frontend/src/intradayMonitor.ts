@@ -294,11 +294,10 @@ export async function dispatchStopLossAlertIfNeeded(params: {
   const breached = side === "SHORT" ? extreme >= stopPrice : extreme <= stopPrice;
   if (!breached) return null;
 
-  const dedupId = `${dateKey}:${code}:${side}:${stopPrice.toFixed(2)}`;
+  const hasTgCreds = Boolean(telegramBotToken?.trim() && telegramChatId?.trim());
+  const dedupId = `${dateKey}:${code}:${side}:${stopPrice.toFixed(2)}:${hasTgCreds ? "tg" : "local"}`;
   const alerted = loadAlertedSet();
   if (alerted.has(dedupId)) return null;
-  alerted.add(dedupId);
-  saveAlertedSet(alerted);
 
   const modeLbl = tradeMode === "DAY_TRADE" ? "當沖" : "波段";
   const dirLbl = side === "SHORT" ? "突破空單停損" : "跌破多單停損";
@@ -365,8 +364,14 @@ export async function dispatchStopLossAlertIfNeeded(params: {
       );
       if (tgRes.ok) telegramSent = true;
     } catch {
-      // ignore network error
+      // ignore network error; do not mark tg dedup so next cycle retries!
     }
+  }
+
+  // Only persist dedupId once local-only alert or actual Telegram delivery succeeded
+  if (!hasTgCreds || telegramSent) {
+    alerted.add(dedupId);
+    saveAlertedSet(alerted);
   }
 
   const now = new Date();
@@ -385,6 +390,34 @@ export async function dispatchStopLossAlertIfNeeded(params: {
     shares,
     telegramSent,
   };
+}
+
+export async function sendTestTelegramStopLoss(
+  botToken: string,
+  chatId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const tk = botToken.trim();
+  const cid = chatId.trim();
+  if (!tk || !cid) {
+    return { ok: false, error: "請先填入 Telegram Bot Token 與 Chat ID" };
+  }
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${tk}/sendMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_id: cid,
+        text: "✅ 停損觸價警報測試成功！\n之後盤中只要你的模擬倉或自選股觸及停損價，系統會立即發送 Telegram 通知給你（非營業日不會打擾）。",
+      }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      return { ok: false, error: String(err?.description || `HTTP ${res.status}`) };
+    }
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : "網路連線失敗" };
+  }
 }
 
 /**
