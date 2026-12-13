@@ -15,8 +15,8 @@ import {
   WatchStockItem,
 } from "../aiDoctor";
 import { HoldingSummary } from "../ledger";
-import { estimateOrderCost, floorTwTick, suggestShares } from "../paperStore";
-import { isEtfCode, lookupStockSync } from "../stockLookup";
+import { estimateNetPnl, estimateOrderCost, floorTwTick, suggestShares } from "../paperStore";
+import { isEtfCode, isInverseEtf, lookupStockSync } from "../stockLookup";
 import { TradeMode, WatchlistDailyUpdate } from "../types";
 import { KLineChart } from "./KLineChart";
 
@@ -522,30 +522,38 @@ export function StockDoctorPanel({
                       {(() => {
                         const rawQty = (customQtyMap[w.id] ?? "").trim();
                         const rawPx = (customPriceMap[w.id] ?? "").trim();
+                        const mode = tradeModeMap[w.id] ?? "SWING";
+                        const isDt = mode === "DAY_TRADE";
                         const hasCustomPx = rawPx !== "" && Number(rawPx) > 0;
                         const effPx = hasCustomPx ? Number(rawPx) : rep.limitBuyPrice;
                         const riskDist = Math.max(0.01, rep.limitBuyPrice - rep.stopPrice);
+                        const isEtf = isEtfCode(w.code);
+                        const isInv = isInverseEtf(w.code, rep.name || w.name);
                         const effStop = hasCustomPx
-                          ? floorTwTick(Math.max(0.01, effPx - riskDist), isEtfCode(w.code))
+                          ? floorTwTick(Math.max(0.01, effPx - riskDist), isEtf)
                           : rep.stopPrice;
+                        const effTp = floorTwTick(
+                          effPx * (isDt ? 1.035 : isInv ? 1.08 : 1.2),
+                          isEtf
+                        );
                         const effDefQty =
                           effPx > 0 && effStop > 0 && effStop < effPx
-                            ? suggestShares(
-                                swingBudget,
-                                effPx,
-                                effStop,
-                                (tradeModeMap[w.id] ?? "SWING") === "DAY_TRADE"
-                              )
+                            ? suggestShares(swingBudget, effPx, effStop, isDt)
                             : rep.suggestedShares;
                         const effQty =
                           rawQty !== "" && Number(rawQty) > 0 ? Math.floor(Number(rawQty)) : effDefQty;
                         const estCost = estimateOrderCost(effPx, effQty);
+                        const stopNetPnl = estimateNetPnl(effPx, effStop, effQty, isDt, "LONG", w.code);
+                        const tpNetPnl = estimateNetPnl(effPx, effTp, effQty, isDt, "LONG", w.code);
+                        const fmtPnl = (v: number) =>
+                          `${v > 0 ? "+" : ""}NT$${Math.round(v).toLocaleString()}`;
                         return (
                           <span>
-                            買價 <strong className="text-twUp">{effPx}</strong> ·
-                            股數 <strong className="text-slate-100">{effQty} 股</strong> ·
-                            金額(含手續費) <strong className="text-amber-300">NT${estCost.toLocaleString()}</strong> ·
-                            對應停損 <strong className="text-twDown">{effStop}</strong>
+                            買價 <strong className="text-slate-100">{effPx}</strong> ·
+                            停損 <strong className="text-twDown">{effStop} ({fmtPnl(stopNetPnl)})</strong> ·
+                            目標 <strong className="text-twUp">{effTp} ({fmtPnl(tpNetPnl)})</strong> ·
+                            <strong className="text-slate-100">{effQty}股</strong> ·
+                            含手續費 <strong className="text-amber-300">NT${estCost.toLocaleString()}</strong>
                             {w.mode === "HOLDING" &&
                               rep.suggestedReducePct &&
                               rep.suggestedReducePct > 0 && (

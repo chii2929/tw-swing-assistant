@@ -238,11 +238,24 @@ export function LedgerPanel({
                             （觸停損實損益 <strong className={twColor(stopNetPnl)}>{fmtNtd(stopNetPnl)}</strong>）
                           </span>
                         ) : null}
-                        {adv?.suggestedTakeProfit ? (
-                          <span className="text-slate-400">
-                            {" "}· 參考目標 <strong className="text-amber-300">{adv.suggestedTakeProfit.toFixed(2)}</strong>
-                          </span>
-                        ) : null}
+                        {adv?.suggestedTakeProfit ? (() => {
+                          const tpNet = estimateNetPnl(
+                            h.avgPrice,
+                            adv.suggestedTakeProfit,
+                            h.shares,
+                            false,
+                            "LONG",
+                            h.code
+                          );
+                          return (
+                            <span className="text-slate-400">
+                              {" "}· 參考目標{" "}
+                              <strong className="text-twUp">
+                                {adv.suggestedTakeProfit.toFixed(2)} ({fmtNtd(tpNet)})
+                              </strong>
+                            </span>
+                          );
+                        })() : null}
                       </>
                     ) : (
                       <span className="text-slate-400">尚無 K 線資料（已扣除買賣手續費 2.8折與證交稅）</span>

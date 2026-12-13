@@ -27,6 +27,8 @@ import {
 } from "../intradayMonitor";
 import {
   computeOrderSuggestion,
+  estimateNetPnl,
+  estimateOrderCost,
   TaiwanMarketSession,
 } from "../paperStore";
 import { isEtfCode, lookupStockSync } from "../stockLookup";
@@ -903,31 +905,50 @@ export function LiveRadarPanel({
                     </span>
                   </div>
 
-                  {advice && (
-                    <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-bgDeep/70 p-2.5 text-xs">
-                      <div>
-                        <div className="text-[10px] text-slate-400">
-                          {sel.side === "SHORT" ? "建議當沖先賣價" : "建議買進限價"}
+                  {advice && (() => {
+                    const isDtCard = sel.mode === "DAY_TRADE";
+                    const cardCost = estimateOrderCost(effEntry, chosenShares);
+                    const cardStopPnl =
+                      effEntry > 0 && effStop > 0
+                        ? estimateNetPnl(effEntry, effStop, chosenShares, isDtCard, sel.side, t.code)
+                        : 0;
+                    const cardTpPnl =
+                      effEntry > 0 && effTp > 0
+                        ? estimateNetPnl(effEntry, effTp, chosenShares, isDtCard, sel.side, t.code)
+                        : 0;
+                    return (
+                      <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-bgDeep/70 p-2.5 text-xs">
+                        <div>
+                          <div className="text-[10px] text-slate-400">
+                            {sel.side === "SHORT" ? "建議先賣價" : "建議買進價"} ({chosenShares}股)
+                          </div>
+                          <div className="font-bold text-slate-100">
+                            {sel.side === "SHORT" ? "≥" : "≤"} {effEntry.toFixed(2)}
+                          </div>
+                          <div className="text-[10px] text-amber-300">
+                            含費 NT${cardCost.toLocaleString()}
+                          </div>
                         </div>
-                        <div className="font-bold text-twUp">
-                          {sel.side === "SHORT" ? "≥" : "≤"} {effEntry.toFixed(2)}
+                        <div>
+                          <div className="text-[10px] text-slate-400">防守停損 (觸價實損)</div>
+                          <div className="font-bold text-twDown">{effStop.toFixed(2)}</div>
+                          <div className="text-[10px] font-semibold text-twDown">
+                            {fmtNtd(cardStopPnl)}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">目標停利 (達標實賺)</div>
+                          <div className="font-bold text-twUp">{effTp.toFixed(2)}</div>
+                          <div className="text-[10px] font-semibold text-twUp">
+                            {fmtNtd(cardTpPnl)}
+                          </div>
+                        </div>
+                        <div className="col-span-3 border-t border-slate-800/80 pt-1.5 text-[11px] text-slate-300">
+                          {advice.signalBadge}：{advice.summary}
                         </div>
                       </div>
-                      <div>
-                        <div className="text-[10px] text-slate-400">防守停損價 (觸價通知)</div>
-                        <div className="font-bold text-twDown">{effStop.toFixed(2)}</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-slate-400">建議股數 / 目標價</div>
-                        <div className="font-bold text-amber-300">
-                          {defaultShares}股 · {effTp.toFixed(2)}
-                        </div>
-                      </div>
-                      <div className="col-span-3 border-t border-slate-800/80 pt-1.5 text-[11px] text-slate-300">
-                        {advice.signalBadge}：{advice.summary}
-                      </div>
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
 
                 {/* Custom Shares Input (Blank = Default Suggested) + One-Click Simulated Order */}

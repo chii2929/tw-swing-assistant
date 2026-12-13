@@ -2118,21 +2118,41 @@ export function AppSimPanel({
                 {candidates
                   .filter((c) => c.verdict === "BUY")
                   .map((c) => {
+                    const mode = candMode[c.code] ?? "SWING";
+                    const isDt = mode === "DAY_TRADE";
+                    const hasCustomPx =
+                      (candCustomPrice[c.code] ?? "").trim() !== "" && Number(candCustomPrice[c.code]) > 0;
+                    const effPx = hasCustomPx ? Number(candCustomPrice[c.code]) : c.limit_buy_price;
+                    const { stop: effStop, tp: effTp } = hasCustomPx
+                      ? recalcLevelsForCustomEntry(
+                          effPx,
+                          mode,
+                          "LONG",
+                          c.code,
+                          c.name,
+                          c.limit_buy_price,
+                          c.stop_trigger_price,
+                          c.tp20_price,
+                          c.atr14
+                        )
+                      : {
+                          stop: c.stop_trigger_price,
+                          tp: c.tp20_price ?? floorTwTick(effPx * (isDt ? 1.035 : 1.2), isEtfCode(c.code)),
+                        };
                     const defSh = suggestShares(
                       swingTargetBudget * forwardLive.defense.risk_scale,
-                      c.limit_buy_price,
-                      c.stop_trigger_price,
-                      (candMode[c.code] ?? "SWING") === "DAY_TRADE"
+                      effPx,
+                      effStop,
+                      isDt
                     );
-                    const effPx =
-                      (candCustomPrice[c.code] ?? "").trim() !== "" && Number(candCustomPrice[c.code]) > 0
-                        ? Number(candCustomPrice[c.code])
-                        : c.limit_buy_price;
                     const effSh =
                       (candCustomQty[c.code] ?? "").trim() !== "" && Number(candCustomQty[c.code]) > 0
                         ? Math.floor(Number(candCustomQty[c.code]))
                         : defSh;
                     const estWithFee = estimateOrderCost(effPx, effSh);
+                    const stopNetPnl = estimateNetPnl(effPx, effStop, effSh, isDt, "LONG", c.code);
+                    const tpNetPnl =
+                      effTp > 0 ? estimateNetPnl(effPx, effTp, effSh, isDt, "LONG", c.code) : 0;
                     return (
                       <div
                         key={c.code}
@@ -2143,7 +2163,15 @@ export function AppSimPanel({
                             {c.code} {c.name}
                           </strong>{" "}
                           <span className="text-[11px] text-slate-400">
-                            · 建議買價 &le;{c.limit_buy_price} · 停損 {c.stop_trigger_price} · 預設 {defSh}股 ·{" "}
+                            · 買價 <strong className="text-slate-100">{effPx}</strong> · 停損{" "}
+                            <strong className="text-twDown">
+                              {effStop} ({fmtNtd(stopNetPnl)})
+                            </strong>{" "}
+                            · 目標{" "}
+                            <strong className="text-twUp">
+                              {effTp} ({fmtNtd(tpNetPnl)})
+                            </strong>{" "}
+                            · {effSh}股 ·{" "}
                             <strong className="text-amber-300">含手續費 NT${estWithFee.toLocaleString()}</strong>
                           </span>
                         </div>
@@ -2262,6 +2290,15 @@ export function AppSimPanel({
                       ? Math.floor(Number(wlCustomQty[w.id]))
                       : defSh;
                   const estWithFee = effPx > 0 ? estimateOrderCost(effPx, effSh) : 0;
+                  const isDt = mode === "DAY_TRADE";
+                  const stopNetPnl =
+                    effPx > 0 && effStop > 0
+                      ? estimateNetPnl(effPx, effStop, effSh, isDt, "LONG", w.code)
+                      : 0;
+                  const tpNetPnl =
+                    effPx > 0 && effTp > 0
+                      ? estimateNetPnl(effPx, effTp, effSh, isDt, "LONG", w.code)
+                      : 0;
                   return (
                     <div
                       key={w.id}
@@ -2274,8 +2311,14 @@ export function AppSimPanel({
                         {adv ? (
                           <span className="text-[11px] text-slate-400">
                             · 買價 <strong className="text-slate-100">{effPx}</strong> · 停損{" "}
-                            <strong className="text-twDown">{effStop}</strong> · 目標{" "}
-                            <strong className="text-twUp">{effTp}</strong> · 預設 {defSh}股 ·{" "}
+                            <strong className="text-twDown">
+                              {effStop} ({fmtNtd(stopNetPnl)})
+                            </strong>{" "}
+                            · 目標{" "}
+                            <strong className="text-twUp">
+                              {effTp} ({fmtNtd(tpNetPnl)})
+                            </strong>{" "}
+                            · {effSh}股 ·{" "}
                             <strong className="text-amber-300">
                               含手續費 NT${estWithFee.toLocaleString()}
                             </strong>
@@ -2376,9 +2419,41 @@ export function AppSimPanel({
                           </span>
                         </div>
                         <div className="mt-0.5 text-[11px] text-slate-300">
-                          停損 {od.stopPrice.toFixed(2)}
-                          {od.takeProfitPrice ? ` · 停利目標 ${od.takeProfitPrice.toFixed(2)}` : ""} ·
-                          預留資金 NT${od.reservedCash.toLocaleString()}
+                          停損{" "}
+                          <strong className="text-twDown">
+                            {od.stopPrice.toFixed(2)} (
+                            {fmtNtd(
+                              estimateNetPnl(
+                                od.limitPrice,
+                                od.stopPrice,
+                                od.shares,
+                                od.tradeMode === "DAY_TRADE",
+                                od.side,
+                                od.code
+                              )
+                            )}
+                            )
+                          </strong>
+                          {od.takeProfitPrice ? (
+                            <>
+                              {" "}· 目標{" "}
+                              <strong className="text-twUp">
+                                {od.takeProfitPrice.toFixed(2)} (
+                                {fmtNtd(
+                                  estimateNetPnl(
+                                    od.limitPrice,
+                                    od.takeProfitPrice,
+                                    od.shares,
+                                    od.tradeMode === "DAY_TRADE",
+                                    od.side,
+                                    od.code
+                                  )
+                                )}
+                                )
+                              </strong>
+                            </>
+                          ) : null}{" "}
+                          · 預留(含費) NT${od.reservedCash.toLocaleString()}
                         </div>
                       </div>
                       <div className="flex items-center gap-1.5">
@@ -2480,9 +2555,41 @@ export function AppSimPanel({
                               (日 {ev.dayChangePct >= 0 ? "+" : ""}
                               {(ev.dayChangePct * 100).toFixed(2)}%)
                             </span>{" "}
-                            · 停損 <strong className="text-twDown">{ev.pos.current_stop.toFixed(2)}</strong>
-                            {ev.pos.take_profit ? ` · 目標 ${ev.pos.take_profit.toFixed(2)}` : ""} · 更新{" "}
-                            {ev.latestDate}
+                            · 停損{" "}
+                            <strong className="text-twDown">
+                              {ev.pos.current_stop.toFixed(2)} (
+                              {fmtNtd(
+                                estimateNetPnl(
+                                  ev.pos.entry_price,
+                                  ev.pos.current_stop,
+                                  ev.pos.shares,
+                                  isDayTrade,
+                                  ev.pos.side ?? "LONG",
+                                  ev.pos.code
+                                )
+                              )}
+                              )
+                            </strong>
+                            {ev.pos.take_profit ? (
+                              <>
+                                {" "}· 目標{" "}
+                                <strong className="text-twUp">
+                                  {ev.pos.take_profit.toFixed(2)} (
+                                  {fmtNtd(
+                                    estimateNetPnl(
+                                      ev.pos.entry_price,
+                                      ev.pos.take_profit,
+                                      ev.pos.shares,
+                                      isDayTrade,
+                                      ev.pos.side ?? "LONG",
+                                      ev.pos.code
+                                    )
+                                  )}
+                                  )
+                                </strong>
+                              </>
+                            ) : null}{" "}
+                            · 更新 {ev.latestDate}
                           </div>
                         </div>
                         <div className="text-right">
