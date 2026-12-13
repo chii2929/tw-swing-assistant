@@ -2,6 +2,8 @@ import React, { useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Bell,
   Bot,
   Clock,
@@ -9,11 +11,14 @@ import {
   PlusCircle,
   Radio,
   RefreshCw,
+  RotateCcw,
   Settings2,
   ShieldAlert,
+  Trash2,
   Zap,
 } from "lucide-react";
 import { WatchStockItem } from "../aiDoctor";
+import { HoldingSummary } from "../ledger";
 import {
   AiIntradaySimItem,
   buildSession5mFromDailyBar,
@@ -24,7 +29,7 @@ import {
   computeOrderSuggestion,
   TaiwanMarketSession,
 } from "../paperStore";
-import { lookupStockSync } from "../stockLookup";
+import { isEtfCode, lookupStockSync } from "../stockLookup";
 import {
   Candidate,
   ChartBar,
@@ -45,6 +50,8 @@ export interface UnifiedRadarTarget {
   sources: string[];
   isUserTracked: boolean;
   isAiRecommended: boolean;
+  isHeldOrSim: boolean;
+  isEtf: boolean;
   heldShares: number;
   heldEntryPrice: number;
   activeStopPrice: number;
@@ -70,9 +77,12 @@ interface Props {
   }[];
   surgeRadar: SurgeRadarItem[];
   watchlist: WatchStockItem[];
+  ledgerHoldings?: HoldingSummary[];
   simPositions: LocalPaperPosition[];
   pendingOrders: SimPendingOrder[];
   manualPositions: LocalPaperPosition[];
+  radarOrder?: string[];
+  radarHiddenCodes?: string[];
   dailyCharts: Record<string, ChartBar[]>;
   intradayCharts: Record<string, IntradayBar[]>;
   liveQuotes: Record<string, IntradayQuoteSnapshot>;
@@ -89,6 +99,9 @@ interface Props {
   onToggleAutoRefresh: () => void;
   onManualRefreshNow: () => void;
   onQuickAddWatchCode: (code: string) => void;
+  onChangeRadarOrder?: (next: string[]) => void;
+  onHideRadarCode?: (code: string) => void;
+  onResetRadarCustom?: () => void;
   onPlaceSimOrder: (order: {
     code: string;
     name: string;
@@ -126,9 +139,12 @@ export function LiveRadarPanel({
   resilientCandidates,
   surgeRadar,
   watchlist,
+  ledgerHoldings = [],
   simPositions,
   pendingOrders,
   manualPositions,
+  radarOrder = [],
+  radarHiddenCodes = [],
   dailyCharts,
   intradayCharts,
   liveQuotes,
@@ -145,6 +161,9 @@ export function LiveRadarPanel({
   onToggleAutoRefresh,
   onManualRefreshNow,
   onQuickAddWatchCode,
+  onChangeRadarOrder,
+  onHideRadarCode,
+  onResetRadarCustom,
   onPlaceSimOrder,
   onSaveTelegramConfig,
   onClearAlerts,
@@ -177,6 +196,8 @@ export function LiveRadarPanel({
           sources: [],
           isUserTracked: false,
           isAiRecommended: false,
+          isHeldOrSim: false,
+          isEtf: isEtfCode(c),
           heldShares: 0,
           heldEntryPrice: 0,
           activeStopPrice: 0,
@@ -188,10 +209,22 @@ export function LiveRadarPanel({
       return item;
     };
 
-    // 1. User simulated active positions (highest priority for stop-loss protection!)
+    // 0. Real broker ledger holdings (highest priority: Tier 0!)
+    ledgerHoldings.forEach((h) => {
+      const it = ensure(h.code, h.name, h.industry);
+      it.isUserTracked = true;
+      it.isHeldOrSim = true;
+      it.heldShares += h.shares;
+      if (it.heldEntryPrice === 0) it.heldEntryPrice = h.avgPrice;
+      const tag = `真實持股(${h.shares}股)`;
+      if (!it.sources.includes(tag)) it.sources.push(tag);
+    });
+
+    // 1. User simulated active positions (highest priority: Tier 0!)
     simPositions.forEach((p) => {
       const it = ensure(p.code, p.name, p.industry);
       it.isUserTracked = true;
+      it.isHeldOrSim = true;
       it.heldShares += p.shares;
       it.heldEntryPrice = p.entry_price;
       it.activeStopPrice = p.current_stop;
@@ -205,6 +238,7 @@ export function LiveRadarPanel({
     manualPositions.forEach((p) => {
       const it = ensure(p.code, p.name, p.industry);
       it.isUserTracked = true;
+      it.isHeldOrSim = true;
       if (it.heldShares === 0) {
         it.heldShares = p.shares;
         it.heldEntryPrice = p.entry_price;
@@ -213,12 +247,13 @@ export function LiveRadarPanel({
       if (!it.sources.includes("手動覆盤追蹤")) it.sources.push("手動覆盤追蹤");
     });
 
-    // 3. User pending next-day orders
+    // 3. User pending next-day orders (also Tier 0!)
     pendingOrders
       .filter((o) => o.status === "PENDING")
       .forEach((o) => {
         const it = ensure(o.code, o.name, o.industry);
         it.isUserTracked = true;
+        it.isHeldOrSim = true;
         if (it.activeStopPrice === 0) it.activeStopPrice = o.stopPrice;
         const tag = `預約掛單(${o.targetTradeDate})`;
         if (!it.sources.includes(tag)) it.sources.push(tag);
@@ -263,8 +298,28 @@ export function LiveRadarPanel({
       if (!it.sources.includes(tag)) it.sources.push(tag);
     });
 
-    return Array.from(map.values());
+    const hiddenSet = new Set(radarHiddenCodes.map((c) => c.trim().toUpperCase()));
+    const orderIdx = new Map(radarOrder.map((c, idx) => [c.trim().toUpperCase(), idx]));
+    const defaultTier = (t: UnifiedRadarTarget): number => {
+      if (t.isHeldOrSim) return 0; // 實際帳本或模擬操盤持倉／預約單在最上面
+      if (t.isEtf) return 1;       // ETF 其次
+      return 2;                    // 純追蹤＆AI推薦在下
+    };
+
+    return Array.from(map.values())
+      .filter((t) => !hiddenSet.has(t.code))
+      .sort((a, b) => {
+        const ia = orderIdx.has(a.code) ? orderIdx.get(a.code)! : Number.MAX_SAFE_INTEGER;
+        const ib = orderIdx.has(b.code) ? orderIdx.get(b.code)! : Number.MAX_SAFE_INTEGER;
+        if (ia !== ib) return ia - ib;
+        const ta = defaultTier(a);
+        const tb = defaultTier(b);
+        if (ta !== tb) return ta - tb;
+        if (a.isUserTracked !== b.isUserTracked) return a.isUserTracked ? -1 : 1;
+        return a.code.localeCompare(b.code);
+      });
   }, [
+    ledgerHoldings,
     simPositions,
     manualPositions,
     pendingOrders,
@@ -273,7 +328,20 @@ export function LiveRadarPanel({
     resilientCandidates,
     surgeRadar,
     stockDirectory,
+    radarOrder,
+    radarHiddenCodes,
   ]);
+
+  const moveRadarItem = (code: string, dir: -1 | 1) => {
+    if (!onChangeRadarOrder) return;
+    const list = unifiedTargets.map((t) => t.code);
+    const idx = list.indexOf(code);
+    const targetIdx = idx + dir;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
+    const next = [...list];
+    [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
+    onChangeRadarOrder(next);
+  };
 
   const aiMap = useMemo(
     () => new Map(aiSimItems.map((x) => [x.code, x])),
@@ -441,7 +509,20 @@ export function LiveRadarPanel({
               🕒 上次靜默更新：<strong>{lastRefreshedAt || "載入快照基準"}</strong>
             </span>
           </div>
-          <span className="text-amber-300">{marketSession.label}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            {(radarOrder.length > 0 || radarHiddenCodes.length > 0) && onResetRadarCustom && (
+              <button
+                type="button"
+                onClick={onResetRadarCustom}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-bgDeep px-2 py-0.5 text-[10.5px] text-slate-300 hover:text-amber-300"
+              >
+                <RotateCcw className="h-3 w-3" />
+                恢復預設排序
+                {radarHiddenCodes.length > 0 ? ` / 還原隱藏(${radarHiddenCodes.length})` : ""}
+              </button>
+            )}
+            <span className="text-amber-300">{marketSession.label}</span>
+          </div>
         </div>
 
         {/* Collapsible Stop-Loss Alert Channel Settings */}
@@ -713,13 +794,47 @@ export function LiveRadarPanel({
                     </div>
                   </div>
 
-                  <div className="text-right shrink-0">
-                    <div className={`text-lg font-extrabold ${twColor(dayRet)}`}>
-                      {livePx > 0 ? livePx.toFixed(2) : "—"}
+                  <div className="flex items-start gap-2 shrink-0">
+                    <div className="text-right">
+                      <div className={`text-lg font-extrabold ${twColor(dayRet)}`}>
+                        {livePx > 0 ? livePx.toFixed(2) : "—"}
+                      </div>
+                      <div className={`text-xs font-bold ${twColor(dayRet)}`}>
+                        {dayRet >= 0 ? "+" : ""}
+                        {(dayRet * 100).toFixed(2)}%
+                      </div>
                     </div>
-                    <div className={`text-xs font-bold ${twColor(dayRet)}`}>
-                      {dayRet >= 0 ? "+" : ""}
-                      {(dayRet * 100).toFixed(2)}%
+                    <div className="flex flex-col gap-0.5">
+                      {onChangeRadarOrder && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => moveRadarItem(t.code, -1)}
+                            title="上移順位"
+                            className="rounded border border-slate-700 bg-bgDeep p-0.5 text-slate-400 hover:border-amber-400 hover:text-amber-300"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => moveRadarItem(t.code, 1)}
+                            title="下移順位"
+                            className="rounded border border-slate-700 bg-bgDeep p-0.5 text-slate-400 hover:border-amber-400 hover:text-amber-300"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+                      {onHideRadarCode && (
+                        <button
+                          type="button"
+                          onClick={() => onHideRadarCode(t.code)}
+                          title="從盤中盯盤移除（不影響實際帳本與模擬倉）"
+                          className="rounded border border-slate-700 bg-bgDeep p-0.5 text-slate-500 hover:border-red-500/50 hover:text-red-400"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { NotebookPen, Trash2 } from "lucide-react";
 import { LedgerEntry, LedgerKind, replayLedger } from "../ledger";
+import {
+  computeOrderSuggestion,
+  estimateNetPnl,
+  estimateOrderCost,
+} from "../paperStore";
 import { lookupStockAsync, lookupStockSync, StockMeta } from "../stockLookup";
+import { ChartBar, IntradayBar } from "../types";
+import { KLineChart } from "./KLineChart";
 
 interface Props {
   kind: LedgerKind;
@@ -10,6 +17,9 @@ interface Props {
   entries: LedgerEntry[];
   today: string;
   latestPrices: Record<string, number>;
+  charts?: Record<string, ChartBar[]>;
+  intradayCharts?: Record<string, IntradayBar[]>;
+  marketBear?: boolean;
   stockDirectory?: Record<string, string[]>;
   finmindToken?: string;
   onAdd: (entry: LedgerEntry) => void;
@@ -45,6 +55,9 @@ export function LedgerPanel({
   entries,
   today,
   latestPrices,
+  charts = {},
+  intradayCharts = {},
+  marketBear = false,
   stockDirectory,
   finmindToken,
   onAdd,
@@ -61,6 +74,7 @@ export function LedgerPanel({
   const [shares, setShares] = useState("");
   const [price, setPrice] = useState("");
   const [note, setNote] = useState("");
+  const [openChartCode, setOpenChartCode] = useState<string | null>(null);
 
   useEffect(() => {
     const c = code.trim().toUpperCase();
@@ -148,29 +162,113 @@ export function LedgerPanel({
         <p className="mt-0.5 text-[11px] text-slate-400">{hint}</p>
       </div>
 
-      {/* Current holdings derived from ledger */}
+      {/* Current holdings derived from ledger (with Cathay Net PnL, Suggested Stop-Loss & K-Line!) */}
       {replay.holdings.length > 0 && (
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           {replay.holdings.map((h) => {
-            const px = latestPrices[h.code];
-            const unreal = px ? (px - h.avgPrice) * h.shares : null;
+            const bars = charts[h.code] ?? [];
+            const iBars = intradayCharts[h.code] ?? [];
+            const px =
+              latestPrices[h.code] ??
+              (bars.length > 0 ? bars[bars.length - 1].close : undefined);
+            const costWithFee = estimateOrderCost(h.avgPrice, h.shares);
+            const netUnreal =
+              px && px > 0
+                ? estimateNetPnl(h.avgPrice, px, h.shares, false, "LONG", h.code)
+                : null;
+            const netPct =
+              netUnreal !== null && costWithFee > 0 ? netUnreal / costWithFee : null;
+            const adv = computeOrderSuggestion({
+              code: h.code,
+              name: h.name,
+              tradeMode: "SWING",
+              side: "LONG",
+              budget: Math.max(40000, costWithFee),
+              bars,
+              intradayBars: iBars,
+              fallbackPrice: px ?? h.avgPrice,
+              marketBear,
+            });
+            const stopPx = adv?.suggestedStop ?? 0;
+            const stopNetPnl =
+              stopPx > 0
+                ? estimateNetPnl(h.avgPrice, stopPx, h.shares, false, "LONG", h.code)
+                : null;
+            const showChart = openChartCode === h.code;
+
             return (
               <div
                 key={h.code}
-                className="flex flex-wrap items-center justify-between gap-1 rounded-xl bg-panelSoft px-3 py-2 text-xs"
+                className="rounded-xl border border-slate-800 bg-panelSoft p-3 space-y-2 text-xs"
               >
-                <span>
-                  <strong className="text-slate-100">{h.code}</strong> {h.name}{" "}
-                  <span className="text-[11px] text-slate-400">({h.industry})</span> ·{" "}
-                  <strong>{h.shares.toLocaleString()} 股</strong> · 均價{" "}
-                  {h.avgPrice.toFixed(2)}
-                </span>
-                <span className="text-slate-300">
-                  {px ? `現價 ${px.toFixed(2)} ` : ""}
-                  {unreal !== null && (
-                    <strong className={twColor(unreal)}>{fmtNtd(unreal)}</strong>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <strong className="text-sm text-slate-100">
+                      {h.code} {h.name}
+                    </strong>{" "}
+                    <span className="text-[11px] text-slate-400">
+                      ({h.industry}) · {h.shares.toLocaleString()} 股 · 均價 {h.avgPrice.toFixed(2)} · 成本(含費) NT$
+                      {costWithFee.toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    {px ? (
+                      <div className="text-[11px] text-slate-300">
+                        現價 <strong className="text-slate-100">{px.toFixed(2)}</strong>
+                      </div>
+                    ) : null}
+                    {netUnreal !== null && (
+                      <div className={`font-bold ${twColor(netUnreal)}`}>
+                        預估實賺 {fmtNtd(netUnreal)}
+                        {netPct !== null
+                          ? ` (${netPct >= 0 ? "+" : ""}${(netPct * 100).toFixed(2)}%)`
+                          : ""}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-300 border-t border-slate-800/80 pt-1.5">
+                  <span>
+                    {stopPx > 0 ? (
+                      <>
+                        建議停損 <strong className="text-twDown">{stopPx.toFixed(2)}</strong>
+                        {stopNetPnl !== null ? (
+                          <span className="text-slate-400">
+                            （觸停損實損益 <strong className={twColor(stopNetPnl)}>{fmtNtd(stopNetPnl)}</strong>）
+                          </span>
+                        ) : null}
+                        {adv?.suggestedTakeProfit ? (
+                          <span className="text-slate-400">
+                            {" "}· 參考目標 <strong className="text-amber-300">{adv.suggestedTakeProfit.toFixed(2)}</strong>
+                          </span>
+                        ) : null}
+                      </>
+                    ) : (
+                      <span className="text-slate-400">尚無 K 線資料（已扣除買賣手續費 2.8折與證交稅）</span>
+                    )}
+                  </span>
+                  {bars.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setOpenChartCode(showChart ? null : h.code)}
+                      className="rounded-lg border border-slate-700 bg-bgDeep px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-slate-800"
+                    >
+                      {showChart ? "收合 K 線" : "📈 查看 K 線"}
+                    </button>
                   )}
-                </span>
+                </div>
+
+                {showChart && bars.length > 0 && (
+                  <KLineChart
+                    bars={bars}
+                    intradayBars={iBars}
+                    entryPrice={h.avgPrice}
+                    stopPrice={stopPx > 0 ? stopPx : undefined}
+                    targetPrice={adv?.suggestedTakeProfit}
+                    height={195}
+                  />
+                )}
               </div>
             );
           })}

@@ -225,6 +225,8 @@ export default function App() {
         appSim: loaded.appSim,
         aiDayTradeSim: loaded.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM,
         aiCapitalTopUp: loaded.aiCapitalTopUp ?? 0,
+        radarOrder: loaded.radarOrder || [],
+        radarHiddenCodes: loaded.radarHiddenCodes || [],
         updatedAt: loaded.updatedAt,
         googleClientId: loaded.googleClientId || getDefaultGoogleClientId(),
         finmindToken: loaded.finmindToken || "",
@@ -1553,11 +1555,27 @@ export default function App() {
   } = snap.evaluation;
 
   const pnl6208 =
-    (liveEtfPlan.etf_006208.price - effectiveSettings.avgCost006208) *
-    effectiveSettings.held006208Shares;
+    effectiveSettings.held006208Shares > 0
+      ? estimateNetPnl(
+          effectiveSettings.avgCost006208,
+          liveEtfPlan.etf_006208.price,
+          effectiveSettings.held006208Shares,
+          false,
+          "LONG",
+          "006208"
+        )
+      : 0;
   const pnl631l =
-    (liveEtfPlan.etf_00631l.price - effectiveSettings.avgCost00631L) *
-    effectiveSettings.held00631LShares;
+    effectiveSettings.held00631LShares > 0
+      ? estimateNetPnl(
+          effectiveSettings.avgCost00631L,
+          liveEtfPlan.etf_00631l.price,
+          effectiveSettings.held00631LShares,
+          false,
+          "LONG",
+          "00631L"
+        )
+      : 0;
   const etfLedgerCodes = new Set(
     ledger.filter((e) => e.kind === "ETF").map((e) => e.code)
   );
@@ -2266,13 +2284,13 @@ export default function App() {
           const etfRealizedPnl = etfReplay.realized.reduce((s, t) => s + t.net_pnl, 0);
           const stockUnrealizedPnl = stockReplay.holdings.reduce((s, h) => {
             const px = latestPrices[h.code] ?? h.avgPrice;
-            return s + (px - h.avgPrice) * h.shares;
+            return s + estimateNetPnl(h.avgPrice, px, h.shares, false, "LONG", h.code);
           }, 0);
           const etfUnrealizedPnl =
             etfReplay.holdings.length > 0
               ? etfReplay.holdings.reduce((s, h) => {
                   const px = latestPrices[h.code] ?? h.avgPrice;
-                  return s + (px - h.avgPrice) * h.shares;
+                  return s + estimateNetPnl(h.avgPrice, px, h.shares, false, "LONG", h.code);
                 }, 0)
               : pnl6208 + pnl631l;
           const totalRealizedAll = realStats.total_net_pnl + etfRealizedPnl;
@@ -2811,9 +2829,12 @@ export default function App() {
             resilientCandidates={resilient_candidates}
             surgeRadar={surge_radar}
             watchlist={paper.watchlist ?? []}
+            ledgerHoldings={[...stockReplay.holdings, ...etfReplay.holdings]}
             simPositions={paper.appSim?.stockPositions ?? []}
             pendingOrders={paper.appSim?.pendingOrders ?? []}
             manualPositions={paper.positions}
+            radarOrder={paper.radarOrder ?? []}
+            radarHiddenCodes={paper.radarHiddenCodes ?? []}
             dailyCharts={{ ...snap.charts, ...liveCharts }}
             intradayCharts={{ ...(snap.intraday_charts ?? {}), ...liveIntraCharts }}
             liveQuotes={liveQuotes}
@@ -2833,13 +2854,40 @@ export default function App() {
               void runSilentFiveMinCycle();
             }}
             onQuickAddWatchCode={async (rawCode) => {
+              const clean = rawCode.trim().toUpperCase();
               const meta = await lookupStockAsync(
-                rawCode,
+                clean,
                 snap.stock_directory,
                 paper.finmindToken
               );
-              await handleAddToWatchlistOnly(rawCode, meta.name);
+              const nextHidden = (paper.radarHiddenCodes ?? []).filter((c) => c !== clean);
+              if (nextHidden.length !== (paper.radarHiddenCodes ?? []).length) {
+                await updatePaper({ ...paperRef.current, radarHiddenCodes: nextHidden });
+              }
+              await handleAddToWatchlistOnly(clean, meta.name);
               void runSilentFiveMinCycle();
+            }}
+            onChangeRadarOrder={(nextOrder) => {
+              void updatePaper({ ...paperRef.current, radarOrder: nextOrder });
+            }}
+            onHideRadarCode={(codeToHide) => {
+              const clean = codeToHide.trim().toUpperCase();
+              const curHidden = paper.radarHiddenCodes ?? [];
+              if (!curHidden.includes(clean)) {
+                void updatePaper({
+                  ...paperRef.current,
+                  radarHiddenCodes: [...curHidden, clean],
+                });
+                notify(`已從盤中盯盤移除 ${clean}（可隨時點「還原隱藏」恢復）`);
+              }
+            }}
+            onResetRadarCustom={() => {
+              void updatePaper({
+                ...paperRef.current,
+                radarOrder: [],
+                radarHiddenCodes: [],
+              });
+              notify("已恢復盤中盯盤預設排序（持股/模擬 > ETF > 純追蹤）並還原隱藏標的！");
             }}
             onPlaceSimOrder={(od) => {
               void placeUnifiedSimOrder(od);
@@ -2936,11 +2984,14 @@ export default function App() {
             {realLedgerKind === "STOCK" ? (
               <LedgerPanel
                 kind="STOCK"
-                title="個股每日實際進出帳本（只填代號自動帶出名稱＆產業）"
-                hint="輸入任意台股代號自動帶出名稱，只需填實際股數與成交均價。無持倉檔數上限，自動計算未實現與已實現淨損益。"
+                title="個股每日實際進出帳本（含買賣手續費預估實賺、建議停損與 K 線）"
+                hint="輸入任意台股代號自動帶出名稱，只需填實際股數與成交均價。比照國泰 2.8 折手續費＋證交稅估算真實淨損益，並顯示建議停損與 K 線。"
                 entries={ledger}
                 today={snap.meta.trade_date}
                 latestPrices={latestPrices}
+                charts={{ ...snap.charts, ...liveCharts }}
+                intradayCharts={{ ...(snap.intraday_charts ?? {}), ...liveIntraCharts }}
+                marketBear={market.bear}
                 stockDirectory={snap.stock_directory}
                 finmindToken={paper.finmindToken}
                 onAdd={addLedger}
@@ -2950,11 +3001,14 @@ export default function App() {
             ) : (
               <LedgerPanel
                 kind="ETF"
-                title="ETF 真實買賣帳本（支援自由輸入任何台股 ETF 代號）"
-                hint="不限 006208 與正二！可快選或自由輸入 00632R、0050、00878、0056、00919 等任何 ETF 代號，自動查價並合併計入上方真實總成績單。"
+                title="ETF 真實買賣帳本（支援任意台股 ETF · 含稅費預估實賺、建議停損與 K 線）"
+                hint="不限 006208 與正二！可自由輸入 00632R、0050、00878、0056、00919 等任何 ETF，以買賣手續費＋0.1% ETF 稅估算淨損益並查看 K 線。"
                 entries={ledger}
                 today={snap.meta.trade_date}
                 latestPrices={latestPrices}
+                charts={{ ...snap.charts, ...liveCharts }}
+                intradayCharts={{ ...(snap.intraday_charts ?? {}), ...liveIntraCharts }}
+                marketBear={market.bear}
                 stockDirectory={snap.stock_directory}
                 finmindToken={paper.finmindToken}
                 onAdd={addLedger}

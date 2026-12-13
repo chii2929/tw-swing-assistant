@@ -425,6 +425,8 @@ export function mergePortfolioData(
     appSim: mergedAppSim,
     aiDayTradeSim: mergedAiDt,
     aiCapitalTopUp: primary.aiCapitalTopUp ?? secondary.aiCapitalTopUp ?? 0,
+    radarOrder: primary.radarOrder ?? secondary.radarOrder,
+    radarHiddenCodes: primary.radarHiddenCodes ?? secondary.radarHiddenCodes,
     updatedAt: new Date().toISOString(),
     googleClientId: primary.googleClientId || secondary.googleClientId || "",
     finmindToken: primary.finmindToken || secondary.finmindToken || "",

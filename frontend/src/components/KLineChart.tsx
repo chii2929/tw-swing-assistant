@@ -25,6 +25,7 @@ export function KLineChart({
   const [view, setView] = useState<"daily" | "intraday">(
     defaultView === "intraday" && hasIntra ? "intraday" : "daily"
   );
+  const [showPriceLines, setShowPriceLines] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -229,37 +230,39 @@ export function KLineChart({
       );
     }
 
-    if (entryPrice && entryPrice > 0) {
-      candleSeries.createPriceLine({
-        price: entryPrice,
-        color: "#f59e0b",
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: "參考買價",
-      });
-    }
+    if (showPriceLines) {
+      if (entryPrice && entryPrice > 0) {
+        candleSeries.createPriceLine({
+          price: entryPrice,
+          color: "rgba(245, 158, 11, 0.75)",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: "買價",
+        });
+      }
 
-    if (targetPrice && targetPrice > 0) {
-      candleSeries.createPriceLine({
-        price: targetPrice,
-        color: "#ef4444",
-        lineWidth: 1,
-        lineStyle: LineStyle.Dotted,
-        axisLabelVisible: true,
-        title: "目標停利",
-      });
-    }
+      if (targetPrice && targetPrice > 0) {
+        candleSeries.createPriceLine({
+          price: targetPrice,
+          color: "rgba(239, 68, 68, 0.7)",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: "目標",
+        });
+      }
 
-    if (stopPrice && stopPrice > 0) {
-      candleSeries.createPriceLine({
-        price: stopPrice,
-        color: "#22c55e",
-        lineWidth: 1,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: "停損",
-      });
+      if (stopPrice && stopPrice > 0) {
+        candleSeries.createPriceLine({
+          price: stopPrice,
+          color: "rgba(34, 197, 94, 0.8)",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "停損",
+        });
+      }
     }
 
     chart.timeScale().fitContent();
@@ -274,7 +277,13 @@ export function KLineChart({
       window.removeEventListener("resize", onResize);
       chart.remove();
     };
-  }, [bars, intradayBars, isIntra, stopPrice, entryPrice, targetPrice, height]);
+  }, [bars, intradayBars, isIntra, stopPrice, entryPrice, targetPrice, height, showPriceLines]);
+
+  const hasAnyPriceLine = Boolean(
+    (entryPrice && entryPrice > 0) ||
+      (stopPrice && stopPrice > 0) ||
+      (targetPrice && targetPrice > 0)
+  );
 
   return (
     <div className="rounded-xl border border-slate-800 bg-[#0b1120] p-2">
@@ -311,10 +320,10 @@ export function KLineChart({
             {latestDate ? ` · 最新 ${latestDate}` : ""}
           </span>
         </div>
-        <span className="flex items-center gap-2.5">
+        <span className="flex flex-wrap items-center gap-2">
           {isIntra ? (
             <>
-              <span className="text-amber-400">━ 均價線(VWAP)</span>
+              <span className="text-amber-400">━ 均價線</span>
               <span className="text-sky-400">━ 60分MA</span>
             </>
           ) : (
@@ -323,10 +332,41 @@ export function KLineChart({
               <span className="text-sky-400">━ 60MA</span>
             </>
           )}
-          {stopPrice ? <span className="text-emerald-400">┄ 停損線</span> : null}
           <span className="text-slate-400">▊ 成交量</span>
+          {hasAnyPriceLine && (
+            <button
+              type="button"
+              onClick={() => setShowPriceLines((v) => !v)}
+              className={`rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition ${
+                showPriceLines
+                  ? "border-amber-500/50 bg-amber-500/20 text-amber-200"
+                  : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500"
+              }`}
+            >
+              {showPriceLines ? "📏 隱藏價位線" : "📏 顯示價位線"}
+            </button>
+          )}
         </span>
       </div>
+      {hasAnyPriceLine && (
+        <div className="mb-1.5 flex flex-wrap items-center gap-2 px-1 text-[10.5px]">
+          {entryPrice && entryPrice > 0 ? (
+            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-amber-300">
+              參考買價 {entryPrice.toFixed(2)}
+            </span>
+          ) : null}
+          {stopPrice && stopPrice > 0 ? (
+            <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">
+              停損 {stopPrice.toFixed(2)}
+            </span>
+          ) : null}
+          {targetPrice && targetPrice > 0 ? (
+            <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-red-300">
+              目標停利 {targetPrice.toFixed(2)}
+            </span>
+          ) : null}
+        </div>
+      )}
       <div ref={containerRef} className="w-full" />
     </div>
   );

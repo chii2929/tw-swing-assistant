@@ -50,6 +50,8 @@ export interface PaperPortfolioData {
   appSim?: AppSimPortfolio;
   aiDayTradeSim?: AiDayTradeSimState;
   aiCapitalTopUp?: number;
+  radarOrder?: string[];
+  radarHiddenCodes?: string[];
   updatedAt?: string;
   googleClientId?: string;
   finmindToken?: string;
@@ -721,9 +723,17 @@ export function evaluatePaperPosition(
     };
   }
 
-  const unrealizedPnl = Math.round(
-    (isShort ? pos.entry_price - currentPrice : currentPrice - pos.entry_price) * pos.shares
+  // Cathay Securities-style estimated net unrealized PnL (deducting buy 2.8折 fee + sell 2.8折 fee + sell tax!)
+  const unrealizedPnl = estimateNetPnl(
+    pos.entry_price,
+    currentPrice,
+    pos.shares,
+    isDayTrade,
+    pos.side ?? "LONG",
+    pos.code
   );
+  const netCostBase = estimateOrderCost(pos.entry_price, pos.shares);
+  const netUnrealizedPct = netCostBase > 0 ? unrealizedPnl / netCostBase : profitPct;
 
   return {
     pos: { ...pos, highest_price: peakHigh, lowest_price: troughLow },
@@ -732,7 +742,7 @@ export function evaluatePaperPosition(
     dayChangePct,
     latestDate,
     unrealizedPnl,
-    unrealizedPct: profitPct,
+    unrealizedPct: netUnrealizedPct,
     holdDays,
     recommendedStop: recStop,
     distanceToStopPct,

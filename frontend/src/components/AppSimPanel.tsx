@@ -1342,28 +1342,68 @@ export function AppSimPanel({
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {forwardLive.active_positions.map((pos) => (
-                    <div
-                      key={pos.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panelSoft p-3"
-                    >
-                      <div>
-                        <strong>
-                          {pos.code} {pos.name}
-                        </strong>{" "}
-                        <span className="text-slate-400">
-                          ({pos.industry} · {pos.shares}股 @ {pos.entry_price.toFixed(2)})
-                        </span>
-                        <div className="text-[11px] text-slate-400">
-                          進場日 {pos.entry_date} · 現價 {pos.current_price.toFixed(2)} · 防守停損{" "}
-                          {pos.current_stop.toFixed(2)}
+                  {forwardLive.active_positions.map((pos) => {
+                    const aiNetPnl = estimateNetPnl(
+                      pos.entry_price,
+                      pos.current_price,
+                      pos.shares,
+                      false,
+                      "LONG",
+                      pos.code
+                    );
+                    const aiCostBase = estimateOrderCost(pos.entry_price, pos.shares);
+                    const aiNetPct = aiCostBase > 0 ? aiNetPnl / aiCostBase : pos.unrealized_pct;
+                    const showAiChart = openPosChartId === `ai-${pos.id}`;
+                    const aiBars = liveCharts?.[pos.code] ?? charts[pos.code] ?? [];
+                    return (
+                      <div
+                        key={pos.id}
+                        className="rounded-xl bg-panelSoft p-3 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div>
+                            <strong>
+                              {pos.code} {pos.name}
+                            </strong>{" "}
+                            <span className="text-slate-400">
+                              ({pos.industry} · {pos.shares}股 @ {pos.entry_price.toFixed(2)})
+                            </span>
+                            <div className="text-[11px] text-slate-400">
+                              進場日 {pos.entry_date} · 現價 {pos.current_price.toFixed(2)} · 建議停損{" "}
+                              <strong className="text-twDown">{pos.current_stop.toFixed(2)}</strong>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <div className={`text-right font-bold ${twColor(aiNetPnl)}`}>
+                              {fmtNtd(aiNetPnl)} ({aiNetPct >= 0 ? "+" : ""}
+                              {(aiNetPct * 100).toFixed(2)}%)
+                              <div className="text-[10px] font-normal text-slate-400">含買賣稅費預估</div>
+                            </div>
+                            {aiBars.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setOpenPosChartId(showAiChart ? null : `ai-${pos.id}`)
+                                }
+                                className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-amber-300 hover:bg-slate-800"
+                              >
+                                {showAiChart ? "收合" : "K線"}
+                              </button>
+                            )}
+                          </div>
                         </div>
+                        {showAiChart && aiBars.length > 0 && (
+                          <KLineChart
+                            bars={aiBars}
+                            intradayBars={intradayCharts[pos.code]}
+                            entryPrice={pos.entry_price}
+                            stopPrice={pos.current_stop}
+                            height={185}
+                          />
+                        )}
                       </div>
-                      <div className={`font-bold ${twColor(pos.unrealized_pnl)}`}>
-                        {fmtNtd(pos.unrealized_pnl)} ({(pos.unrealized_pct * 100).toFixed(2)}%)
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
