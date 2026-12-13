@@ -716,13 +716,22 @@ export default function App() {
       ? `⚡當沖${side === "SHORT" ? "放空" : "做多"}(稅0.15%)`
       : "📈波段多單";
 
+    const curPaper = paperRef.current;
+    const cleanCode = code.trim().toUpperCase();
+    const nextHiddenCodes = (curPaper.radarHiddenCodes ?? []).filter((c) => c !== cleanCode);
+    const curOrder = curPaper.radarOrder ?? [];
+    const nextRadarOrder =
+      curOrder.length > 0
+        ? [cleanCode, ...curOrder.filter((c) => c !== cleanCode)]
+        : curOrder;
+
     if (!sess.isIntraday && !forceImmediate) {
       const targetDt = sess.nextTradingDate;
       const pendingOd: SimPendingOrder = {
-        id: `od-${Date.now()}-${code}`,
+        id: `od-${Date.now()}-${cleanCode}`,
         createdAt: `${sess.todayTw} ${sess.timeTw}`,
         targetTradeDate: targetDt,
-        code,
+        code: cleanCode,
         name,
         industry,
         tradeMode,
@@ -740,19 +749,24 @@ export default function App() {
         cash: Math.round(baseSim.cash - cost),
         pendingOrders: [pendingOd, ...(baseSim.pendingOrders ?? [])],
         logs: [
-          `${sess.todayTw} [盤後預約→${targetDt}] ${code} ${name} [${modeTag}] ${qty}股 限價 ${entryPrice} (停損 ${stopPrice})`,
+          `${sess.todayTw} [盤後預約→${targetDt}] ${cleanCode} ${name} [${modeTag}] ${qty}股 限價 ${entryPrice} (停損 ${stopPrice})`,
           ...baseSim.logs,
         ].slice(0, 40),
       };
-      await updatePaper({ ...paper, appSim: nextSim });
-      notify(`已預約下一營業日 (${targetDt}) 委託單：${code} ${name} ${qty} 股 @ ${entryPrice}`);
+      await updatePaper({
+        ...curPaper,
+        appSim: nextSim,
+        radarHiddenCodes: nextHiddenCodes,
+        radarOrder: nextRadarOrder,
+      });
+      notify(`已預約 (${targetDt}) 委託單：${cleanCode} ${name} ${qty}股（已自動置頂於盤中盯盤最上方！）`);
       return true;
     }
 
     const fillDt = sess.todayTw || snap.meta.trade_date;
     const newPos: LocalPaperPosition = {
-      id: `${Date.now()}-${code}`,
-      code,
+      id: `${Date.now()}-${cleanCode}`,
+      code: cleanCode,
       name,
       industry,
       entry_date: fillDt,
@@ -776,12 +790,17 @@ export default function App() {
       cash: Math.round(baseSim.cash - cost),
       stockPositions: [newPos, ...baseSim.stockPositions],
       logs: [
-        `${fillDt} [${modeTag}] 模擬買進 ${code} ${name} ${qty}股 @ ${entryPrice} (停損 ${stopPrice})`,
+        `${fillDt} [${modeTag}] 模擬買進 ${cleanCode} ${name} ${qty}股 @ ${entryPrice} (停損 ${stopPrice})`,
         ...baseSim.logs,
       ].slice(0, 40),
     };
-    await updatePaper({ ...paper, appSim: nextSim });
-    notify(`已加入模擬倉：${code} ${name} [${modeTag}] ${qty} 股 @ ${entryPrice}`);
+    await updatePaper({
+      ...curPaper,
+      appSim: nextSim,
+      radarHiddenCodes: nextHiddenCodes,
+      radarOrder: nextRadarOrder,
+    });
+    notify(`已加入模擬倉：${cleanCode} ${name} [${modeTag}] ${qty}股（已自動置頂於盤中盯盤最上方！）`);
     return true;
   };
 

@@ -181,6 +181,7 @@ export function LiveRadarPanel({
   const [openCharts, setOpenCharts] = useState<Record<string, boolean>>({});
   const [cardMode, setCardMode] = useState<Record<string, { mode: TradeMode; side: TradeSide }>>({});
   const [cardShares, setCardShares] = useState<Record<string, string>>({});
+  const [pinnedFlashCode, setPinnedFlashCode] = useState<string | null>(null);
 
   // Build unified deduplicated target list combining User Tracked + AI Recommended
   const unifiedTargets: UnifiedRadarTarget[] = useMemo(() => {
@@ -762,10 +763,14 @@ export function LiveRadarPanel({
               <div
                 key={t.code}
                 className={`rounded-2xl border p-4 space-y-3 transition ${
-                  isBreached
+                  pinnedFlashCode === t.code
+                    ? "border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/70"
+                    : isBreached
                     ? "border-red-500 bg-red-500/10 shadow-[0_0_20px_rgba(239,68,68,0.2)]"
+                    : t.isHeldOrSim
+                    ? "border-amber-500/50 bg-panel"
                     : t.isUserTracked
-                    ? "border-amber-500/35 bg-panel"
+                    ? "border-amber-500/30 bg-panel"
                     : "border-slate-800 bg-panel"
                 }`}
               >
@@ -984,6 +989,12 @@ export function LiveRadarPanel({
                         }`,
                       });
                       setCardShares((prev) => ({ ...prev, [t.code]: "" }));
+                      setFilterTab("ALL");
+                      setPinnedFlashCode(t.code);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                      window.setTimeout(() => {
+                        setPinnedFlashCode((cur) => (cur === t.code ? null : cur));
+                      }, 3500);
                     }}
                     className="flex-1 rounded-xl bg-red-500 px-3 py-1.5 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
                   >
