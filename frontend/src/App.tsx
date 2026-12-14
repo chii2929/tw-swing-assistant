@@ -343,11 +343,13 @@ export default function App() {
     const pendingCodes = (paper.appSim?.pendingOrders ?? [])
       .filter((o) => o.status === "PENDING")
       .map((o) => o.code);
+    const wlCodes = (paper.watchlist ?? []).map((w) => w.code);
     const allPosCodes = [
       ...paper.positions.map((p) => p.code),
       ...(paper.appSim?.stockPositions ?? []).map((p) => p.code),
       ...pendingCodes,
       ...ledgerCodes,
+      ...wlCodes,
     ];
     const missing = Array.from(new Set(allPosCodes)).filter(
       (c) => c && c !== "006208" && c !== "00631L" && !snap.charts[c] && !liveCharts[c]
@@ -362,6 +364,7 @@ export default function App() {
     paper.appSim?.stockPositions.length,
     paper.appSim?.pendingOrders?.length,
     paper.ledger?.length,
+    paper.watchlist?.length,
   ]);
 
   // Immediately reconcile any PENDING orders once IndexedDB + snapshot / liveCharts are loaded!

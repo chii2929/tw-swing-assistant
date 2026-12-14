@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ColorType, createChart, LineStyle, UTCTimestamp } from "lightweight-charts";
 import { ChartBar, IntradayBar } from "../types";
 
@@ -12,6 +12,10 @@ interface Props {
   height?: number;
 }
 
+function isValidNum(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0;
+}
+
 export function KLineChart({
   bars,
   intradayBars,
@@ -21,36 +25,84 @@ export function KLineChart({
   targetPrice,
   height = 230,
 }: Props) {
-  const hasIntra = Boolean(intradayBars && intradayBars.length > 0);
+  // Sanitize, deduplicate & sort ascending so lightweight-charts NEVER throws on duplicate/NaN/unsorted bars
+  const cleanDaily = useMemo(() => {
+    const map = new Map<string, ChartBar>();
+    for (const b of bars ?? []) {
+      if (!b || !b.time) continue;
+      if (!isValidNum(b.open) || !isValidNum(b.high) || !isValidNum(b.low) || !isValidNum(b.close)) {
+        continue;
+      }
+      const key = String(b.time).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) continue;
+      map.set(key, {
+        ...b,
+        time: key,
+        high: Math.max(b.open, b.high, b.low, b.close),
+        low: Math.min(b.open, b.high, b.low, b.close),
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+  }, [bars]);
+
+  const cleanIntra = useMemo(() => {
+    const map = new Map<number, IntradayBar>();
+    for (const b of intradayBars ?? []) {
+      if (!b || !Number.isFinite(b.ts) || b.ts <= 0) continue;
+      if (!isValidNum(b.open) || !isValidNum(b.high) || !isValidNum(b.low) || !isValidNum(b.close)) {
+        continue;
+      }
+      const tsKey = Math.floor(b.ts);
+      map.set(tsKey, {
+        ...b,
+        ts: tsKey,
+        high: Math.max(b.open, b.high, b.low, b.close),
+        low: Math.min(b.open, b.high, b.low, b.close),
+      });
+    }
+    return Array.from(map.values()).sort((a, b) => a.ts - b.ts);
+  }, [intradayBars]);
+
+  const hasDaily = cleanDaily.length > 0;
+  const hasIntra = cleanIntra.length > 0;
   const [view, setView] = useState<"daily" | "intraday">(
-    defaultView === "intraday" && hasIntra ? "intraday" : "daily"
+    defaultView === "intraday" && hasIntra
+      ? "intraday"
+      : hasDaily
+      ? "daily"
+      : hasIntra
+      ? "intraday"
+      : "daily"
   );
   const [showPriceLines, setShowPriceLines] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (defaultView === "intraday" && hasIntra) {
-      setView("intraday");
-    } else if (view === "intraday" && !hasIntra) {
+    if (view === "intraday" && !hasIntra && hasDaily) {
       setView("daily");
+    } else if (view === "daily" && !hasDaily && hasIntra) {
+      setView("intraday");
+    } else if (defaultView === "intraday" && hasIntra && !hasDaily) {
+      setView("intraday");
     }
-  }, [hasIntra, defaultView]);
+  }, [hasIntra, hasDaily, defaultView, view]);
 
-  const isIntra = view === "intraday" && hasIntra;
+  const isIntra = (view === "intraday" && hasIntra) || (!hasDaily && hasIntra);
   const latestDate = isIntra
-    ? `${intradayBars![intradayBars!.length - 1].date} ${intradayBars![intradayBars!.length - 1].label}`
-    : bars.length > 0
-    ? bars[bars.length - 1].time
+    ? `${cleanIntra[cleanIntra.length - 1].date} ${cleanIntra[cleanIntra.length - 1].label}`
+    : hasDaily
+    ? cleanDaily[cleanDaily.length - 1].time
     : "";
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    if (!isIntra && bars.length === 0) return;
-    if (isIntra && (!intradayBars || intradayBars.length === 0)) return;
+    if (!isIntra && !hasDaily) return;
+    if (isIntra && !hasIntra) return;
 
+    const initWidth = Math.max(240, el.clientWidth || el.parentElement?.clientWidth || 320);
     const chart = createChart(el, {
-      width: el.clientWidth,
+      width: initWidth,
       height,
       localization: {
         locale: "zh-TW",
@@ -124,110 +176,110 @@ export function KLineChart({
       },
     });
 
-    if (isIntra && intradayBars) {
-      // Deduplicate and sort strictly ascending timestamps for lightweight-charts
-      const seen = new Set<number>();
-      const cleanIntra = [...intradayBars]
-        .sort((a, b) => a.ts - b.ts)
-        .filter((b) => {
-          if (seen.has(b.ts)) return false;
-          seen.add(b.ts);
-          return true;
-        });
+    try {
+      if (isIntra && hasIntra) {
+        candleSeries.setData(
+          cleanIntra.map((b) => ({
+            time: b.ts as UTCTimestamp,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
+          }))
+        );
 
-      candleSeries.setData(
-        cleanIntra.map((b) => ({
-          time: b.ts as UTCTimestamp,
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-        }))
-      );
+        volumeSeries.setData(
+          cleanIntra.map((b) => ({
+            time: b.ts as UTCTimestamp,
+            value: Number.isFinite(b.volume) ? Math.max(0, b.volume) : 0,
+            color:
+              b.close >= b.open
+                ? "rgba(239, 68, 68, 0.52)"
+                : "rgba(34, 197, 94, 0.52)",
+          }))
+        );
 
-      volumeSeries.setData(
-        cleanIntra.map((b) => ({
-          time: b.ts as UTCTimestamp,
-          value: Math.max(0, b.volume || 0),
-          color:
-            b.close >= b.open
-              ? "rgba(239, 68, 68, 0.52)"
-              : "rgba(34, 197, 94, 0.52)",
-        }))
-      );
+        const vwapPoints = cleanIntra
+          .filter((b) => isValidNum(b.vwap))
+          .map((b) => ({
+            time: b.ts as UTCTimestamp,
+            value: b.vwap,
+          }));
+        if (vwapPoints.length > 0) {
+          const vwapSeries = chart.addLineSeries({
+            color: "#f59e0b",
+            lineWidth: 2,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          vwapSeries.setData(vwapPoints);
+        }
 
-      const vwapSeries = chart.addLineSeries({
-        color: "#f59e0b",
-        lineWidth: 2,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      });
-      vwapSeries.setData(
-        cleanIntra.map((b) => ({
-          time: b.ts as UTCTimestamp,
-          value: b.vwap,
-        }))
-      );
-
-      const ma12Series = chart.addLineSeries({
-        color: "#38bdf8",
-        lineWidth: 1,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      });
-      ma12Series.setData(
-        cleanIntra
-          .filter((b) => b.ma12 !== null)
+        const ma12Points = cleanIntra
+          .filter((b) => isValidNum(b.ma12))
           .map((b) => ({
             time: b.ts as UTCTimestamp,
             value: b.ma12 as number,
+          }));
+        if (ma12Points.length > 0) {
+          const ma12Series = chart.addLineSeries({
+            color: "#38bdf8",
+            lineWidth: 1,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          ma12Series.setData(ma12Points);
+        }
+      } else if (hasDaily) {
+        candleSeries.setData(
+          cleanDaily.map((b) => ({
+            time: b.time,
+            open: b.open,
+            high: b.high,
+            low: b.low,
+            close: b.close,
           }))
-      );
-    } else {
-      candleSeries.setData(
-        bars.map((b) => ({
-          time: b.time,
-          open: b.open,
-          high: b.high,
-          low: b.low,
-          close: b.close,
-        }))
-      );
+        );
 
-      volumeSeries.setData(
-        bars.map((b) => ({
-          time: b.time,
-          value: Math.max(0, b.volume || 0),
-          color:
-            b.close >= b.open
-              ? "rgba(239, 68, 68, 0.52)"
-              : "rgba(34, 197, 94, 0.52)",
-        }))
-      );
+        volumeSeries.setData(
+          cleanDaily.map((b) => ({
+            time: b.time,
+            value: Number.isFinite(b.volume) ? Math.max(0, b.volume) : 0,
+            color:
+              b.close >= b.open
+                ? "rgba(239, 68, 68, 0.52)"
+                : "rgba(34, 197, 94, 0.52)",
+          }))
+        );
 
-      const ma20Series = chart.addLineSeries({
-        color: "#f59e0b",
-        lineWidth: 2,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      });
-      ma20Series.setData(
-        bars
-          .filter((b) => b.ma20 !== null)
-          .map((b) => ({ time: b.time, value: b.ma20 as number }))
-      );
+        const ma20Points = cleanDaily
+          .filter((b) => isValidNum(b.ma20))
+          .map((b) => ({ time: b.time, value: b.ma20 as number }));
+        if (ma20Points.length > 0) {
+          const ma20Series = chart.addLineSeries({
+            color: "#f59e0b",
+            lineWidth: 2,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          ma20Series.setData(ma20Points);
+        }
 
-      const ma60Series = chart.addLineSeries({
-        color: "#38bdf8",
-        lineWidth: 2,
-        priceLineVisible: false,
-        lastValueVisible: false,
-      });
-      ma60Series.setData(
-        bars
-          .filter((b) => b.ma60 !== null)
-          .map((b) => ({ time: b.time, value: b.ma60 as number }))
-      );
+        const ma60Points = cleanDaily
+          .filter((b) => isValidNum(b.ma60))
+          .map((b) => ({ time: b.time, value: b.ma60 as number }));
+        if (ma60Points.length > 0) {
+          const ma60Series = chart.addLineSeries({
+            color: "#38bdf8",
+            lineWidth: 2,
+            priceLineVisible: false,
+            lastValueVisible: false,
+          });
+          ma60Series.setData(ma60Points);
+        }
+      }
+    } catch {
+      // Prevent lightweight-charts assertion errors from blanking the UI
     }
 
     if (showPriceLines) {
@@ -267,17 +319,25 @@ export function KLineChart({
 
     chart.timeScale().fitContent();
 
-    const onResize = () => {
-      if (containerRef.current) {
+    const applyWidth = () => {
+      if (containerRef.current && containerRef.current.clientWidth > 0) {
         chart.applyOptions({ width: containerRef.current.clientWidth });
       }
     };
-    window.addEventListener("resize", onResize);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && containerRef.current) {
+      ro = new ResizeObserver(applyWidth);
+      ro.observe(containerRef.current);
+    }
+    window.addEventListener("resize", applyWidth);
+    const rafId = window.requestAnimationFrame(applyWidth);
     return () => {
-      window.removeEventListener("resize", onResize);
+      window.cancelAnimationFrame(rafId);
+      if (ro) ro.disconnect();
+      window.removeEventListener("resize", applyWidth);
       chart.remove();
     };
-  }, [bars, intradayBars, isIntra, stopPrice, entryPrice, targetPrice, height, showPriceLines]);
+  }, [cleanDaily, cleanIntra, hasDaily, hasIntra, isIntra, stopPrice, entryPrice, targetPrice, height, showPriceLines]);
 
   const hasAnyPriceLine = Boolean(
     (entryPrice && entryPrice > 0) ||
@@ -289,7 +349,7 @@ export function KLineChart({
     <div className="rounded-xl border border-slate-800 bg-[#0b1120] p-2">
       <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 px-1">
         <div className="flex items-center gap-2">
-          {hasIntra && (
+          {hasIntra && hasDaily && (
             <div className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5 text-[10.5px]">
               <button
                 type="button"
@@ -367,7 +427,13 @@ export function KLineChart({
           ) : null}
         </div>
       )}
-      <div ref={containerRef} className="w-full" />
+      {hasDaily || hasIntra ? (
+        <div ref={containerRef} className="w-full" />
+      ) : (
+        <div className="flex h-36 items-center justify-center text-xs text-slate-500">
+          暫無 K 線資料，請點擊上方「刷新即時報價」載入最新走勢
+        </div>
+      )}
     </div>
   );
 }

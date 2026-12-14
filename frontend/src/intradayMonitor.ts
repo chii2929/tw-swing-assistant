@@ -193,10 +193,12 @@ export async function fetchSilentIntradayBatch(
     // Static GitHub Pages mode -> continue to FinMind fallback silently
   }
 
-  // 2. For any codes not yet covered by `/api/intraday`, refresh daily bars via FinMind
-  const missing = unique.filter((c) => !quotes[c]);
+  // 2. Fetch daily bars via FinMind for any codes missing intraday quotes OR missing daily K-line history!
+  const needDaily = unique.filter(
+    (c) => !quotes[c] || !(existingDaily[c] && existingDaily[c].length > 0)
+  );
   await Promise.all(
-    missing.map(async (code) => {
+    needDaily.map(async (code) => {
       let daily = existingDaily[code] ?? [];
       try {
         const fresh = await fetchLatestBarsForCode(code, finmindToken);
@@ -207,7 +209,7 @@ export async function fetchSilentIntradayBatch(
       } catch {
         // Keep existing cached daily bars
       }
-      if (!daily.length) return;
+      if (!daily.length || quotes[code]) return;
       const last = daily[daily.length - 1];
       const prev = daily.length >= 2 ? daily[daily.length - 2] : last;
       const bars5m =
