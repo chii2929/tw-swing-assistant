@@ -333,13 +333,17 @@ export default function App() {
     }
   };
 
-  // Auto-fetch latest bars for any simulated / tracked positions or custom ledger ETFs/stocks missing from snapshot.json
+  // Auto-fetch latest bars for any simulated / tracked positions, pending orders, or custom ledger ETFs/stocks missing from snapshot.json
   useEffect(() => {
-    if (!snap) return;
+    if (!snap || !paperLoaded) return;
     const ledgerCodes = (paper.ledger ?? []).map((e) => e.code);
+    const pendingCodes = (paper.appSim?.pendingOrders ?? [])
+      .filter((o) => o.status === "PENDING")
+      .map((o) => o.code);
     const allPosCodes = [
       ...paper.positions.map((p) => p.code),
       ...(paper.appSim?.stockPositions ?? []).map((p) => p.code),
+      ...pendingCodes,
       ...ledgerCodes,
     ];
     const missing = Array.from(new Set(allPosCodes)).filter(
@@ -348,7 +352,31 @@ export default function App() {
     if (missing.length > 0) {
       void refreshLiveCharts(missing);
     }
-  }, [snap, paper.positions.length, paper.appSim?.stockPositions.length, paper.ledger?.length]);
+  }, [
+    snap,
+    paperLoaded,
+    paper.positions.length,
+    paper.appSim?.stockPositions.length,
+    paper.appSim?.pendingOrders?.length,
+    paper.ledger?.length,
+  ]);
+
+  // Immediately reconcile any PENDING orders once IndexedDB + snapshot / liveCharts are loaded!
+  useEffect(() => {
+    if (!snap || !paperLoaded) return;
+    const curSim = paperRef.current.appSim;
+    if (!curSim || !(curSim.pendingOrders ?? []).some((o) => o.status === "PENDING")) return;
+    const mergedDaily = { ...snap.charts, ...liveCharts };
+    const mergedIntra = { ...(snap.intraday_charts ?? {}), ...liveIntraCharts };
+    const { nextSim, filledEvents } = reconcilePendingOrders(curSim, mergedDaily, mergedIntra);
+    if (nextSim !== curSim) {
+      void updatePaper({ ...paperRef.current, appSim: nextSim }).then(() => {
+        if (filledEvents.length > 0) {
+          notify(`✅ 預約單自動成交：${filledEvents[0]}`);
+        }
+      });
+    }
+  }, [snap, paperLoaded, liveCharts, liveIntraCharts, paper.appSim?.pendingOrders?.length]);
 
   const handleAddToWatchlistOnly = async (code: string, name: string) => {
     const clean = code.trim().toUpperCase();
@@ -917,13 +945,30 @@ export default function App() {
   // Silent 5-Minute Background Refresh + Stop-Loss Alert Dispatcher + AI Simultaneous Intraday Screen/Sim + AI Day-Trading
   const runSilentFiveMinCycle = async (forceAiDayTrade = false) => {
     if (!snap || refreshingCharts) return;
-    const cands = snap.dashboard.candidates ?? [];
-    const surges = snap.dashboard.surge_radar ?? [];
-    const resil = snap.dashboard.resilient_candidates ?? [];
-    const wl = paper.watchlist ?? [];
-    const simPos = paper.appSim?.stockPositions ?? [];
-    const simPend = (paper.appSim?.pendingOrders ?? []).filter((o) => o.status === "PENDING");
-    const manPos = paper.positions ?? [];
+    const curPaper = paperRef.current;
+
+    // Also silently pull fresh snapshot.json in case GitHub Actions pushed an intraday update (09:31/10:31/11:31/12:51)
+    let activeSnap = snap;
+    try {
+      const sRes = await fetch(`./snapshot.json?t=${Date.now()}`, { cache: "no-store" });
+      if (sRes.ok) {
+        const freshSnap: Snapshot = await sRes.json();
+        if (freshSnap?.meta?.generated_at && freshSnap.meta.generated_at !== snap.meta.generated_at) {
+          activeSnap = freshSnap;
+          setSnap(freshSnap);
+        }
+      }
+    } catch {
+      // keep existing snap
+    }
+
+    const cands = activeSnap.dashboard.candidates ?? [];
+    const surges = activeSnap.dashboard.surge_radar ?? [];
+    const resil = activeSnap.dashboard.resilient_candidates ?? [];
+    const wl = curPaper.watchlist ?? [];
+    const simPos = curPaper.appSim?.stockPositions ?? [];
+    const simPend = (curPaper.appSim?.pendingOrders ?? []).filter((o) => o.status === "PENDING");
+    const manPos = curPaper.positions ?? [];
 
     const allCodes = Array.from(
       new Set([
@@ -965,10 +1010,14 @@ export default function App() {
       setLastRefreshedAt(nowStr);
 
       // 1. Reconcile any user PENDING next-day orders if target trading day has arrived
-      if (paper.appSim) {
-        const { nextSim } = reconcilePendingOrders(paper.appSim, nextDaily, nextIntra);
-        if (nextSim !== paper.appSim) {
-          await updatePaper({ ...paper, appSim: nextSim });
+      const latestSim = paperRef.current.appSim;
+      if (latestSim) {
+        const { nextSim, filledEvents } = reconcilePendingOrders(latestSim, nextDaily, nextIntra);
+        if (nextSim !== latestSim) {
+          await updatePaper({ ...paperRef.current, appSim: nextSim });
+          if (filledEvents.length > 0) {
+            notify(`✅ 預約單自動成交：${filledEvents[0]}`);
+          }
         }
       }
 
@@ -1235,11 +1284,11 @@ export default function App() {
     }
   };
 
-  // Run initial silent intraday scan once snapshot loads
+  // Run initial silent intraday scan once BOTH snapshot AND IndexedDB portfolio finish loading
   useEffect(() => {
-    if (!snap) return;
+    if (!snap || !paperLoaded) return;
     void runSilentFiveMinCycle(false);
-  }, [snap?.meta.trade_date]);
+  }, [snap?.meta.trade_date, paperLoaded]);
 
   // 5-Minute (300s) Countdown Interval — ONLY runs automatically during Taiwan intraday hours (09:00~13:30 Mon-Fri)
   useEffect(() => {

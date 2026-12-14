@@ -1255,25 +1255,36 @@ export function reconcilePendingOrders(
 
   const nextOrders = pending.map((od) => {
     if (od.status !== "PENDING") return od;
-    const intra = intradayMap[od.code];
-    const daily = chartsMap[od.code];
+    const cleanCode = od.code.trim().toUpperCase();
+    const intra = intradayMap[cleanCode];
+    const daily = chartsMap[cleanCode];
     const latestIntra = intra && intra.length > 0 ? intra[intra.length - 1] : null;
-    const latestDaily = daily && daily.length > 0 ? daily[daily.length - 1] : null;
+    const matchedDaily =
+      daily && daily.length > 0
+        ? daily.find((b) => b.time === od.targetTradeDate) ??
+          daily.find((b) => b.time >= od.targetTradeDate) ??
+          null
+        : null;
 
-    const barDate = latestIntra?.date ?? latestDaily?.time ?? "";
+    const useIntra =
+      latestIntra !== null &&
+      latestIntra.date >= od.targetTradeDate &&
+      (!matchedDaily || latestIntra.date <= matchedDaily.time);
+
+    const barDate = useIntra
+      ? latestIntra!.date
+      : matchedDaily?.time ?? "";
     if (!barDate || barDate < od.targetTradeDate) {
       return od;
     }
 
-    const barOpen = intra && intra.length > 0 ? intra[0].open : latestDaily?.open ?? 0;
-    const barLow =
-      intra && intra.length > 0
-        ? Math.min(...intra.map((b) => b.low))
-        : latestDaily?.low ?? barOpen;
-    const barHigh =
-      intra && intra.length > 0
-        ? Math.max(...intra.map((b) => b.high))
-        : latestDaily?.high ?? barOpen;
+    const barOpen = useIntra ? intra![0].open : matchedDaily!.open;
+    const barLow = useIntra
+      ? Math.min(...intra!.map((b) => b.low))
+      : matchedDaily!.low;
+    const barHigh = useIntra
+      ? Math.max(...intra!.map((b) => b.high))
+      : matchedDaily!.high;
 
     let fillPx: number | null = null;
     if (od.side === "LONG") {
