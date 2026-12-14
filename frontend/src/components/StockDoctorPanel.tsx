@@ -17,7 +17,7 @@ import {
 import { HoldingSummary } from "../ledger";
 import { estimateNetPnl, estimateOrderCost, floorTwTick, suggestShares } from "../paperStore";
 import { isEtfCode, isInverseEtf, lookupStockSync } from "../stockLookup";
-import { StockNewsDigest, TradeMode, WatchlistDailyUpdate } from "../types";
+import { RegulatoryAlert, StockNewsDigest, TradeMode, WatchlistDailyUpdate } from "../types";
 import { KLineChart } from "./KLineChart";
 import { NewsDigestBox } from "./NewsDigestBox";
 
@@ -32,6 +32,7 @@ interface Props {
   tradeDate?: string;
   watchlistUpdates?: WatchlistDailyUpdate[];
   newsDigests?: Record<string, StockNewsDigest>;
+  regulatoryAlerts?: Record<string, RegulatoryAlert>;
   onChangeWatchlist: (next: WatchStockItem[]) => void;
   onSaveKeys: (finmind: string, gemini: string) => void;
   onSimBuy?: (
@@ -54,6 +55,7 @@ export function StockDoctorPanel({
   tradeDate,
   watchlistUpdates,
   newsDigests,
+  regulatoryAlerts,
   onChangeWatchlist,
   onSaveKeys,
   onSimBuy,
@@ -525,6 +527,7 @@ export function StockDoctorPanel({
                       code={w.code}
                       name={rep.name || w.name}
                       digest={newsDigests?.[w.code.trim().toUpperCase()]}
+                      regulatoryAlert={regulatoryAlerts?.[w.code.trim().toUpperCase()]}
                       compact
                     />
 

@@ -1,15 +1,16 @@
 import React, { useState } from "react";
-import { ChevronDown, ChevronUp, ExternalLink, Newspaper } from "lucide-react";
-import { StockNewsDigest } from "../types";
+import { AlertTriangle, ChevronDown, ChevronUp, ExternalLink, Newspaper } from "lucide-react";
+import { RegulatoryAlert, StockNewsDigest } from "../types";
 
 interface Props {
   code: string;
   name?: string;
   digest?: StockNewsDigest;
+  regulatoryAlert?: RegulatoryAlert;
   compact?: boolean;
 }
 
-export function NewsDigestBox({ code, name, digest, compact = false }: Props) {
+export function NewsDigestBox({ code, name, digest, regulatoryAlert, compact = false }: Props) {
   const [expanded, setExpanded] = useState(false);
   const clean = code.trim().toUpperCase();
   const yahooUrl = digest?.yahoo_url || `https://tw.stock.yahoo.com/quote/${clean}.TW/news`;
@@ -38,8 +39,38 @@ export function NewsDigestBox({ code, name, digest, compact = false }: Props) {
 
   const items = digest?.items ?? [];
 
+  const regCls =
+    regulatoryAlert?.level === "DISPOSITION"
+      ? "border-red-500/60 bg-red-500/15 text-red-200"
+      : regulatoryAlert?.level === "PENDING_DISPOSITION"
+      ? "border-orange-500/60 bg-orange-500/15 text-orange-200"
+      : "border-amber-500/50 bg-amber-500/15 text-amber-200";
+
   return (
-    <div className={`rounded-xl border p-2.5 text-[11px] space-y-1.5 ${boxCls}`}>
+    <div className="space-y-1.5">
+      {regulatoryAlert && (
+        <div className={`rounded-xl border px-3 py-2 text-[11px] space-y-0.5 ${regCls}`}>
+          <div className="flex flex-wrap items-center justify-between gap-1 font-bold">
+            <span className="inline-flex items-center gap-1">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              {regulatoryAlert.badge}
+            </span>
+            {regulatoryAlert.period && (
+              <span className="rounded bg-black/30 px-1.5 py-0.5 text-[10px]">
+                處置期：{regulatoryAlert.period}
+              </span>
+            )}
+          </div>
+          <div className="text-[10.5px] opacity-90">
+            原因：{regulatoryAlert.reason}
+          </div>
+          <div className="text-[10px] opacity-80">
+            提醒：{regulatoryAlert.measures}
+          </div>
+        </div>
+      )}
+
+      <div className={`rounded-xl border p-2.5 text-[11px] space-y-1.5 ${boxCls}`}>
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1 font-bold text-slate-200">
@@ -124,6 +155,7 @@ export function NewsDigestBox({ code, name, digest, compact = false }: Props) {
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

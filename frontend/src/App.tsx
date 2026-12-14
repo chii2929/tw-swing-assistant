@@ -698,6 +698,13 @@ export default function App() {
     } = params;
     const isDayTrade = tradeMode === "DAY_TRADE";
     const side: TradeSide = isDayTrade ? params.side : "LONG";
+    const regInfo = snap.regulatory_alerts?.[code.trim().toUpperCase()];
+    if (isDayTrade && regInfo?.level === "DISPOSITION") {
+      notify(
+        `🚨 ${code.trim().toUpperCase()} 為證交所／櫃買公告「處置股」（${regInfo.period || "分盤交易"}），依台股規定禁止當沖！`
+      );
+      return false;
+    }
 
     if (side === "LONG" && stopPrice >= entryPrice) {
       notify("做多單的停損價必須低於買進價！");
@@ -2066,6 +2073,7 @@ export default function App() {
                         code={c.code}
                         name={c.name}
                         digest={snap.news_digests?.[c.code]}
+                        regulatoryAlert={snap.regulatory_alerts?.[c.code]}
                         compact
                       />
 
@@ -2277,6 +2285,7 @@ export default function App() {
                           code={s.code}
                           name={s.name}
                           digest={snap.news_digests?.[s.code]}
+                          regulatoryAlert={snap.regulatory_alerts?.[s.code]}
                           compact
                         />
 
@@ -2355,6 +2364,7 @@ export default function App() {
               tradeDate={snap.meta.trade_date}
               watchlistUpdates={snap.watchlist_updates}
               newsDigests={snap.news_digests}
+              regulatoryAlerts={snap.regulatory_alerts}
               onChangeWatchlist={(next: WatchStockItem[]) =>
                 updatePaper({ ...paper, watchlist: next })
               }
@@ -2991,6 +3001,7 @@ export default function App() {
             intradayProxyUrl={paper.intradayProxyUrl ?? ""}
             stockDirectory={snap.stock_directory}
             newsDigests={snap.news_digests}
+            regulatoryAlerts={snap.regulatory_alerts}
             onToggleAutoRefresh={() => setAutoRefreshEnabled((v) => !v)}
             onManualRefreshNow={() => {
               setSecondsUntilRefresh(300);

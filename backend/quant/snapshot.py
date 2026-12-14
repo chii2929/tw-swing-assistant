@@ -251,6 +251,7 @@ def build_snapshot(
     stage: str = "final",
     watchlist_codes: list[str] | None = None,
     news_digests: dict[str, dict] | None = None,
+    regulatory_alerts: dict[str, dict] | None = None,
 ) -> dict:
     """Run (or reuse) daily job + ETF plan + Forward Live Account + Historical Backtest."""
     daily = job or run_daily_job(conn, u, cfg)
@@ -473,6 +474,7 @@ def build_snapshot(
         },
         "watchlist_updates": watchlist_updates,
         "news_digests": final_news_digests,
+        "regulatory_alerts": regulatory_alerts or {},
         "etf": asdict(etf_plan),
         "forward_live": forward_live,
         "positions": pos_payload,

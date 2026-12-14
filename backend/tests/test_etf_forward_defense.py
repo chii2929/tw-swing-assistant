@@ -465,6 +465,74 @@ def test_stock_news_digest_plain_language_direction_and_sources():
     assert "偏空" in d_bear["direction_label"]
 
 
+def test_twse_tpex_disposition_pending_and_attention_alerts_and_telegram():
+    from quant.gist_cloud_monitor import reconcile_and_alert_gist_data
+    from quant.twse_alerts import parse_twse_tpex_alerts
+
+    alerts = parse_twse_tpex_alerts(
+        twse_punish=[
+            {
+                "Date": "1151210",
+                "Code": "2388",
+                "Name": "威盛",
+                "DispositionPeriod": "115/12/11～115/12/24",
+                "DispositionMeasures": "第一次處置",
+                "ReasonsOfDisposition": "連續三次",
+            }
+        ],
+        twse_notice=[
+            {
+                "Date": "1151214",
+                "Code": "3008",
+                "Name": "大立光",
+                "NumberOfAnnouncement": "2",
+                "TradingInfoForAttention": "最近六個營業日累積收盤價漲幅達32%",
+            }
+        ],
+        tpex_disposal=[
+            {
+                "Date": "1151214",
+                "SecuritiesCompanyCode": "1799",
+                "CompanyName": "易威",
+                "DispositionPeriod": "1151215~1151221",
+                "DispositionReasons": "連續3個營業日",
+                "DisposalCondition": "約每5分鐘撮合一次",
+            }
+        ],
+        tpex_warning=[
+            {
+                "Date": "1151214",
+                "SecuritiesCompanyCode": "1569",
+                "CompanyName": "濱川",
+                "TradingInformation": "最近六個營業日累積跌幅達31%",
+            }
+        ],
+        today_tw="2026-12-14",
+    )
+    assert alerts["2388"]["level"] == "DISPOSITION"
+    assert alerts["1799"]["level"] == "PENDING_DISPOSITION"
+    assert alerts["3008"]["level"] == "PENDING_DISPOSITION"  # 2nd notice -> high disposition risk!
+    assert alerts["1569"]["level"] == "ATTENTION"
+
+    # Cloud Gist monitor must send Telegram alert for user's watched/held stocks with regulatory alerts
+    gist_data = {
+        "watchlist": [{"code": "1799", "name": "易威"}],
+        "appSim": {"cash": 50000, "stockPositions": [], "pendingOrders": [], "logs": []},
+    }
+    updated, changed, _, alerts_out = reconcile_and_alert_gist_data(
+        gist_data, {}, "2026-12-14", regulatory_alerts=alerts
+    )
+    assert changed is True
+    assert len(alerts_out) == 1
+    assert "1799" in alerts_out[0] and "即將處置" in alerts_out[0]
+    # Second run on same day must deduplicate (no duplicate Telegram spam!)
+    _, changed2, _, alerts_out2 = reconcile_and_alert_gist_data(
+        updated, {}, "2026-12-14", regulatory_alerts=alerts
+    )
+    assert alerts_out2 == []
+
+
+
 
 
 

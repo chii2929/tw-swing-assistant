@@ -37,6 +37,7 @@ import {
   ChartBar,
   IntradayBar,
   LocalPaperPosition,
+  RegulatoryAlert,
   SimPendingOrder,
   StockNewsDigest,
   StopLossAlertEvent,
@@ -122,6 +123,7 @@ interface Props {
   onSaveTelegramConfig: (botToken: string, chatId: string, proxyUrl?: string) => void;
   onClearAlerts: () => void;
   newsDigests?: Record<string, StockNewsDigest>;
+  regulatoryAlerts?: Record<string, RegulatoryAlert>;
   notify: (msg: string) => void;
 }
 
@@ -175,6 +177,7 @@ export function LiveRadarPanel({
   onSaveTelegramConfig,
   onClearAlerts,
   newsDigests,
+  regulatoryAlerts,
   notify,
 }: Props) {
   const [filterTab, setFilterTab] = useState<"ALL" | "USER" | "AI" | "DANGER">("ALL");
@@ -1038,11 +1041,12 @@ export function LiveRadarPanel({
                   </button>
                 </div>
 
-                {/* Plain-Language News & Price-Impact Digest */}
+                {/* Plain-Language News & Official TWSE/TPEX Disposition/Attention Alert */}
                 <NewsDigestBox
                   code={t.code}
                   name={t.name}
                   digest={newsDigests?.[t.code.trim().toUpperCase()]}
+                  regulatoryAlert={regulatoryAlerts?.[t.code.trim().toUpperCase()]}
                   compact
                 />
 

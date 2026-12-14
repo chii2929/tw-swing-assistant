@@ -328,6 +328,7 @@ export interface Snapshot {
   };
   watchlist_updates?: WatchlistDailyUpdate[];
   news_digests?: Record<string, StockNewsDigest>;
+  regulatory_alerts?: Record<string, RegulatoryAlert>;
   etf: ETFPlan;
   forward_live: ForwardLive;
   evaluation: {
@@ -552,6 +553,19 @@ export interface StockNewsDigest {
   yahoo_url: string;
   moneylink_url: string;
   items: StockNewsHeadline[];
+}
+
+export interface RegulatoryAlert {
+  code: string;
+  name: string;
+  market: "TWSE" | "TPEX" | string;
+  level: "DISPOSITION" | "PENDING_DISPOSITION" | "ATTENTION";
+  badge: string;
+  period: string;
+  reason: string;
+  measures: string;
+  attention_count: number;
+  announced_date: string;
 }
 
 export interface UserBudgetSettings {

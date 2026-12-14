@@ -21,6 +21,7 @@ from .news import fetch_multi_source_stock_news, summarize_stock_news
 from .pipeline import run_daily_job
 from .snapshot import build_snapshot
 from .telegram_bot import format_daily_telegram_message, send_telegram_message
+from .twse_alerts import fetch_official_tw_regulatory_alerts
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.parent
 DEFAULT_DB = ROOT_DIR / "backend" / "data" / "stock.db"
@@ -261,9 +262,22 @@ def execute_daily(
         else None
     )
 
+    regulatory_alerts: dict[str, dict] = {}
+    if use_live:
+        try:
+            regulatory_alerts = fetch_official_tw_regulatory_alerts(datetime.now(TW_TZ).strftime("%Y-%m-%d"))
+            for r_code, r_info in regulatory_alerts.items():
+                if r_info.get("level") == "DISPOSITION" or (
+                    r_info.get("level") == "PENDING_DISPOSITION" and r_info.get("period")
+                ):
+                    u.dispositions.add(r_code)
+        except Exception:
+            regulatory_alerts = {}
+
     job = run_daily_job(conn, u, cfg, llm=llm, news_fetcher=news_fn)
     snapshot = build_snapshot(
-        conn, u, cfg, job=job, stage=stage, watchlist_codes=watchlist_codes
+        conn, u, cfg, job=job, stage=stage, watchlist_codes=watchlist_codes,
+        regulatory_alerts=regulatory_alerts,
     )
 
     # Fetch & summarize live multi-source news (Yahoo股市 + 富聯網 Money-Link + Google News TW)

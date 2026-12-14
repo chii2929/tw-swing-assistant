@@ -21,6 +21,7 @@ from .defense import floor_tw_tick, tw_tick_size
 from .finmind_client import is_etf_code
 from .run_daily import TW_TZ, is_tw_trading_day
 from .telegram_bot import send_telegram_message
+from .twse_alerts import fetch_official_tw_regulatory_alerts
 
 
 DAY_TRADE_LOT_SIZE = 1000
@@ -160,6 +161,7 @@ def reconcile_and_alert_gist_data(
     quotes: dict[str, dict[str, Any]],
     today_tw: str,
     is_eod_close: bool = False,
+    regulatory_alerts: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, Any], bool, list[str], list[str]]:
     """Pure reconciliation, stop-loss detection & Cloud AI Day-Trading on Gist JSON.
 
@@ -292,6 +294,42 @@ def reconcile_and_alert_gist_data(
             f"• 防守停損：{stop_px:.2f}\n"
             f"👉 已觸及停損線，請立即檢視處理！"
         )
+
+    # 2b. Check official TWSE/TPEX Disposition, Pending Disposition & Attention alerts on ALL user tracked/held stocks
+    if regulatory_alerts:
+        tracked_map: dict[str, str] = {}
+        for pos in positions:
+            c = str(pos.get("code", "")).strip().upper()
+            if c:
+                tracked_map[c] = str(pos.get("name") or c)
+        for od in next_pending:
+            if od.get("status") == "PENDING":
+                c = str(od.get("code", "")).strip().upper()
+                if c and c not in tracked_map:
+                    tracked_map[c] = str(od.get("name") or c)
+        for w in data.get("watchlist") or []:
+            c = str(w.get("code", "")).strip().upper()
+            if c and c not in tracked_map:
+                tracked_map[c] = str(w.get("name") or c)
+
+        for code, nm in tracked_map.items():
+            reg = regulatory_alerts.get(code)
+            if not reg:
+                continue
+            level = str(reg.get("level") or "ATTENTION")
+            reg_dedup = f"reg:{today_tw}:{code}:{level}"
+            if reg_dedup in alerted_set:
+                continue
+            alerted_set.add(reg_dedup)
+            alerted.append(reg_dedup)
+            changed = True
+            period_line = f"• 處置期間：{reg['period']}\n" if reg.get("period") else ""
+            stop_msgs.append(
+                f"{reg.get('badge', '⚠️ 證交所／櫃買警示')}｜{code} {reg.get('name') or nm}\n"
+                f"{period_line}"
+                f"• 原因：{reg.get('reason', '達交易異常標準')}\n"
+                f"• 提醒：{reg.get('measures', '請留意分盤交易與流動性風險')}"
+            )
 
     # 3. Cloud AI Day-Trading Simulation (strictly 1,000-share lots per TWSE rules)
     ai_dt = data.get("aiDayTradeSim")
@@ -547,8 +585,9 @@ def run_cloud_gist_monitor() -> None:
         or now_tw.hour > 13
         or (now_tw.hour == 13 and now_tw.minute >= 20)
     )
+    reg_alerts = fetch_official_tw_regulatory_alerts(today_tw)
     updated, changed, fill_msgs, stop_msgs = reconcile_and_alert_gist_data(
-        data, quotes, today_tw, is_eod_close=is_eod_close
+        data, quotes, today_tw, is_eod_close=is_eod_close, regulatory_alerts=reg_alerts
     )
 
     if changed:
