@@ -38,6 +38,7 @@ import { EtfDividendPanel } from "./components/EtfDividendPanel";
 import { KLineChart } from "./components/KLineChart";
 import { LedgerPanel } from "./components/LedgerPanel";
 import { LiveRadarPanel } from "./components/LiveRadarPanel";
+import { NewsDigestBox } from "./components/NewsDigestBox";
 import { StockDoctorPanel } from "./components/StockDoctorPanel";
 import { fetchLatestBarsForCode, WatchStockItem } from "./aiDoctor";
 import {
@@ -2061,6 +2062,13 @@ export default function App() {
                         </div>
                       )}
 
+                      <NewsDigestBox
+                        code={c.code}
+                        name={c.name}
+                        digest={snap.news_digests?.[c.code]}
+                        compact
+                      />
+
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5">
                         <div className="text-[11px] text-slate-400">
                           收盤 <span className="text-slate-200">{c.close.toFixed(2)}</span> ·
@@ -2265,6 +2273,13 @@ export default function App() {
                           </div>
                         </div>
 
+                        <NewsDigestBox
+                          code={s.code}
+                          name={s.name}
+                          digest={snap.news_digests?.[s.code]}
+                          compact
+                        />
+
                         <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                           {snap.charts[s.code] && (
                             <button
@@ -2339,6 +2354,7 @@ export default function App() {
               stockDirectory={snap.stock_directory}
               tradeDate={snap.meta.trade_date}
               watchlistUpdates={snap.watchlist_updates}
+              newsDigests={snap.news_digests}
               onChangeWatchlist={(next: WatchStockItem[]) =>
                 updatePaper({ ...paper, watchlist: next })
               }
@@ -2974,6 +2990,7 @@ export default function App() {
             telegramChatId={paper.telegramChatId ?? ""}
             intradayProxyUrl={paper.intradayProxyUrl ?? ""}
             stockDirectory={snap.stock_directory}
+            newsDigests={snap.news_digests}
             onToggleAutoRefresh={() => setAutoRefreshEnabled((v) => !v)}
             onManualRefreshNow={() => {
               setSecondsUntilRefresh(300);

@@ -327,6 +327,7 @@ export interface Snapshot {
     near_misses: NearMiss[];
   };
   watchlist_updates?: WatchlistDailyUpdate[];
+  news_digests?: Record<string, StockNewsDigest>;
   etf: ETFPlan;
   forward_live: ForwardLive;
   evaluation: {
@@ -531,6 +532,26 @@ export interface WatchlistDailyUpdate {
   verdict_badge: string;
   verdict_tone: "buy" | "hold" | "warn" | "sell";
   action_plan: string;
+}
+
+export interface StockNewsHeadline {
+  title: string;
+  published_at: string;
+  source: string;
+  link: string;
+  sentiment: "BULLISH" | "BEARISH" | "MIXED" | "NEUTRAL";
+}
+
+export interface StockNewsDigest {
+  code: string;
+  name: string;
+  direction: "BULLISH" | "BEARISH" | "MIXED" | "NEUTRAL";
+  direction_label: string;
+  plain_summary: string;
+  sources: string[];
+  yahoo_url: string;
+  moneylink_url: string;
+  items: StockNewsHeadline[];
 }
 
 export interface UserBudgetSettings {

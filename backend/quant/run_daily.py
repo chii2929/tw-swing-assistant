@@ -17,7 +17,7 @@ from .finmind_client import fetch_live_universe, fetch_yahoo_global_market
 from .forward_account import restore_forward_from_snapshot
 from .global_market import assess_global_market
 from .mock import make_backtest_universe
-from .news import fetch_google_news
+from .news import fetch_multi_source_stock_news, summarize_stock_news
 from .pipeline import run_daily_job
 from .snapshot import build_snapshot
 from .telegram_bot import format_daily_telegram_message, send_telegram_message
@@ -195,6 +195,32 @@ def execute_daily(
         if cc and cc not in watchlist_codes:
             watchlist_codes.append(cc)
 
+    # Also pull user's personal watchlist & simulated positions from Private Gist (if GIST_SYNC_TOKEN is set)
+    # so EVERY stock the user tracks on their phone gets live K-lines + Yahoo/Money-Link news summaries!
+    gist_token = os.getenv("GIST_SYNC_TOKEN", "").strip()
+    if use_live and gist_token:
+        try:
+            from .gist_cloud_monitor import _find_and_load_gist
+
+            _, gist_data = _find_and_load_gist(gist_token)
+            if isinstance(gist_data, dict):
+                gist_codes: list[str] = []
+                for w in gist_data.get("watchlist") or []:
+                    if w.get("code"):
+                        gist_codes.append(str(w["code"]).strip().upper())
+                g_sim = gist_data.get("appSim") or {}
+                for p in g_sim.get("stockPositions") or []:
+                    if p.get("code"):
+                        gist_codes.append(str(p["code"]).strip().upper())
+                for od in g_sim.get("pendingOrders") or []:
+                    if od.get("status") == "PENDING" and od.get("code"):
+                        gist_codes.append(str(od["code"]).strip().upper())
+                for gc in gist_codes:
+                    if gc and gc not in watchlist_codes:
+                        watchlist_codes.append(gc)
+        except Exception:
+            pass
+
     must_include_codes = list(
         dict.fromkeys([str(r["code"]) for r in must_rows if r["code"]] + watchlist_codes)
     )
@@ -230,7 +256,7 @@ def execute_daily(
         else None
     )
     news_fn = (
-        (lambda code, name, as_of: fetch_google_news(f"{code} {name} 台股", as_of, cfg))
+        (lambda code, name, as_of: fetch_multi_source_stock_news(code, name, as_of, cfg))
         if use_live
         else None
     )
@@ -239,6 +265,45 @@ def execute_daily(
     snapshot = build_snapshot(
         conn, u, cfg, job=job, stage=stage, watchlist_codes=watchlist_codes
     )
+
+    # Fetch & summarize live multi-source news (Yahoo股市 + 富聯網 Money-Link + Google News TW)
+    # for all AI candidates, surge radar, resilient stocks, and user's personal watchlist!
+    if use_live:
+        from concurrent.futures import ThreadPoolExecutor
+
+        dash = snapshot.get("dashboard") or {}
+        targets: list[tuple[str, str]] = []
+        seen_codes: set[str] = set()
+        for group in (
+            dash.get("candidates") or [],
+            dash.get("surge_radar") or [],
+            dash.get("resilient_candidates") or [],
+            snapshot.get("watchlist_updates") or [],
+            (snapshot.get("forward_live") or {}).get("active_positions") or [],
+        ):
+            for it in group:
+                c = str(it.get("code") or "").strip().upper()
+                if c and c not in seen_codes:
+                    seen_codes.add(c)
+                    targets.append((c, str(it.get("name") or c)))
+
+        live_digests: dict[str, dict] = {}
+        trade_dt = str(snapshot.get("meta", {}).get("trade_date") or datetime.now(TW_TZ).strftime("%Y-%m-%d"))
+
+        def _build_one(pair: tuple[str, str]) -> tuple[str, dict]:
+            c_code, c_name = pair
+            items = fetch_multi_source_stock_news(c_code, c_name, trade_dt, cfg, timeout=4.5)
+            digest = summarize_stock_news(
+                c_code, c_name, items, gemini_api_key=gemini_key, model=cfg.ai.model
+            )
+            return c_code, digest
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            for c_code, digest in pool.map(_build_one, targets[:25]):
+                live_digests[c_code] = digest
+        if live_digests:
+            snapshot["news_digests"] = live_digests
+
     snapshot["meta"]["mode"] = "LIVE" if use_live else "MOCK"
     snapshot["meta"]["stage"] = stage
 

@@ -21,6 +21,7 @@ from .forward_account import step_forward_account
 from .health import evaluate_health
 from .indicators import atr as calc_atr, sma
 from .montecarlo import run_monte_carlo
+from .news import make_mock_news, summarize_stock_news
 from .pipeline import DailyJobOutput, run_daily_job
 from .screener import scan_surge_radar
 from .stats import compute_curve_stats, compute_trade_stats
@@ -249,6 +250,7 @@ def build_snapshot(
     job: DailyJobOutput | None = None,
     stage: str = "final",
     watchlist_codes: list[str] | None = None,
+    news_digests: dict[str, dict] | None = None,
 ) -> dict:
     """Run (or reuse) daily job + ETF plan + Forward Live Account + Historical Backtest."""
     daily = job or run_daily_job(conn, u, cfg)
@@ -432,6 +434,23 @@ def build_snapshot(
                 if bars_5m:
                     intraday_charts[code] = bars_5m
 
+    final_news_digests: dict[str, dict] = dict(news_digests or {})
+    if not final_news_digests:
+        scenarios = getattr(u, "news_scenarios", {}) or {}
+        dispositions = getattr(u, "dispositions", set()) or set()
+        digest_targets: list[tuple[str, str]] = []
+        seen_dt: set[str] = set()
+        for lst in (actionable_items, surge_items, resilient_items, watchlist_updates):
+            for it in lst:
+                c = str(it.get("code") or "").strip().upper()
+                if c and c not in seen_dt:
+                    seen_dt.add(c)
+                    digest_targets.append((c, str(it.get("name") or c)))
+        for c, nm in digest_targets[:20]:
+            sc = scenarios.get(c, "disposition" if c in dispositions else "clean")
+            mock_items = make_mock_news(c, nm, daily.trade_date, scenario=sc)
+            final_news_digests[c] = summarize_stock_news(c, nm, mock_items)
+
     return {
         "meta": {
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -453,6 +472,7 @@ def build_snapshot(
             "near_misses": near_items,
         },
         "watchlist_updates": watchlist_updates,
+        "news_digests": final_news_digests,
         "etf": asdict(etf_plan),
         "forward_live": forward_live,
         "positions": pos_payload,

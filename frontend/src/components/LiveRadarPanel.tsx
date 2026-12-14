@@ -38,12 +38,14 @@ import {
   IntradayBar,
   LocalPaperPosition,
   SimPendingOrder,
+  StockNewsDigest,
   StopLossAlertEvent,
   SurgeRadarItem,
   TradeMode,
   TradeSide,
 } from "../types";
 import { KLineChart } from "./KLineChart";
+import { NewsDigestBox } from "./NewsDigestBox";
 
 export interface UnifiedRadarTarget {
   code: string;
@@ -119,6 +121,7 @@ interface Props {
   }) => void;
   onSaveTelegramConfig: (botToken: string, chatId: string, proxyUrl?: string) => void;
   onClearAlerts: () => void;
+  newsDigests?: Record<string, StockNewsDigest>;
   notify: (msg: string) => void;
 }
 
@@ -171,6 +174,7 @@ export function LiveRadarPanel({
   onPlaceSimOrder,
   onSaveTelegramConfig,
   onClearAlerts,
+  newsDigests,
   notify,
 }: Props) {
   const [filterTab, setFilterTab] = useState<"ALL" | "USER" | "AI" | "DANGER">("ALL");
@@ -1033,6 +1037,14 @@ export function LiveRadarPanel({
                     {isChartOpen ? "收合K棒" : "5分K/日K"}
                   </button>
                 </div>
+
+                {/* Plain-Language News & Price-Impact Digest */}
+                <NewsDigestBox
+                  code={t.code}
+                  name={t.name}
+                  digest={newsDigests?.[t.code.trim().toUpperCase()]}
+                  compact
+                />
 
                 {/* Intraday 5-Min K-Bars + Daily K-Line Chart */}
                 {isChartOpen && (dBars.length > 0 || rawIntra.length > 0) && (

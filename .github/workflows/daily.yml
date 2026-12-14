@@ -123,6 +123,7 @@ jobs:
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GIST_SYNC_TOKEN: ${{ secrets.GIST_SYNC_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WATCHLIST_CODES: ${{ vars.WATCHLIST_CODES || secrets.WATCHLIST_CODES || '' }}

@@ -17,8 +17,9 @@ import {
 import { HoldingSummary } from "../ledger";
 import { estimateNetPnl, estimateOrderCost, floorTwTick, suggestShares } from "../paperStore";
 import { isEtfCode, isInverseEtf, lookupStockSync } from "../stockLookup";
-import { TradeMode, WatchlistDailyUpdate } from "../types";
+import { StockNewsDigest, TradeMode, WatchlistDailyUpdate } from "../types";
 import { KLineChart } from "./KLineChart";
+import { NewsDigestBox } from "./NewsDigestBox";
 
 interface Props {
   watchlist: WatchStockItem[];
@@ -30,6 +31,7 @@ interface Props {
   stockDirectory?: Record<string, string[]>;
   tradeDate?: string;
   watchlistUpdates?: WatchlistDailyUpdate[];
+  newsDigests?: Record<string, StockNewsDigest>;
   onChangeWatchlist: (next: WatchStockItem[]) => void;
   onSaveKeys: (finmind: string, gemini: string) => void;
   onSimBuy?: (
@@ -51,6 +53,7 @@ export function StockDoctorPanel({
   stockDirectory,
   tradeDate,
   watchlistUpdates,
+  newsDigests,
   onChangeWatchlist,
   onSaveKeys,
   onSimBuy,
@@ -517,6 +520,13 @@ export function StockDoctorPanel({
                         </div>
                       ))}
                     </div>
+
+                    <NewsDigestBox
+                      code={w.code}
+                      name={rep.name || w.name}
+                      digest={newsDigests?.[w.code.trim().toUpperCase()]}
+                      compact
+                    />
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-400">
                       {(() => {

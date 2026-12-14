@@ -443,6 +443,29 @@ def test_cloud_ai_day_trading_enforces_twse_1000_share_lots_and_eod_offset():
     assert tr["net_pnl"] > 0
 
 
+def test_stock_news_digest_plain_language_direction_and_sources():
+    from quant.news import NewsItem, summarize_stock_news
+
+    bull_items = [
+        NewsItem("台積電(2330) 單月營收創歷史新高 AI伺服器先進封裝接單滿載", "2026-12-14", "Yahoo股市", "https://tw.stock.yahoo.com/news/1"),
+        NewsItem("外資連買台積電 調升目標價", "2026-12-14", "富聯網 Money-Link", "https://ww2.money-link.com.tw/news/2"),
+    ]
+    d_bull = summarize_stock_news("2330", "台積電", bull_items)
+    assert d_bull["direction"] == "BULLISH"
+    assert "偏多" in d_bull["direction_label"]
+    assert "tw.stock.yahoo.com" in d_bull["yahoo_url"]
+    assert "ww2.money-link.com.tw" in d_bull["moneylink_url"]
+    assert len(d_bull["items"]) == 2
+
+    bear_items = [
+        NewsItem("某某股(3001) 法說會釋保守展望 下修毛利率且客戶砍單", "2026-12-14", "富聯網 Money-Link", "https://ww2.money-link.com.tw/news/3"),
+    ]
+    d_bear = summarize_stock_news("3001", "某某股", bear_items)
+    assert d_bear["direction"] == "BEARISH"
+    assert "偏空" in d_bear["direction_label"]
+
+
+
 
 
 
