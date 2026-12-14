@@ -21,6 +21,7 @@ import {
   ceilTwTick,
   computeLocalTradeStats,
   computeOrderSuggestion,
+  DAY_TRADE_LOT_SIZE,
   DEFAULT_AI_DAY_TRADE_SIM,
   estimateNetPnl,
   estimateOrderCost,
@@ -422,6 +423,14 @@ export function AppSimPanel({
       return false;
     }
 
+    if (isDayTrade && customShares !== undefined && customShares > 0) {
+      const flooredCustom = Math.floor(customShares);
+      if (flooredCustom < DAY_TRADE_LOT_SIZE || flooredCustom % DAY_TRADE_LOT_SIZE !== 0) {
+        notify("⚠️ 依台灣證交所規定，現股當沖必須以「整張（1,000 股的倍數）」為單位，零股不得當沖！");
+        return false;
+      }
+    }
+
     const defaultQty = suggestShares(
       swingTargetBudget * forwardLive.defense.risk_scale,
       entryPrice,
@@ -432,18 +441,33 @@ export function AppSimPanel({
       customShares !== undefined && customShares > 0
         ? Math.floor(customShares)
         : defaultQty;
-    while (qty > 0 && qty * entryPrice + brokerFee(qty * entryPrice) > sim.cash) {
-      qty--;
-    }
-    if (qty <= 0) {
-      notify("手動模擬可用現金不足以建立此委託單");
-      return false;
+    if (isDayTrade) {
+      qty = Math.floor(qty / DAY_TRADE_LOT_SIZE) * DAY_TRADE_LOT_SIZE;
+      while (qty >= DAY_TRADE_LOT_SIZE && qty * entryPrice + brokerFee(qty * entryPrice) > sim.cash) {
+        qty -= DAY_TRADE_LOT_SIZE;
+      }
+      if (qty < DAY_TRADE_LOT_SIZE) {
+        const oneLotCost = estimateOrderCost(entryPrice, DAY_TRADE_LOT_SIZE);
+        notify(
+          `⚠️ 依台股規定零股不得當沖！此標的 1 張 (1,000 股) 需 NT$${oneLotCost.toLocaleString()}，目前模擬倉現金 NT$${Math.round(sim.cash).toLocaleString()} 不足，請新增本金或改選「波段」。`
+        );
+        return false;
+      }
+    } else {
+      while (qty > 0 && qty * entryPrice + brokerFee(qty * entryPrice) > sim.cash) {
+        qty--;
+      }
+      if (qty <= 0) {
+        notify("手動模擬可用現金不足以建立此委託單");
+        return false;
+      }
     }
 
     const cost = Math.round(qty * entryPrice + brokerFee(qty * entryPrice));
     const shouldQueuePending = !marketSession.isIntraday && !forceImmediateFill;
+    const isEtf = isEtfCode(code);
     const modeTag = isDayTrade
-      ? `⚡當沖${side === "SHORT" ? "放空" : "做多"}(稅0.15%)`
+      ? `⚡當沖${side === "SHORT" ? "放空" : "做多"}(整張·稅${isEtf ? "0.10" : "0.15"}%)`
       : "📈波段多單";
 
     if (shouldQueuePending) {
@@ -587,7 +611,7 @@ export function AppSimPanel({
       const sellN = Math.abs(diff631);
       const amt = sellN * px631l;
       const fee = brokerFee(amt);
-      const tax = Math.floor(amt * 0.001 + 0.5);
+      const tax = Math.floor(amt * 0.001);
       cash += amt - fee - tax;
       s631l -= sellN;
       if (s631l === 0) avg631l = 0;
@@ -599,7 +623,7 @@ export function AppSimPanel({
       const sellN = Math.abs(diff6208);
       const amt = sellN * px6208;
       const fee = brokerFee(amt);
-      const tax = Math.floor(amt * 0.001 + 0.5);
+      const tax = Math.floor(amt * 0.001);
       cash += amt - fee - tax;
       s6208 -= sellN;
       if (s6208 === 0) avg6208 = 0;
@@ -686,7 +710,7 @@ export function AppSimPanel({
       }
       const amt = sh * px;
       const fee = brokerFee(amt);
-      const tax = Math.floor(amt * 0.001 + 0.5);
+      const tax = Math.floor(amt * 0.001);
       cash += amt - fee - tax;
       if (is6208) {
         s6208 -= sh;
@@ -1441,7 +1465,7 @@ export function AppSimPanel({
                     ⚡ AI 盤中當沖模擬艙（獨立計分 · 不影響上方 AI 波段主倉）
                   </h3>
                   <p className="mt-0.5 text-[11px] text-slate-400">
-                    盤中每 5 分鐘自動掃描強勢突破/當沖訊號（0.15% 減半證交稅、0.8×ATR 短停損、+3.5% 停利、13:20 前自動沖銷）。因回測驗證當沖摩擦成本高，採獨立子帳本追蹤以免拖累波段複利！
+                    盤中由瀏覽器每 5 分鐘＋雲端 GitHub Actions 雙引擎自動掃描強勢起漲股！嚴格依台灣證交所規定以「整張（1,000 股倍數）」下單（零股不得當沖；0.15% 減半證交稅、0.8×ATR 停損、+3.5% 停利、13:20 前自動沖銷）。採獨立子帳本追蹤以免拖累波段複利！
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2055,11 +2079,16 @@ export function AppSimPanel({
                 />
                 <input
                   type="number"
-                  min={1}
+                  min={simTradeMode === "DAY_TRADE" ? DAY_TRADE_LOT_SIZE : 1}
+                  step={simTradeMode === "DAY_TRADE" ? DAY_TRADE_LOT_SIZE : 1}
                   value={simQty}
                   onChange={(e) => setSimQty(e.target.value)}
                   placeholder={
-                    liveOrderAdvice
+                    simTradeMode === "DAY_TRADE"
+                      ? liveOrderAdvice && liveOrderAdvice.suggestedShares >= DAY_TRADE_LOT_SIZE
+                        ? `當沖 ${liveOrderAdvice.suggestedShares / 1000} 張 (${liveOrderAdvice.suggestedShares}股)`
+                        : "限整張 (1000股倍數)"
+                      : liveOrderAdvice
                       ? `預設 ${liveOrderAdvice.suggestedShares} 股`
                       : "股數(空白用預設)"
                   }
@@ -2227,7 +2256,8 @@ export function AppSimPanel({
                           />
                           <input
                             type="number"
-                            min={1}
+                            min={isDt ? DAY_TRADE_LOT_SIZE : 1}
+                            step={isDt ? DAY_TRADE_LOT_SIZE : 1}
                             value={candCustomQty[c.code] ?? ""}
                             onChange={(e) =>
                               setCandCustomQty((prev) => ({
@@ -2235,7 +2265,13 @@ export function AppSimPanel({
                                 [c.code]: e.target.value,
                               }))
                             }
-                            placeholder={`預設 ${defSh} 股`}
+                            placeholder={
+                              isDt
+                                ? defSh >= DAY_TRADE_LOT_SIZE
+                                  ? `預設 ${defSh / 1000}張`
+                                  : "限整張(1000)"
+                                : `預設 ${defSh} 股`
+                            }
                             className="w-24 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
                           />
                           <button
@@ -2381,7 +2417,8 @@ export function AppSimPanel({
                         />
                         <input
                           type="number"
-                          min={1}
+                          min={isDt ? DAY_TRADE_LOT_SIZE : 1}
+                          step={isDt ? DAY_TRADE_LOT_SIZE : 1}
                           value={wlCustomQty[w.id] ?? ""}
                           onChange={(e) =>
                             setWlCustomQty((prev) => ({
@@ -2389,7 +2426,13 @@ export function AppSimPanel({
                               [w.id]: e.target.value,
                             }))
                           }
-                          placeholder={`預設 ${defSh} 股`}
+                          placeholder={
+                            isDt
+                              ? defSh >= DAY_TRADE_LOT_SIZE
+                                ? `預設 ${defSh / 1000}張`
+                                : "限整張(1000)"
+                              : `預設 ${defSh} 股`
+                          }
                           className="w-24 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
                         />
                         <button

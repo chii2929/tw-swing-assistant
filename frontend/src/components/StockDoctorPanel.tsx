@@ -596,7 +596,8 @@ export function StockDoctorPanel({
                             />
                             <input
                               type="number"
-                              min={1}
+                              min={(tradeModeMap[w.id] ?? "SWING") === "DAY_TRADE" ? 1000 : 1}
+                              step={(tradeModeMap[w.id] ?? "SWING") === "DAY_TRADE" ? 1000 : 1}
                               value={customQtyMap[w.id] ?? ""}
                               onChange={(e) =>
                                 setCustomQtyMap((prev) => ({
@@ -604,8 +605,12 @@ export function StockDoctorPanel({
                                   [w.id]: e.target.value,
                                 }))
                               }
-                              placeholder={`預設 ${rep.suggestedShares} 股`}
-                              className="w-24 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
+                              placeholder={
+                                (tradeModeMap[w.id] ?? "SWING") === "DAY_TRADE"
+                                  ? "當沖限整張(1000)"
+                                  : `預設 ${rep.suggestedShares} 股`
+                              }
+                              className="w-28 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
                             />
                             <button
                               type="button"

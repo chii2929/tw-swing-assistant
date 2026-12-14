@@ -23,10 +23,24 @@ from .run_daily import TW_TZ, is_tw_trading_day
 from .telegram_bot import send_telegram_message
 
 
+DAY_TRADE_LOT_SIZE = 1000
+
+
 def _cathay_fee(amount: float) -> int:
+    """Cathay Securities 28% electronic fee, floored (無條件捨去), min NT$1."""
     if amount <= 0:
         return 0
-    return max(1, int(amount * 0.001425 * 0.28 + 0.5))
+    return max(1, int(amount * 0.001425 * 0.28))
+
+
+def _sell_tax(amount: float, is_day_trade: bool = False, is_etf: bool = False) -> int:
+    """Taiwan Securities Transaction Tax, floored (無條件捨去):
+    ETF = 0.10%, Day-Trade Stock = 0.15%, Regular Swing Stock = 0.30%.
+    """
+    if amount <= 0:
+        return 0
+    rate = 0.001 if is_etf else (0.0015 if is_day_trade else 0.003)
+    return int(amount * rate)
 
 GIST_FILENAME = "tw-swing-assistant-sync.json"
 GH_API = "https://api.github.com"
@@ -113,6 +127,11 @@ def fetch_yahoo_intraday_ohlc(code: str) -> dict[str, Any] | None:
                 if ts_list
                 else datetime.now(TW_TZ).strftime("%Y-%m-%d")
             )
+            prev_close = float(
+                meta.get("chartPreviousClose")
+                or meta.get("previousClose")
+                or (opens[0] if opens else closes[0])
+            )
             return {
                 "code": clean,
                 "date": bar_dt,
@@ -120,6 +139,7 @@ def fetch_yahoo_intraday_ohlc(code: str) -> dict[str, Any] | None:
                 "high": round(float(max(highs) if highs else max(closes)), 2),
                 "low": round(float(min(lows) if lows else min(closes)), 2),
                 "close": round(float(closes[-1]), 2),
+                "prev_close": round(prev_close, 2),
             }
         except Exception:
             continue
@@ -139,8 +159,9 @@ def reconcile_and_alert_gist_data(
     data: dict[str, Any],
     quotes: dict[str, dict[str, Any]],
     today_tw: str,
+    is_eod_close: bool = False,
 ) -> tuple[dict[str, Any], bool, list[str], list[str]]:
-    """Pure reconciliation & stop-loss detection on Gist JSON (easy to unit test!).
+    """Pure reconciliation, stop-loss detection & Cloud AI Day-Trading on Gist JSON.
 
     Returns (updated_data, changed, fill_messages, stop_messages).
     """
@@ -272,6 +293,157 @@ def reconcile_and_alert_gist_data(
             f"👉 已觸及停損線，請立即檢視處理！"
         )
 
+    # 3. Cloud AI Day-Trading Simulation (strictly 1,000-share lots per TWSE rules)
+    ai_dt = data.get("aiDayTradeSim")
+    if isinstance(ai_dt, dict) and ai_dt.get("enabled", True):
+        dt_cash = float(ai_dt.get("cash", 0))
+        dt_init_cap = float(ai_dt.get("initialCapital", 100000))
+        dt_positions: list[dict[str, Any]] = list(ai_dt.get("positions") or [])
+        dt_closed: list[dict[str, Any]] = list(ai_dt.get("closedTrades") or [])
+        dt_logs: list[str] = list(ai_dt.get("logs") or [])
+        dt_changed = False
+
+        # 3a. Check exits (Stop-Loss / Take-Profit / EOD forced offset)
+        remaining_dt: list[dict[str, Any]] = []
+        for pos in dt_positions:
+            code = str(pos.get("code", "")).strip().upper()
+            q = quotes.get(code)
+            px = float(q["close"]) if q else float(pos.get("entry_price", 0))
+            low_px = float(q["low"]) if q else px
+            high_px = float(q["high"]) if q else px
+            stop_px = float(pos.get("current_stop", 0))
+            tp_px = float(pos.get("take_profit") or 0)
+
+            hit_stop = stop_px > 0 and low_px <= stop_px
+            hit_tp = tp_px > 0 and high_px >= tp_px
+            if hit_stop or hit_tp or is_eod_close:
+                exit_px = stop_px if hit_stop else (tp_px if hit_tp else px)
+                reason = "AI_DT_STOP" if hit_stop else ("AI_DT_TP" if hit_tp else "AI_DT_EOD_OFFSET")
+                shares = int(pos.get("shares", DAY_TRADE_LOT_SIZE))
+                entry_px = float(pos.get("entry_price", exit_px))
+                entry_amt = entry_px * shares
+                exit_amt = exit_px * shares
+                entry_fee = _cathay_fee(entry_amt)
+                exit_fee = _cathay_fee(exit_amt)
+                tax = _sell_tax(exit_amt, is_day_trade=True, is_etf=is_etf_code(code))
+                net_pnl = round((exit_px - entry_px) * shares - entry_fee - exit_fee - tax)
+                net_pct = round(net_pnl / (entry_amt + entry_fee), 4) if (entry_amt + entry_fee) > 0 else 0.0
+                dt_cash = round(dt_cash + entry_amt + entry_fee + net_pnl)
+
+                dt_closed.insert(
+                    0,
+                    {
+                        "id": f"cl-{pos.get('id', code)}-{today_tw}",
+                        "code": code,
+                        "name": pos.get("name", code),
+                        "industry": pos.get("industry", "台股"),
+                        "entry_date": pos.get("entry_date", today_tw),
+                        "exit_date": today_tw,
+                        "entry_price": round(entry_px, 2),
+                        "exit_price": round(exit_px, 2),
+                        "shares": shares,
+                        "hold_days": 0,
+                        "exit_reason": reason,
+                        "net_pnl": net_pnl,
+                        "net_pct": net_pct,
+                        "followed_stop": True,
+                        "trade_mode": "DAY_TRADE",
+                        "side": "LONG",
+                        "note": pos.get("note", "雲端AI盤中當沖"),
+                    },
+                )
+                sign = "+" if net_pnl > 0 else ""
+                log_line = (
+                    f"{today_tw} [雲端AI當沖平倉 {reason}] {code} {pos.get('name', code)} "
+                    f"{shares // DAY_TRADE_LOT_SIZE}張({shares}股) @ {exit_px:.2f} ({sign}NT${net_pnl:,})"
+                )
+                dt_logs.insert(0, log_line)
+                dt_changed = True
+            else:
+                remaining_dt.append(pos)
+        dt_positions = remaining_dt
+
+        # 3b. Open new Cloud AI Day-Trade positions during intraday (max 2 concurrent, strictly 1,000-share lots)
+        if not is_eod_close and len(dt_positions) < 2:
+            held_dt_codes = {str(p.get("code", "")).strip().upper() for p in dt_positions}
+            # Sort momentum candidates by intraday gain (excluding locked limit-up >= 8.5%)
+            scored: list[tuple[float, str, dict[str, Any]]] = []
+            for code, q in quotes.items():
+                if code in held_dt_codes:
+                    continue
+                op = float(q.get("open", 0))
+                cl = float(q.get("close", 0))
+                prev_c = float(q.get("prev_close") or op or 0)
+                if op <= 0 or cl <= 0 or prev_c <= 0:
+                    continue
+                day_ret = (cl - prev_c) / prev_c
+                if 0.015 <= day_ret < 0.085 and cl > op:
+                    scored.append((day_ret, code, q))
+            scored.sort(key=lambda x: x[0], reverse=True)
+
+            for day_ret, code, q in scored:
+                if len(dt_positions) >= 2:
+                    break
+                cl = float(q["close"])
+                is_etf = is_etf_code(code)
+                one_lot_cost = cl * DAY_TRADE_LOT_SIZE + _cathay_fee(cl * DAY_TRADE_LOT_SIZE)
+                if dt_cash < one_lot_cost:
+                    continue
+                # Risk-capped lot count (strictly multiples of 1,000 shares per TWSE rules)
+                stop_px = floor_tw_tick(max(0.01, cl * 0.98), is_etf=is_etf)
+                tp_px = floor_tw_tick(cl * 1.035, is_etf=is_etf)
+                if stop_px >= cl:
+                    continue
+                max_lots_cash = int(dt_cash // one_lot_cost)
+                risk_budget = max(1500.0, dt_init_cap * 0.015)
+                risk_per_lot = max(1.0, (cl - stop_px) * DAY_TRADE_LOT_SIZE)
+                lots = max(1, min(max_lots_cash, int(risk_budget // risk_per_lot) or 1))
+                qty = lots * DAY_TRADE_LOT_SIZE
+                cost = round(cl * qty + _cathay_fee(cl * qty))
+                if cost > dt_cash:
+                    continue
+                dt_cash = round(dt_cash - cost)
+                name = str(q.get("name") or code)
+                dt_positions.insert(
+                    0,
+                    {
+                        "id": f"aidt-cloud-{today_tw}-{code}",
+                        "code": code,
+                        "name": name,
+                        "industry": "盤中強勢",
+                        "entry_date": today_tw,
+                        "entry_price": round(cl, 2),
+                        "shares": qty,
+                        "initial_shares": qty,
+                        "initial_stop": stop_px,
+                        "current_stop": stop_px,
+                        "take_profit": tp_px,
+                        "highest_price": round(cl, 2),
+                        "lowest_price": round(cl, 2),
+                        "partial_exit_done": False,
+                        "breakeven_done": False,
+                        "session": "INTRADAY",
+                        "trade_mode": "DAY_TRADE",
+                        "side": "LONG",
+                        "note": f"雲端AI盤中當沖 (漲幅 +{day_ret * 100:.1f}%)",
+                    },
+                )
+                dt_logs.insert(
+                    0,
+                    f"{today_tw} [雲端AI當沖開倉] {code} {name} {lots}張({qty}股) @ {cl:.2f} "
+                    f"(含費 NT${cost:,} · 停損 {stop_px:.2f} · 目標 {tp_px:.2f})",
+                )
+                dt_changed = True
+
+        if dt_changed:
+            changed = True
+            ai_dt["cash"] = round(dt_cash)
+            ai_dt["positions"] = dt_positions
+            ai_dt["closedTrades"] = dt_closed[:60]
+            ai_dt["logs"] = dt_logs[:30]
+            ai_dt["lastScanAt"] = f"{today_tw} 雲端自動掃描"
+            data["aiDayTradeSim"] = ai_dt
+
     if changed:
         app_sim["cash"] = round(cash)
         app_sim["stockPositions"] = positions
@@ -303,26 +475,72 @@ def run_cloud_gist_monitor() -> None:
         return
 
     app_sim = data.get("appSim") or {}
+    ai_dt = data.get("aiDayTradeSim") or {}
     codes: set[str] = set()
+    code_names: dict[str, str] = {}
     for od in app_sim.get("pendingOrders") or []:
         if od.get("status") == "PENDING" and od.get("code"):
-            codes.add(str(od["code"]).strip().upper())
+            c = str(od["code"]).strip().upper()
+            codes.add(c)
+            if od.get("name"):
+                code_names[c] = str(od["name"])
     for pos in app_sim.get("stockPositions") or []:
         if pos.get("code"):
-            codes.add(str(pos["code"]).strip().upper())
+            c = str(pos["code"]).strip().upper()
+            codes.add(c)
+            if pos.get("name"):
+                code_names[c] = str(pos["name"])
+    for pos in ai_dt.get("positions") or []:
+        if pos.get("code"):
+            c = str(pos["code"]).strip().upper()
+            codes.add(c)
+            if pos.get("name"):
+                code_names[c] = str(pos["name"])
+    for w in data.get("watchlist") or []:
+        if w.get("code"):
+            c = str(w["code"]).strip().upper()
+            codes.add(c)
+            if w.get("name"):
+                code_names[c] = str(w["name"])
+
+    # Also include today's snapshot candidates & surge_radar for Cloud AI Day-Trading
+    snap_path = os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "public", "snapshot.json")
+    if os.path.exists(snap_path):
+        try:
+            with open(snap_path, "r", encoding="utf-8") as fh:
+                snap_json = json.load(fh)
+            dash = snap_json.get("dashboard") or {}
+            for item in (dash.get("candidates") or []) + (dash.get("surge_radar") or []):
+                c = str(item.get("code") or "").strip().upper()
+                if c:
+                    codes.add(c)
+                    if item.get("name"):
+                        code_names[c] = str(item["name"])
+        except Exception:
+            pass
 
     if not codes:
-        print("[GIST_MONITOR] No pending orders or active simulated positions to monitor.")
+        print("[GIST_MONITOR] No pending orders, positions, or AI day-trade candidates to monitor.")
         return
 
     quotes: dict[str, dict[str, Any]] = {}
     for c in sorted(codes):
         q = fetch_yahoo_intraday_ohlc(c)
         if q:
+            if c in code_names:
+                q["name"] = code_names[c]
             quotes[c] = q
 
     today_tw = now_tw.strftime("%Y-%m-%d")
-    updated, changed, fill_msgs, stop_msgs = reconcile_and_alert_gist_data(data, quotes, today_tw)
+    run_stage = os.getenv("RUN_STAGE", "").strip().lower()
+    is_eod_close = (
+        run_stage == "final"
+        or now_tw.hour > 13
+        or (now_tw.hour == 13 and now_tw.minute >= 20)
+    )
+    updated, changed, fill_msgs, stop_msgs = reconcile_and_alert_gist_data(
+        data, quotes, today_tw, is_eod_close=is_eod_close
+    )
 
     if changed:
         _save_gist(gist_token, gist_id, updated)

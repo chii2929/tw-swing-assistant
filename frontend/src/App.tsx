@@ -76,6 +76,7 @@ import {
   ceilTwTick,
   computeLocalTradeStats,
   computeOrderSuggestion,
+  DAY_TRADE_LOT_SIZE,
   DEFAULT_AI_DAY_TRADE_SIM,
   DEFAULT_USER_SETTINGS,
   estimateNetPnl,
@@ -706,7 +707,8 @@ export default function App() {
       return false;
     }
 
-    const baseSim: AppSimPortfolio = paper.appSim ?? {
+    const curPaper = paperRef.current;
+    const baseSim: AppSimPortfolio = curPaper.appSim ?? {
       inceptionDate: snap.meta.trade_date,
       initialCapital: 40000,
       cash: 40000,
@@ -720,6 +722,14 @@ export default function App() {
       logs: [],
     };
 
+    if (isDayTrade && customShares !== undefined && customShares > 0) {
+      const flooredCustom = Math.floor(customShares);
+      if (flooredCustom < DAY_TRADE_LOT_SIZE || flooredCustom % DAY_TRADE_LOT_SIZE !== 0) {
+        notify("⚠️ 依台灣證交所規定，現股當沖必須以「整張（1,000 股的倍數）」為單位，零股不得當沖！");
+        return false;
+      }
+    }
+
     const defQty = suggestShares(
       Math.max(20000, settings.allocatedForwardBudget) * snap.forward_live.defense.risk_scale,
       entryPrice,
@@ -730,23 +740,38 @@ export default function App() {
       customShares !== undefined && customShares > 0
         ? Math.floor(customShares)
         : defQty;
-    while (qty > 0 && qty * entryPrice + brokerFee(qty * entryPrice) > baseSim.cash) {
-      qty--;
-    }
-    if (qty <= 0) {
-      notify("手動模擬倉可用現金不足，請至「模擬操盤」調整本金或釋放現金");
-      setTab("forward");
-      return false;
+    if (isDayTrade) {
+      qty = Math.floor(qty / DAY_TRADE_LOT_SIZE) * DAY_TRADE_LOT_SIZE;
+      while (qty >= DAY_TRADE_LOT_SIZE && qty * entryPrice + brokerFee(qty * entryPrice) > baseSim.cash) {
+        qty -= DAY_TRADE_LOT_SIZE;
+      }
+      if (qty < DAY_TRADE_LOT_SIZE) {
+        const oneLotCost = estimateOrderCost(entryPrice, DAY_TRADE_LOT_SIZE);
+        notify(
+          `⚠️ 依台股規定零股不得當沖！此標的 1 張 (1,000 股) 需 NT$${oneLotCost.toLocaleString()}，目前模擬倉現金 NT$${Math.round(baseSim.cash).toLocaleString()} 不足，請加碼本金或改選「波段零股」。`
+        );
+        setTab("forward");
+        return false;
+      }
+    } else {
+      while (qty > 0 && qty * entryPrice + brokerFee(qty * entryPrice) > baseSim.cash) {
+        qty--;
+      }
+      if (qty <= 0) {
+        notify("手動模擬倉可用現金不足，請至「模擬操盤」調整本金或釋放現金");
+        setTab("forward");
+        return false;
+      }
     }
 
     const sess = getTaiwanMarketSession();
     const cost = Math.round(qty * entryPrice + brokerFee(qty * entryPrice));
+    const cleanCode = code.trim().toUpperCase();
+    const isEtf = cleanCode.startsWith("00");
     const modeTag = isDayTrade
-      ? `⚡當沖${side === "SHORT" ? "放空" : "做多"}(稅0.15%)`
+      ? `⚡當沖${side === "SHORT" ? "放空" : "做多"}(整張·稅${isEtf ? "0.10" : "0.15"}%)`
       : "📈波段多單";
 
-    const curPaper = paperRef.current;
-    const cleanCode = code.trim().toUpperCase();
     const nextHiddenCodes = (curPaper.radarHiddenCodes ?? []).filter((c) => c !== cleanCode);
     const curOrder = curPaper.radarOrder ?? [];
     const nextRadarOrder =
@@ -980,11 +1005,13 @@ export default function App() {
     const simPos = curPaper.appSim?.stockPositions ?? [];
     const simPend = (curPaper.appSim?.pendingOrders ?? []).filter((o) => o.status === "PENDING");
     const manPos = curPaper.positions ?? [];
+    const aiDtPos = curPaper.aiDayTradeSim?.positions ?? [];
 
     const allCodes = Array.from(
       new Set([
         ...simPos.map((p) => p.code),
         ...simPend.map((o) => o.code),
+        ...aiDtPos.map((p) => p.code),
         ...manPos.map((p) => p.code),
         ...wl.map((w) => w.code),
         ...cands.map((c) => c.code),
@@ -1185,8 +1212,9 @@ export default function App() {
       }`;
       setAiSimLogs((prev) => [summaryLog, ...prev].slice(0, 12));
 
-      // 4. Independent AI Day-Trading Simulation (runs automatically intraday if enabled, or on manual click)
-      const curAiDt: AiDayTradeSimState = paper.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM;
+      // 4. Independent AI Day-Trading Simulation (runs automatically intraday if enabled, or on manual click; strictly 1,000-share lots per TWSE rules)
+      const curAiDt: AiDayTradeSimState =
+        paperRef.current.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM;
       if ((curAiDt.enabled && sess.isIntraday) || forceAiDayTrade) {
         let dtCash = curAiDt.cash;
         let dtPositions = [...curAiDt.positions];
@@ -1210,7 +1238,7 @@ export default function App() {
             dtCash = Math.round(dtCash + p.entry_price * p.shares + entryFeePaid + tr.net_pnl);
             dtClosed.unshift(tr);
             dtLogs.unshift(
-              `${sess.todayTw} ${nowStr} [AI當沖平倉 ${reason}] ${p.code} ${p.name} ${p.shares}股 @ ${exitPx.toFixed(2)} (${fmtNtd(tr.net_pnl)})`
+              `${sess.todayTw} ${nowStr} [AI當沖平倉 ${reason}] ${p.code} ${p.name} ${p.shares / 1000}張(${p.shares}股) @ ${exitPx.toFixed(2)} (${fmtNtd(tr.net_pnl)})`
             );
           } else {
             remaining.push(p);
@@ -1218,8 +1246,9 @@ export default function App() {
         }
         dtPositions = remaining;
 
-        // 4b. Open new AI day-trade positions (max 2 concurrent, skip before 13:10 unless manual test)
+        // 4b. Open new AI day-trade positions (max 2 concurrent, strictly 1 張 = 1,000 股 multiples per TWSE rules, skip after 13:10 unless manual test)
         const canOpen = forceAiDayTrade || (sess.isIntraday && sess.minutesTw < 13 * 60 + 10);
+        let skippedExpensiveCount = 0;
         if (canOpen && dtPositions.length < 2) {
           const candidatesForDt = aiRes.filter(
             (x) =>
@@ -1241,9 +1270,16 @@ export default function App() {
               marketBear: snap.dashboard.market.bear,
             });
             if (!adv || adv.suggestedEntry <= 0 || adv.suggestedStop >= adv.suggestedEntry) continue;
-            const qty = adv.suggestedShares;
+            const qty = Math.floor(adv.suggestedShares / DAY_TRADE_LOT_SIZE) * DAY_TRADE_LOT_SIZE;
+            if (qty < DAY_TRADE_LOT_SIZE) {
+              skippedExpensiveCount++;
+              continue;
+            }
             const cost = estimateOrderCost(adv.suggestedEntry, qty);
-            if (qty <= 0 || cost > dtCash) continue;
+            if (cost > dtCash) {
+              skippedExpensiveCount++;
+              continue;
+            }
             dtCash = Math.round(dtCash - cost);
             dtPositions.unshift({
               id: `aidt-${Date.now()}-${item.code}`,
@@ -1267,7 +1303,12 @@ export default function App() {
               note: `AI盤中當沖模擬 (${item.aiReason})`,
             });
             dtLogs.unshift(
-              `${sess.todayTw} ${nowStr} [AI當沖開倉] ${item.code} ${item.name} ${qty}股 @ ${adv.suggestedEntry.toFixed(2)} (含費 $${cost.toLocaleString()} · 停損 ${adv.suggestedStop.toFixed(2)})`
+              `${sess.todayTw} ${nowStr} [AI當沖開倉] ${item.code} ${item.name} ${qty / 1000}張(${qty}股) @ ${adv.suggestedEntry.toFixed(2)} (含費 $${cost.toLocaleString()} · 停損 ${adv.suggestedStop.toFixed(2)})`
+            );
+          }
+          if (forceAiDayTrade && skippedExpensiveCount > 0 && dtPositions.length === curAiDt.positions.length) {
+            dtLogs.unshift(
+              `${sess.todayTw} ${nowStr} [AI當沖掃描] 有 ${skippedExpensiveCount} 檔訊號股但 1 張 (1,000股) 成本超過可用現金 NT$${Math.round(dtCash).toLocaleString()}（依台股規定零股不得當沖）`
             );
           }
         }
@@ -1287,7 +1328,11 @@ export default function App() {
           };
           await updatePaper({ ...paperRef.current, aiDayTradeSim: nextAiDt });
           if (forceAiDayTrade) {
-            notify(`AI 當沖掃描完成！目前持有 ${dtPositions.length} 檔當沖部位`);
+            notify(
+              skippedExpensiveCount > 0 && dtPositions.length === curAiDt.positions.length
+                ? `AI 當沖掃描完成：有 ${skippedExpensiveCount} 檔訊號但 1 張超過現金（台股零股不得當沖），可增資 AI 當沖本金`
+                : `AI 當沖掃描完成！目前持有 ${dtPositions.length} 檔整張當沖部位`
+            );
           }
         }
       }
@@ -3564,18 +3609,32 @@ export default function App() {
                 </div>
                 <div>
                   <label className="text-[11px] text-slate-400">
-                    下單股數（空白＝預設 {defSh} 股）
+                    {isDt
+                      ? `下單股數（台股當沖限整張 1,000 股倍數）`
+                      : `下單股數（空白＝預設 ${defSh} 股）`}
                   </label>
                   <input
                     type="number"
-                    min={1}
+                    min={isDt ? DAY_TRADE_LOT_SIZE : 1}
+                    step={isDt ? DAY_TRADE_LOT_SIZE : 1}
                     value={quickOrderModal.sharesInput}
                     onChange={(e) =>
                       setQuickOrderModal({ ...quickOrderModal, sharesInput: e.target.value })
                     }
-                    placeholder={`預設 ${defSh} 股`}
+                    placeholder={
+                      isDt
+                        ? defSh >= DAY_TRADE_LOT_SIZE
+                          ? `預設 ${defSh / 1000} 張 (${defSh} 股)`
+                          : "資金不足 1 張 (1,000股)"
+                        : `預設 ${defSh} 股`
+                    }
                     className="mt-1 w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100 font-semibold"
                   />
+                  {isDt && (chosenSh < DAY_TRADE_LOT_SIZE || chosenSh % DAY_TRADE_LOT_SIZE !== 0) && (
+                    <div className="mt-1 text-[10.5px] text-red-400">
+                      ⚠️ 依台灣證交所規定，現股當沖限整張（1,000 股倍數），零股不得當沖。
+                    </div>
+                  )}
                 </div>
               </div>
 

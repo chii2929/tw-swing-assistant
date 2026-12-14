@@ -396,5 +396,53 @@ def test_cloud_gist_monitor_reconciles_low_open_fill_adjusts_stop_and_alerts():
     assert "6418" not in stops[0]
 
 
+def test_cloud_ai_day_trading_enforces_twse_1000_share_lots_and_eod_offset():
+    """Verify TWSE rule: Day-trading MUST be in 1,000-share lots (整張), skips unaffordable stocks,
+    and force-closes at EOD with 0.15% day-trade tax & Cathay 2.8折 fee.
+    """
+    from quant.gist_cloud_monitor import reconcile_and_alert_gist_data
+
+    gist_data = {
+        "appSim": {"cash": 50000, "stockPositions": [], "pendingOrders": [], "logs": []},
+        "aiDayTradeSim": {
+            "enabled": True,
+            "initialCapital": 100000,
+            "cash": 100000,
+            "positions": [],
+            "closedTrades": [],
+            "logs": [],
+        },
+    }
+    quotes = {
+        # Too expensive for 100k cash (1 lot = 1,000 * 150 = 150,000 > 100,000) -> MUST be skipped, never odd lot!
+        "2317": {"code": "2317", "name": "鴻海", "date": "2026-12-14", "open": 146.0, "high": 152.0, "low": 145.5, "close": 150.0, "prev_close": 144.0},
+        # Affordable for 100k cash (1 lot = 1,000 * 50 = 50,000 <= 100,000) -> opens strictly 1,000 shares!
+        "2603": {"code": "2603", "name": "長榮", "date": "2026-12-14", "open": 48.5, "high": 50.5, "low": 48.2, "close": 50.0, "prev_close": 48.0},
+    }
+    updated, changed, _, _ = reconcile_and_alert_gist_data(
+        gist_data, quotes, "2026-12-14", is_eod_close=False
+    )
+    assert changed is True
+    dt_pos = updated["aiDayTradeSim"]["positions"]
+    assert len(dt_pos) == 1
+    assert dt_pos[0]["code"] == "2603"
+    assert dt_pos[0]["shares"] % 1000 == 0 and dt_pos[0]["shares"] >= 1000
+
+    # EOD close at 51.0 -> must offset and apply 0.15% day-trade tax + Cathay 2.8折 fees
+    eod_quotes = {
+        "2603": {"code": "2603", "name": "長榮", "date": "2026-12-14", "open": 48.5, "high": 51.2, "low": 49.5, "close": 51.0, "prev_close": 48.0},
+    }
+    updated2, changed2, _, _ = reconcile_and_alert_gist_data(
+        updated, eod_quotes, "2026-12-14", is_eod_close=True
+    )
+    assert changed2 is True
+    assert updated2["aiDayTradeSim"]["positions"] == []
+    assert len(updated2["aiDayTradeSim"]["closedTrades"]) == 1
+    tr = updated2["aiDayTradeSim"]["closedTrades"][0]
+    assert tr["exit_reason"] == "AI_DT_EOD_OFFSET"
+    assert tr["net_pnl"] > 0
+
+
+
 
 

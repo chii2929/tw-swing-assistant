@@ -143,6 +143,7 @@ jobs:
           GIST_SYNC_TOKEN: ${{ secrets.GIST_SYNC_TOKEN }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_STAGE: ${{ steps.stage_calc.outputs.stage }}
         run: python -m quant.gist_cloud_monitor
 
       - name: Archive SQLite database backup

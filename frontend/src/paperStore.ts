@@ -220,16 +220,18 @@ export function getTaiwanMarketSession(now: Date = new Date()): TaiwanMarketSess
   };
 }
 
-// Exact Taiwan fee/tax rules matching backend/quant/fees.py (Cathay 2.8折 = 0.399‰; Day-trade tax halved to 0.15%)
+// Exact Taiwan fee/tax rules (Cathay 2.8折 = 0.399‰, 無條件捨去 min NT$1; Day-trade stock tax 0.15%; ETF tax 0.10%)
+export const DAY_TRADE_LOT_SIZE = 1000;
+
 export function brokerFee(amount: number): number {
   if (amount <= 0) return 0;
-  return Math.max(1, Math.floor(amount * 0.001425 * 0.28 + 0.5));
+  return Math.max(1, Math.floor(amount * 0.001425 * 0.28));
 }
 
 export function sellTax(amount: number, isDayTrade = false, code = ""): number {
   if (amount <= 0) return 0;
   const rate = isEtfCode(code) ? 0.001 : isDayTrade ? 0.0015 : 0.003;
-  return Math.floor(amount * rate + 0.5);
+  return Math.floor(amount * rate);
 }
 
 export function suggestShares(
@@ -240,10 +242,17 @@ export function suggestShares(
 ): number {
   const riskDist = Math.abs(entry - stop);
   if (entry <= 0 || stop <= 0 || riskDist <= 1e-6 || capital < entry) return 0;
-  const riskPct = isDayTrade ? 0.01 : 0.015;
-  const capPct = isDayTrade ? 0.4 : 0.3;
-  const byRisk = Math.floor((capital * riskPct) / riskDist);
-  const byCap = Math.floor((capital * capPct) / entry);
+  if (isDayTrade) {
+    // Taiwan TWSE/TPEX regulation: Day-trading MUST be in whole lots (1 張 = 1,000 shares); odd lots cannot day-trade!
+    const oneLotCost = entry * DAY_TRADE_LOT_SIZE + brokerFee(entry * DAY_TRADE_LOT_SIZE);
+    if (capital < oneLotCost) return 0;
+    const byRiskLots = Math.floor((capital * 0.015) / (riskDist * DAY_TRADE_LOT_SIZE));
+    const byCapLots = Math.floor(capital / oneLotCost);
+    const lots = Math.max(1, Math.min(Math.max(1, byRiskLots), byCapLots));
+    return lots * DAY_TRADE_LOT_SIZE;
+  }
+  const byRisk = Math.floor((capital * 0.015) / riskDist);
+  const byCap = Math.floor((capital * 0.3) / entry);
   return Math.max(1, Math.min(Math.max(1, byRisk), Math.max(1, byCap)));
 }
 
@@ -1120,15 +1129,33 @@ export function computeOrderSuggestion(params: {
   }
 
   let suggestedShares = suggestShares(budget, suggestedEntry, suggestedStop, isDayTrade);
-  if (availableCash !== undefined && availableCash > 0) {
+  if (isDayTrade) {
+    // Strictly enforce whole 1,000-share lots (整張) for Taiwan day-trading!
+    const cashLimit = availableCash !== undefined && availableCash > 0 ? availableCash : budget;
+    const oneLotCost =
+      suggestedEntry * DAY_TRADE_LOT_SIZE + brokerFee(suggestedEntry * DAY_TRADE_LOT_SIZE);
     while (
-      suggestedShares > 1 &&
-      suggestedEntry * suggestedShares + brokerFee(suggestedEntry * suggestedShares) > availableCash
+      suggestedShares >= DAY_TRADE_LOT_SIZE &&
+      suggestedEntry * suggestedShares + brokerFee(suggestedEntry * suggestedShares) > cashLimit
     ) {
-      suggestedShares--;
+      suggestedShares -= DAY_TRADE_LOT_SIZE;
     }
+    if (cashLimit < oneLotCost) {
+      suggestedShares = 0;
+    } else if (suggestedShares < DAY_TRADE_LOT_SIZE) {
+      suggestedShares = DAY_TRADE_LOT_SIZE;
+    }
+  } else {
+    if (availableCash !== undefined && availableCash > 0) {
+      while (
+        suggestedShares > 1 &&
+        suggestedEntry * suggestedShares + brokerFee(suggestedEntry * suggestedShares) > availableCash
+      ) {
+        suggestedShares--;
+      }
+    }
+    suggestedShares = Math.max(1, suggestedShares);
   }
-  suggestedShares = Math.max(1, suggestedShares);
 
   const estCostNtd = estimateOrderCost(suggestedEntry, suggestedShares);
   const estStopLossNtd = estimateNetPnl(
@@ -1191,24 +1218,34 @@ export function computeOrderSuggestion(params: {
       summary = `目前位於月線下方，波段勝率偏低；若仍要試單務必嚴守 ${suggestedStop.toFixed(2)} 停損。`;
     }
   } else if (side === "LONG") {
-    if (aboveVwap && dayChangePct >= 0.01 && dayChangePct < 0.08) {
-      signalBadge = "⚡ 站上盤中均價 · 適合當沖做多";
+    if (suggestedShares < DAY_TRADE_LOT_SIZE) {
+      const needNtd = estimateOrderCost(suggestedEntry, DAY_TRADE_LOT_SIZE);
+      signalBadge = "⚠️ 資金不足 1 張 (1,000股) · 零股不得當沖";
+      signalTone = "sell";
+      summary = `依台股規定，現股當沖必須以整張（1,000股）為單位，此標的 1 張需約 NT$${needNtd.toLocaleString()}，請追加模擬本金或改用波段零股。`;
+    } else if (aboveVwap && dayChangePct >= 0.01 && dayChangePct < 0.08) {
+      signalBadge = "⚡ 站上盤中均價 · 適合當沖做多（限整張）";
       signalTone = "buy";
       summary = `現價位於盤中均價線${vwap ? ` (${vwap.toFixed(2)})` : ""}之上，建議 ${suggestedEntry.toFixed(
         2
-      )} 切入當沖做多，破 ${suggestedStop.toFixed(2)} 停損、看 ${suggestedTakeProfit.toFixed(2)} 並於 13:25 前沖銷。`;
+      )} 切入當沖做多（${suggestedShares / 1000} 張），破 ${suggestedStop.toFixed(2)} 停損、看 ${suggestedTakeProfit.toFixed(2)} 並於 13:25 前沖銷。`;
     } else {
-      signalBadge = "🟡 當沖震盪 · 快進快出";
+      signalBadge = "🟡 當沖震盪 · 快進快出（限整張）";
       signalTone = "warn";
-      summary = `當沖多單緊守 ${suggestedStop.toFixed(2)} 短停損（${isEtf ? "ETF 證交稅 0.10%" : "證交稅減半 0.15%"}），勿留倉過夜。`;
+      summary = `當沖多單限整張（1,000股倍數），緊守 ${suggestedStop.toFixed(2)} 短停損（${isEtf ? "ETF 證交稅 0.10%" : "證交稅減半 0.15%"}），勿留倉過夜。`;
     }
   } else {
-    if (!aboveVwap || !uptrend) {
-      signalBadge = "⚡ 跌破均價轉弱 · 適合當沖短空";
+    if (suggestedShares < DAY_TRADE_LOT_SIZE) {
+      const needNtd = estimateOrderCost(suggestedEntry, DAY_TRADE_LOT_SIZE);
+      signalBadge = "⚠️ 資金不足 1 張 (1,000股) · 零股不得當沖放空";
+      signalTone = "sell";
+      summary = `依台股規定，先賣後買當沖必須以整張（1,000股）為單位，此標的 1 張需約 NT$${needNtd.toLocaleString()}。`;
+    } else if (!aboveVwap || !uptrend) {
+      signalBadge = "⚡ 跌破均價轉弱 · 適合當沖短空（限整張）";
       signalTone = "buy";
       summary = `走勢位於均價/月線下方偏弱，先賣後買參考 ${suggestedEntry.toFixed(
         2
-      )}，突破 ${suggestedStop.toFixed(2)} 立即回補停損，目標回補價 ${suggestedTakeProfit.toFixed(2)}。`;
+      )}（${suggestedShares / 1000} 張），突破 ${suggestedStop.toFixed(2)} 立即回補停損，目標回補價 ${suggestedTakeProfit.toFixed(2)}。`;
     } else {
       signalBadge = "⚠️ 強勢股逆勢放空風險高";
       signalTone = "warn";

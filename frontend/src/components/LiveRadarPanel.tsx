@@ -753,7 +753,7 @@ export function LiveRadarPanel({
                 : advice?.suggestedStop ?? t.activeStopPrice;
             const effEntry = advice?.suggestedEntry ?? livePx;
             const effTp = advice?.suggestedTakeProfit ?? 0;
-            const defaultShares = advice?.suggestedShares ?? 1;
+            const defaultShares = advice?.suggestedShares ?? (sel.mode === "DAY_TRADE" ? 0 : 1);
             const customRaw = cardShares[t.code] ?? "";
             const chosenShares =
               customRaw.trim() !== "" && Number(customRaw) > 0
@@ -974,13 +974,20 @@ export function LiveRadarPanel({
                 <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-xs">
                   <input
                     type="number"
-                    min={1}
+                    min={sel.mode === "DAY_TRADE" ? 1000 : 1}
+                    step={sel.mode === "DAY_TRADE" ? 1000 : 1}
                     value={customRaw}
                     onChange={(e) =>
                       setCardShares((prev) => ({ ...prev, [t.code]: e.target.value }))
                     }
-                    placeholder={`預設 ${defaultShares} 股 (可自訂)`}
-                    className="w-36 rounded-xl border border-slate-700 bg-panelSoft px-2.5 py-1.5 text-slate-100"
+                    placeholder={
+                      sel.mode === "DAY_TRADE"
+                        ? defaultShares >= 1000
+                          ? `當沖 ${defaultShares / 1000}張 (${defaultShares}股)`
+                          : "當沖限整張 (1000股倍數)"
+                        : `預設 ${defaultShares} 股 (可自訂)`
+                    }
+                    className="w-40 rounded-xl border border-slate-700 bg-panelSoft px-2.5 py-1.5 text-slate-100"
                   />
                   <button
                     type="button"
