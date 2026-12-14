@@ -135,6 +135,16 @@ jobs:
             --out ../frontend/public/snapshot.json \
             ${{ steps.stage_calc.outputs.respect_win }}
 
+      - name: Run Cloud Gist Monitor (auto-fill pending orders & stop-loss Telegram alerts)
+        if: steps.stage_calc.outputs.skip != 'true' && (steps.stage_calc.outputs.stage == 'midday' || steps.stage_calc.outputs.stage == 'final')
+        working-directory: backend
+        continue-on-error: true
+        env:
+          GIST_SYNC_TOKEN: ${{ secrets.GIST_SYNC_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python -m quant.gist_cloud_monitor
+
       - name: Archive SQLite database backup
         if: steps.stage_calc.outputs.skip != 'true'
         uses: actions/upload-artifact@v4

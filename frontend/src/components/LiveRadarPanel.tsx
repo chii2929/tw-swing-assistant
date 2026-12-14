@@ -97,6 +97,7 @@ interface Props {
   isRefreshing: boolean;
   telegramBotToken: string;
   telegramChatId: string;
+  intradayProxyUrl?: string;
   stockDirectory?: Record<string, string[]>;
   onToggleAutoRefresh: () => void;
   onManualRefreshNow: () => void;
@@ -116,7 +117,7 @@ interface Props {
     customShares?: number;
     note: string;
   }) => void;
-  onSaveTelegramConfig: (botToken: string, chatId: string) => void;
+  onSaveTelegramConfig: (botToken: string, chatId: string, proxyUrl?: string) => void;
   onClearAlerts: () => void;
   notify: (msg: string) => void;
 }
@@ -159,6 +160,7 @@ export function LiveRadarPanel({
   isRefreshing,
   telegramBotToken,
   telegramChatId,
+  intradayProxyUrl = "",
   stockDirectory,
   onToggleAutoRefresh,
   onManualRefreshNow,
@@ -176,6 +178,7 @@ export function LiveRadarPanel({
   const [showAlertConfig, setShowAlertConfig] = useState(false);
   const [tgTokenInput, setTgTokenInput] = useState(telegramBotToken);
   const [tgChatInput, setTgChatInput] = useState(telegramChatId);
+  const [proxyUrlInput, setProxyUrlInput] = useState(intradayProxyUrl);
 
   // Per-card interactive controls: chart expansion, mode (SWING vs DAY_TRADE), custom share input
   const [openCharts, setOpenCharts] = useState<Record<string, boolean>>({});
@@ -568,7 +571,7 @@ export function LiveRadarPanel({
               <button
                 type="button"
                 onClick={async () => {
-                  onSaveTelegramConfig(tgTokenInput.trim(), tgChatInput.trim());
+                  onSaveTelegramConfig(tgTokenInput.trim(), tgChatInput.trim(), proxyUrlInput.trim());
                   const r = await sendTestTelegramStopLoss(tgTokenInput, tgChatInput);
                   if (r.ok) {
                     notify("✅ 已發送測試訊息到你的 Telegram！");
@@ -583,14 +586,25 @@ export function LiveRadarPanel({
               <button
                 type="button"
                 onClick={() => {
-                  onSaveTelegramConfig(tgTokenInput.trim(), tgChatInput.trim());
+                  onSaveTelegramConfig(tgTokenInput.trim(), tgChatInput.trim(), proxyUrlInput.trim());
                   setShowAlertConfig(false);
-                  notify("已儲存停損通知設定！");
+                  notify("已儲存停損推播＆即時報價設定！");
                 }}
                 className="rounded-xl bg-red-500 py-2 font-semibold text-white hover:bg-red-600"
               >
                 儲存設定
               </button>
+            </div>
+            <div className="pt-1 border-t border-slate-800 space-y-1">
+              <div className="text-[11px] text-slate-300 font-semibold">
+                ⚡ 盤中即時 5分K Proxy URL（選填 · 貼上免費 Cloudflare Worker 網址即可盤中即時報價）
+              </div>
+              <input
+                value={proxyUrlInput}
+                onChange={(e) => setProxyUrlInput(e.target.value)}
+                placeholder="例如 https://tw-stock-live.yourname.workers.dev（留空則用 FinMind / 雲端快照）"
+                className="w-full rounded-xl border border-slate-700 bg-bgDeep px-3 py-2 text-slate-100"
+              />
             </div>
           </div>
         )}

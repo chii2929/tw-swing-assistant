@@ -341,4 +341,60 @@ def test_run_daily_blocks_telegram_window_on_weekends_and_twse_holidays():
     assert is_stage_within_tw_window("final", fri)[0] is True
 
 
+def test_cloud_gist_monitor_reconciles_low_open_fill_adjusts_stop_and_alerts():
+    from quant.gist_cloud_monitor import reconcile_and_alert_gist_data
+
+    gist_data = {
+        "appSim": {
+            "cash": 30000,
+            "stockPositions": [
+                {
+                    "id": "p1",
+                    "code": "2330",
+                    "name": "台積電",
+                    "shares": 10,
+                    "entry_price": 1000.0,
+                    "current_stop": 960.0,
+                    "side": "LONG",
+                }
+            ],
+            "pendingOrders": [
+                {
+                    "id": "od1",
+                    "targetTradeDate": "2026-12-14",
+                    "code": "6418",
+                    "name": "詠昇",
+                    "industry": "電子",
+                    "tradeMode": "SWING",
+                    "side": "LONG",
+                    "limitPrice": 40.0,
+                    "stopPrice": 36.0,
+                    "takeProfitPrice": 48.0,
+                    "shares": 100,
+                    "reservedCash": 4002,
+                    "status": "PENDING",
+                    "note": "test",
+                }
+            ],
+            "logs": [],
+        }
+    }
+    # 6418 opens LOWER at 35.5 (below old stop 36.0!) -> must fill at 35.5 AND shift stop to 31.5 (35.5 - 4.0) so it does NOT falsely trigger stop!
+    # 2330 dips to 955 (below 960 stop) -> must trigger Telegram stop-loss alert!
+    quotes = {
+        "6418": {"code": "6418", "date": "2026-12-14", "open": 35.5, "high": 36.2, "low": 35.0, "close": 35.8},
+        "2330": {"code": "2330", "date": "2026-12-14", "open": 980.0, "high": 985.0, "low": 955.0, "close": 958.0},
+    }
+    updated, changed, fills, stops = reconcile_and_alert_gist_data(gist_data, quotes, "2026-12-14")
+    assert changed is True
+    assert len(fills) == 1
+    assert updated["appSim"]["pendingOrders"][0]["status"] == "FILLED"
+    filled_pos = next(p for p in updated["appSim"]["stockPositions"] if p["code"] == "6418")
+    assert filled_pos["entry_price"] == 35.5
+    assert filled_pos["current_stop"] == 31.5  # shifted down proportionally, NOT falsely breached!
+    assert len(stops) == 1 and "2330" in stops[0]
+    assert "6418" not in stops[0]
+
+
+
 

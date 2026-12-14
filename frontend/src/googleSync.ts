@@ -433,5 +433,6 @@ export function mergePortfolioData(
     geminiApiKey: primary.geminiApiKey || secondary.geminiApiKey || "",
     telegramBotToken: primary.telegramBotToken || secondary.telegramBotToken || "",
     telegramChatId: primary.telegramChatId || secondary.telegramChatId || "",
+    intradayProxyUrl: primary.intradayProxyUrl || secondary.intradayProxyUrl || "",
   };
 }

@@ -1036,6 +1036,28 @@ export function AppSimPanel({
     notify(`已加碼 ${pos.code} +${qty} 股（新均價 ${newAvg}）`);
   };
 
+  const handleSimSetCustomStop = (pos: LocalPaperPosition) => {
+    const raw = window.prompt(
+      `修改 ${pos.code} ${pos.name} 停損價（買進均價 ${pos.entry_price}，目前停損 ${pos.current_stop}）：`,
+      String(pos.current_stop)
+    );
+    const val = Number(raw);
+    if (!raw || Number.isNaN(val) || val <= 0) return;
+    onChangeSim({
+      ...sim,
+      stockPositions: sim.stockPositions.map((x) =>
+        x.id === pos.id
+          ? { ...x, current_stop: Number(val.toFixed(2)), initial_stop: Number(val.toFixed(2)) }
+          : x
+      ),
+      logs: [
+        `${marketSession.todayTw || tradeDate} 手動調整 ${pos.code} 停損價 → ${val.toFixed(2)}`,
+        ...sim.logs,
+      ].slice(0, 40),
+    });
+    notify(`已將 ${pos.code} 停損價更新為 ${val.toFixed(2)}`);
+  };
+
   const handleSimRaiseStop = (posId: string, newStop: number) => {
     onChangeSim({
       ...sim,
@@ -2705,6 +2727,13 @@ export function AppSimPanel({
                             +自選盯盤
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => handleSimSetCustomStop(ev.pos)}
+                          className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                        >
+                          ✏️ 改停損
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleDeletePosition(ev.pos)}

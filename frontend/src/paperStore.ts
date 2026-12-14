@@ -58,6 +58,7 @@ export interface PaperPortfolioData {
   geminiApiKey?: string;
   telegramBotToken?: string;
   telegramChatId?: string;
+  intradayProxyUrl?: string;
 }
 
 function openDB(): Promise<IDBDatabase> {
@@ -1302,18 +1303,34 @@ export function reconcilePendingOrders(
     // Cash had reservedCash deducted when queued; refund/adjust difference
     cash = Math.round(cash + od.reservedCash - actualCost);
 
+    // Preserve the planned risk distance relative to actual fillPx so a better/lower fill
+    // NEVER leaves stopPrice above or right next to fillPx!
+    const isEtf = isEtfCode(cleanCode);
+    const plannedRiskDist = Math.max(
+      twTickSize(fillPx, isEtf),
+      Math.abs(od.limitPrice - od.stopPrice)
+    );
+    const adjustedStop =
+      od.side === "SHORT"
+        ? ceilTwTick(fillPx + plannedRiskDist, isEtf)
+        : floorTwTick(Math.max(0.01, fillPx - plannedRiskDist), isEtf);
+    const adjustedTp =
+      od.takeProfitPrice && od.limitPrice > 0
+        ? floorTwTick(Math.max(0.01, fillPx * (od.takeProfitPrice / od.limitPrice)), isEtf)
+        : od.takeProfitPrice;
+
     const newPos: LocalPaperPosition = {
       id: `pos-${od.id}`,
-      code: od.code,
+      code: cleanCode,
       name: od.name,
       industry: od.industry,
       entry_date: barDate,
       entry_price: Number(fillPx.toFixed(2)),
       shares: od.shares,
       initial_shares: od.shares,
-      initial_stop: od.stopPrice,
-      current_stop: od.stopPrice,
-      take_profit: od.takeProfitPrice,
+      initial_stop: adjustedStop,
+      current_stop: adjustedStop,
+      take_profit: adjustedTp,
       highest_price: fillPx,
       lowest_price: fillPx,
       partial_exit_done: false,

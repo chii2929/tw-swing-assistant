@@ -125,7 +125,8 @@ export async function fetchSilentIntradayBatch(
   codes: string[],
   existingDaily: Record<string, ChartBar[]>,
   existingIntra: Record<string, IntradayBar[]>,
-  finmindToken?: string
+  finmindToken?: string,
+  intradayProxyUrl?: string
 ): Promise<{
   quotes: Record<string, IntradayQuoteSnapshot>;
   updatedDaily: Record<string, ChartBar[]>;
@@ -137,9 +138,13 @@ export async function fetchSilentIntradayBatch(
   const updatedIntra: Record<string, IntradayBar[]> = {};
   if (!unique.length) return { quotes, updatedDaily, updatedIntra };
 
-  // 1. Try local FastAPI `/api/intraday` first (fast 5m Yahoo K-bars)
+  // 1. Try user's Cloudflare Worker live proxy (if configured) OR local FastAPI `/api/intraday`
+  const baseProxy = intradayProxyUrl?.trim().replace(/\/+$/, "");
+  const intradayEndpoint = baseProxy
+    ? `${baseProxy}?codes=${encodeURIComponent(unique.join(","))}`
+    : `/api/intraday?codes=${encodeURIComponent(unique.join(","))}`;
   try {
-    const res = await fetch(`/api/intraday?codes=${encodeURIComponent(unique.join(","))}`, {
+    const res = await fetch(intradayEndpoint, {
       cache: "no-store",
     });
     if (res.ok) {

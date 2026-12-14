@@ -233,6 +233,7 @@ export default function App() {
         geminiApiKey: loaded.geminiApiKey || "",
         telegramBotToken: loaded.telegramBotToken || "",
         telegramChatId: loaded.telegramChatId || "",
+        intradayProxyUrl: loaded.intradayProxyUrl || "",
       });
       setPaperLoaded(true);
     });
@@ -903,11 +904,21 @@ export default function App() {
       notify(`${w.code} 尚未有最新報價，請先點擊評估更新`);
       return;
     }
-    const entryPx = customPrice !== undefined && customPrice > 0 ? customPrice : adv.suggestedEntry;
-    const stopPx =
-      adv.suggestedStop < entryPx
-        ? adv.suggestedStop
-        : Number((entryPx * (tradeMode === "DAY_TRADE" ? 0.98 : 0.94)).toFixed(2));
+    const hasCustomPx = customPrice !== undefined && customPrice > 0;
+    const entryPx = hasCustomPx ? customPrice : adv.suggestedEntry;
+    const isEtf = w.code.trim().toUpperCase().startsWith("00");
+    const riskDist = Math.max(
+      0.01,
+      Math.abs(adv.suggestedEntry - adv.suggestedStop) ||
+        entryPx * (tradeMode === "DAY_TRADE" ? 0.02 : 0.06)
+    );
+    const stopPx = hasCustomPx
+      ? floorTwTick(Math.max(0.01, entryPx - riskDist), isEtf)
+      : adv.suggestedStop;
+    const tpPx =
+      hasCustomPx && adv.suggestedEntry > 0
+        ? floorTwTick(Math.max(0.01, entryPx * (adv.suggestedTakeProfit / adv.suggestedEntry)), isEtf)
+        : adv.suggestedTakeProfit;
     const ok = await placeUnifiedSimOrder({
       code: w.code,
       name: rep?.name || w.name,
@@ -917,7 +928,7 @@ export default function App() {
       side: "LONG",
       entryPrice: entryPx,
       stopPrice: stopPx,
-      takeProfitPrice: adv.suggestedTakeProfit,
+      takeProfitPrice: tpPx,
       customShares,
       note: tradeMode === "DAY_TRADE" ? "由自選觀察轉當沖模擬" : "由自選觀察轉波段模擬",
     });
@@ -991,7 +1002,8 @@ export default function App() {
         allCodes,
         mergedDaily,
         mergedIntra,
-        paper.finmindToken
+        curPaper.finmindToken,
+        curPaper.intradayProxyUrl
       );
 
       const nextDaily = { ...mergedDaily, ...updatedDaily };
@@ -2915,6 +2927,7 @@ export default function App() {
             isRefreshing={refreshingCharts}
             telegramBotToken={paper.telegramBotToken ?? ""}
             telegramChatId={paper.telegramChatId ?? ""}
+            intradayProxyUrl={paper.intradayProxyUrl ?? ""}
             stockDirectory={snap.stock_directory}
             onToggleAutoRefresh={() => setAutoRefreshEnabled((v) => !v)}
             onManualRefreshNow={() => {
@@ -2960,11 +2973,12 @@ export default function App() {
             onPlaceSimOrder={(od) => {
               void placeUnifiedSimOrder(od);
             }}
-            onSaveTelegramConfig={(botToken, chatId) => {
+            onSaveTelegramConfig={(botToken, chatId, proxyUrl) => {
               void updatePaper({
-                ...paper,
+                ...paperRef.current,
                 telegramBotToken: botToken,
                 telegramChatId: chatId,
+                intradayProxyUrl: proxyUrl ?? paperRef.current.intradayProxyUrl ?? "",
               });
             }}
             onClearAlerts={() => setStopAlerts([])}
