@@ -21,8 +21,8 @@ const DB_VERSION = 1;
 
 export const DEFAULT_AI_DAY_TRADE_SIM: AiDayTradeSimState = {
   enabled: true,
-  initialCapital: 40000,
-  cash: 40000,
+  initialCapital: 100000,
+  cash: 100000,
   positions: [],
   closedTrades: [],
   logs: [],
@@ -52,6 +52,7 @@ export interface PaperPortfolioData {
   aiCapitalTopUp?: number;
   radarOrder?: string[];
   radarHiddenCodes?: string[];
+  cloudStopAlerted?: string[];
   updatedAt?: string;
   googleClientId?: string;
   finmindToken?: string;

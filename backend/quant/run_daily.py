@@ -161,12 +161,14 @@ def execute_daily(
 
     # Restore persistent AI forward account state BEFORE fetching universe so
     # existing PENDING orders and open positions are ALWAYS fetched for fills/exits!
+    prev_live_snapshot: dict | None = None
     if prev_snapshot_url:
         try:
             r_prev = httpx.get(prev_snapshot_url, follow_redirects=True, timeout=12.0)
             if r_prev.status_code == 200:
                 prev_data = r_prev.json()
                 if prev_data.get("meta", {}).get("mode") == ("LIVE" if use_live else "MOCK"):
+                    prev_live_snapshot = prev_data
                     restore_forward_from_snapshot(
                         conn,
                         prev_data.get("forward_live") or {},
@@ -198,12 +200,27 @@ def execute_daily(
     )
 
     if use_live:
-        u = fetch_live_universe(
-            cfg,
-            token=finmind_token,
-            include_intraday=(stage == "midday"),
-            must_include_codes=must_include_codes,
-        )
+        try:
+            u = fetch_live_universe(
+                cfg,
+                token=finmind_token,
+                include_intraday=(stage == "midday"),
+                must_include_codes=must_include_codes,
+            )
+        except Exception as exc:
+            if stage == "pre" and prev_live_snapshot is not None:
+                print(
+                    f"[LIVE:pre FALLBACK] Transient data fetch error ({exc}); "
+                    f"reusing latest deployed LIVE snapshot so frontend deploy succeeds."
+                )
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                out_file.write_text(
+                    json.dumps(prev_live_snapshot, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                conn.close()
+                return prev_live_snapshot
+            raise
     else:
         u = make_backtest_universe()
 

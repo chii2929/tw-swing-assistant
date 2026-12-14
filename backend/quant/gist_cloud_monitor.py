@@ -295,6 +295,15 @@ def reconcile_and_alert_gist_data(
 
     # 3. Cloud AI Day-Trading Simulation (strictly 1,000-share lots per TWSE rules)
     ai_dt = data.get("aiDayTradeSim")
+    if ai_dt is None:
+        ai_dt = {
+            "enabled": True,
+            "initialCapital": 100000,
+            "cash": 100000,
+            "positions": [],
+            "closedTrades": [],
+            "logs": [],
+        }
     if isinstance(ai_dt, dict) and ai_dt.get("enabled", True):
         dt_cash = float(ai_dt.get("cash", 0))
         dt_init_cap = float(ai_dt.get("initialCapital", 100000))

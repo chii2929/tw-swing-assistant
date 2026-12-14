@@ -382,7 +382,14 @@ export function mergePortfolioData(
     baseSim.stockPositions.forEach((p) => posMap.set(p.id, p));
 
     const ordMap = new Map((otherSim.pendingOrders ?? []).map((o) => [o.id, o]));
-    (baseSim.pendingOrders ?? []).forEach((o) => ordMap.set(o.id, o));
+    (baseSim.pendingOrders ?? []).forEach((o) => {
+      const existing = ordMap.get(o.id);
+      // Never let a stale PENDING revert a cloud-FILLED or CANCELLED order!
+      if (existing && existing.status !== "PENDING" && o.status === "PENDING") {
+        return;
+      }
+      ordMap.set(o.id, o);
+    });
 
     const trKey = (t: PaperPortfolioData["closedTrades"][number]) =>
       `${t.code}|${t.entry_date}|${t.exit_date}|${t.shares}|${t.exit_price}`;
@@ -398,15 +405,17 @@ export function mergePortfolioData(
     };
   }
 
-  // 4. AI Day-Trade Sim: pick whichever has activity/newer lastScanAt
+  // 4. AI Day-Trade Sim: pick whichever has newer scan or activity
   const pDt = primary.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM;
   const sDt = secondary.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM;
   const pDtScore = pDt.positions.length + pDt.closedTrades.length + pDt.logs.length;
   const sDtScore = sDt.positions.length + sDt.closedTrades.length + sDt.logs.length;
+  const pScan = pDt.lastScanAt || "";
+  const sScan = sDt.lastScanAt || "";
   const mergedAiDt =
-    pDtScore > 0 || sDtScore === 0
-      ? pDt
-      : sDt;
+    sDtScore > 0 && (pDtScore === 0 || sScan > pScan)
+      ? sDt
+      : pDt;
 
   // 5. Legacy positions & closedTrades: union
   const legPosMap = new Map((secondary.positions ?? []).map((p) => [p.id, p]));
@@ -427,6 +436,9 @@ export function mergePortfolioData(
     aiCapitalTopUp: primary.aiCapitalTopUp ?? secondary.aiCapitalTopUp ?? 0,
     radarOrder: primary.radarOrder ?? secondary.radarOrder,
     radarHiddenCodes: primary.radarHiddenCodes ?? secondary.radarHiddenCodes,
+    cloudStopAlerted: Array.from(
+      new Set([...(secondary.cloudStopAlerted ?? []), ...(primary.cloudStopAlerted ?? [])])
+    ).slice(-100),
     updatedAt: new Date().toISOString(),
     googleClientId: primary.googleClientId || secondary.googleClientId || "",
     finmindToken: primary.finmindToken || secondary.finmindToken || "",
