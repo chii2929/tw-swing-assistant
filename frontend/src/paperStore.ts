@@ -257,6 +257,20 @@ export function suggestShares(
   return Math.max(1, Math.min(Math.max(1, byRisk), Math.max(1, byCap)));
 }
 
+export function fmtSignedReturnPct(
+  entryPrice: number,
+  targetPrice: number,
+  side: TradeSide = "LONG"
+): string {
+  if (!entryPrice || entryPrice <= 0 || !targetPrice || targetPrice <= 0) return "0.0%";
+  const ret =
+    side === "SHORT"
+      ? (entryPrice - targetPrice) / entryPrice
+      : (targetPrice - entryPrice) / entryPrice;
+  const pct = ret * 100;
+  return `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
+}
+
 export function estimateOrderCost(entryPrice: number, shares: number): number {
   if (entryPrice <= 0 || shares <= 0) return 0;
   const amt = entryPrice * shares;
@@ -1102,29 +1116,35 @@ export function computeOrderSuggestion(params: {
         floorTwTick(suggestedEntry * 1.2, isEtf);
     }
   } else if (side === "LONG") {
-    // Intraday Day-Trade LONG: buy near refPrice/VWAP, tight 0.8*ATR stop, ~1.8R/+3.5% intraday target
+    // Intraday Day-Trade LONG: buy near refPrice/VWAP, tight stop (<= 2.0%), >= 1.8R (+3.5%+) target
     suggestedEntry = floorTwTick(vwap && vwap < refPrice ? (refPrice + vwap) / 2 : refPrice, isEtf);
-    const rawStop = Math.max(suggestedEntry - 0.8 * atr14, Math.min(dayLow, suggestedEntry * 0.985));
+    const rawStop = Math.max(
+      suggestedEntry * 0.98,
+      Math.max(suggestedEntry - 0.8 * atr14, Math.min(dayLow, suggestedEntry * 0.985))
+    );
     suggestedStop = floorTwTick(rawStop, isEtf);
     if (suggestedStop >= suggestedEntry) {
-      suggestedStop = floorTwTick(suggestedEntry * 0.98, isEtf);
+      suggestedStop = floorTwTick(suggestedEntry * 0.985, isEtf);
     }
     const risk = Math.max(twTickSize(suggestedEntry, isEtf), suggestedEntry - suggestedStop);
     suggestedTakeProfit = floorTwTick(
-      Math.max(suggestedEntry + 1.8 * risk, suggestedEntry * 1.03),
+      Math.max(suggestedEntry + 1.8 * risk, suggestedEntry * 1.035),
       isEtf
     );
   } else {
-    // Intraday Day-Trade SHORT (先賣後買): short near refPrice, stop above dayHigh / +0.8*ATR
+    // Intraday Day-Trade SHORT (先賣後買): short near refPrice, tight stop (<= +2.0%), >= 1.8R (-3.5%+) target
     suggestedEntry = floorTwTick(refPrice, isEtf);
-    const rawStop = Math.min(suggestedEntry + 0.8 * atr14, Math.max(dayHigh, suggestedEntry * 1.015));
+    const rawStop = Math.min(
+      suggestedEntry * 1.02,
+      Math.min(suggestedEntry + 0.8 * atr14, Math.max(dayHigh, suggestedEntry * 1.015))
+    );
     suggestedStop = ceilTwTick(rawStop, isEtf);
     if (suggestedStop <= suggestedEntry) {
-      suggestedStop = ceilTwTick(suggestedEntry * 1.02, isEtf);
+      suggestedStop = ceilTwTick(suggestedEntry * 1.015, isEtf);
     }
     const risk = Math.max(twTickSize(suggestedEntry, isEtf), suggestedStop - suggestedEntry);
     suggestedTakeProfit = floorTwTick(
-      Math.max(twTickSize(suggestedEntry, isEtf), Math.min(suggestedEntry - 1.8 * risk, suggestedEntry * 0.97)),
+      Math.max(twTickSize(suggestedEntry, isEtf), Math.min(suggestedEntry - 1.8 * risk, suggestedEntry * 0.965)),
       isEtf
     );
   }

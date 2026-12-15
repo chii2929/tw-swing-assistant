@@ -27,6 +27,7 @@ import {
   estimateOrderCost,
   evaluatePaperPosition,
   floorTwTick,
+  fmtSignedReturnPct,
   getTaiwanMarketSession,
   MarketRiskContext,
   suggestShares,
@@ -1992,13 +1993,25 @@ export function AppSimPanel({
                         <div className="rounded-lg bg-bgDeep/75 p-2">
                           <div className="text-[10px] text-slate-400">建議停損觸價 (最大風險)</div>
                           <div className="font-bold text-twDown">
-                            {liveOrderAdvice.suggestedStop.toFixed(2)} ({fmtNtd(liveOrderAdvice.estStopLossNtd)})
+                            {liveOrderAdvice.suggestedStop.toFixed(2)} (
+                            {fmtSignedReturnPct(
+                              liveOrderAdvice.suggestedEntry,
+                              liveOrderAdvice.suggestedStop,
+                              liveOrderAdvice.side
+                            )}{" "}
+                            / {fmtNtd(liveOrderAdvice.estStopLossNtd)})
                           </div>
                         </div>
                         <div className="rounded-lg bg-bgDeep/75 p-2">
                           <div className="text-[10px] text-slate-400">建議停利目標 (扣稅實賺)</div>
                           <div className="font-bold text-amber-300">
-                            {liveOrderAdvice.suggestedTakeProfit.toFixed(2)} ({fmtNtd(liveOrderAdvice.estTakeProfitNtd)})
+                            {liveOrderAdvice.suggestedTakeProfit.toFixed(2)} (
+                            {fmtSignedReturnPct(
+                              liveOrderAdvice.suggestedEntry,
+                              liveOrderAdvice.suggestedTakeProfit,
+                              liveOrderAdvice.side
+                            )}{" "}
+                            / {fmtNtd(liveOrderAdvice.estTakeProfitNtd)})
                           </div>
                         </div>
                         <div className="rounded-lg bg-bgDeep/75 p-2">
@@ -2145,13 +2158,17 @@ export function AppSimPanel({
                       {effStop > 0 && (
                         <span>
                           停損 {effStop.toFixed(2)}：
-                          <strong className="text-twDown">{fmtNtd(stopPnl)}</strong>
+                          <strong className="text-twDown">
+                            {fmtSignedReturnPct(effEntry, effStop, effSide)} / {fmtNtd(stopPnl)}
+                          </strong>
                         </span>
                       )}
                       {effTp > 0 && (
                         <span>
                           目標 {effTp.toFixed(2)}：
-                          <strong className="text-twUp">{fmtNtd(tpPnl)}</strong>
+                          <strong className="text-twUp">
+                            {fmtSignedReturnPct(effEntry, effTp, effSide)} / {fmtNtd(tpPnl)}
+                          </strong>
                         </span>
                       )}
                     </span>
@@ -2173,8 +2190,25 @@ export function AppSimPanel({
                     const isDt = mode === "DAY_TRADE";
                     const hasCustomPx =
                       (candCustomPrice[c.code] ?? "").trim() !== "" && Number(candCustomPrice[c.code]) > 0;
-                    const effPx = hasCustomPx ? Number(candCustomPrice[c.code]) : c.limit_buy_price;
-                    const { stop: effStop, tp: effTp } = hasCustomPx
+                    const effPx = hasCustomPx
+                      ? Number(candCustomPrice[c.code])
+                      : isDt
+                      ? c.close
+                      : c.limit_buy_price;
+                    const dtRiskDist = Math.min(
+                      effPx * 0.02,
+                      Math.max(effPx * 0.012, (c.atr14 || effPx * 0.02) * 0.8)
+                    );
+                    const { stop: effStop, tp: effTp } = isDt
+                      ? (() => {
+                          const s = floorTwTick(Math.max(0.01, effPx - dtRiskDist), isEtfCode(c.code));
+                          const t = floorTwTick(
+                            Math.max(effPx + 1.8 * Math.max(0.01, effPx - s), effPx * 1.035),
+                            isEtfCode(c.code)
+                          );
+                          return { stop: s, tp: t };
+                        })()
+                      : hasCustomPx
                       ? recalcLevelsForCustomEntry(
                           effPx,
                           mode,
@@ -2188,7 +2222,7 @@ export function AppSimPanel({
                         )
                       : {
                           stop: c.stop_trigger_price,
-                          tp: c.tp20_price ?? floorTwTick(effPx * (isDt ? 1.035 : 1.2), isEtfCode(c.code)),
+                          tp: c.tp20_price ?? floorTwTick(effPx * 1.2, isEtfCode(c.code)),
                         };
                     const defSh = suggestShares(
                       swingTargetBudget * forwardLive.defense.risk_scale,
@@ -2216,11 +2250,11 @@ export function AppSimPanel({
                           <span className="text-[11px] text-slate-400">
                             · 買價 <strong className="text-slate-100">{effPx}</strong> · 停損{" "}
                             <strong className="text-twDown">
-                              {effStop} ({fmtNtd(stopNetPnl)})
+                              {effStop} ({fmtSignedReturnPct(effPx, effStop, "LONG")} / {fmtNtd(stopNetPnl)})
                             </strong>{" "}
                             · 目標{" "}
                             <strong className="text-twUp">
-                              {effTp} ({fmtNtd(tpNetPnl)})
+                              {effTp} ({fmtSignedReturnPct(effPx, effTp, "LONG")} / {fmtNtd(tpNetPnl)})
                             </strong>{" "}
                             · {effSh}股 ·{" "}
                             <strong className="text-amber-300">含手續費 NT${estWithFee.toLocaleString()}</strong>
@@ -2370,11 +2404,11 @@ export function AppSimPanel({
                           <span className="text-[11px] text-slate-400">
                             · 買價 <strong className="text-slate-100">{effPx}</strong> · 停損{" "}
                             <strong className="text-twDown">
-                              {effStop} ({fmtNtd(stopNetPnl)})
+                              {effStop} ({fmtSignedReturnPct(effPx, effStop, "LONG")} / {fmtNtd(stopNetPnl)})
                             </strong>{" "}
                             · 目標{" "}
                             <strong className="text-twUp">
-                              {effTp} ({fmtNtd(tpNetPnl)})
+                              {effTp} ({fmtSignedReturnPct(effPx, effTp, "LONG")} / {fmtNtd(tpNetPnl)})
                             </strong>{" "}
                             · {effSh}股 ·{" "}
                             <strong className="text-amber-300">
@@ -2487,6 +2521,7 @@ export function AppSimPanel({
                           停損{" "}
                           <strong className="text-twDown">
                             {od.stopPrice.toFixed(2)} (
+                            {fmtSignedReturnPct(od.limitPrice, od.stopPrice, od.side)} /{" "}
                             {fmtNtd(
                               estimateNetPnl(
                                 od.limitPrice,
@@ -2504,6 +2539,7 @@ export function AppSimPanel({
                               {" "}· 目標{" "}
                               <strong className="text-twUp">
                                 {od.takeProfitPrice.toFixed(2)} (
+                                {fmtSignedReturnPct(od.limitPrice, od.takeProfitPrice, od.side)} /{" "}
                                 {fmtNtd(
                                   estimateNetPnl(
                                     od.limitPrice,

@@ -29,6 +29,7 @@ import {
   computeOrderSuggestion,
   estimateNetPnl,
   estimateOrderCost,
+  fmtSignedReturnPct,
   TaiwanMarketSession,
 } from "../paperStore";
 import { isEtfCode, lookupStockSync } from "../stockLookup";
@@ -959,14 +960,14 @@ export function LiveRadarPanel({
                           <div className="text-[10px] text-slate-400">防守停損 (觸價實損)</div>
                           <div className="font-bold text-twDown">{effStop.toFixed(2)}</div>
                           <div className="text-[10px] font-semibold text-twDown">
-                            {fmtNtd(cardStopPnl)}
+                            {fmtSignedReturnPct(effEntry, effStop, sel.side)} / {fmtNtd(cardStopPnl)}
                           </div>
                         </div>
                         <div>
                           <div className="text-[10px] text-slate-400">目標停利 (達標實賺)</div>
                           <div className="font-bold text-twUp">{effTp.toFixed(2)}</div>
                           <div className="text-[10px] font-semibold text-twUp">
-                            {fmtNtd(cardTpPnl)}
+                            {fmtSignedReturnPct(effEntry, effTp, sel.side)} / {fmtNtd(cardTpPnl)}
                           </div>
                         </div>
                         <div className="col-span-3 border-t border-slate-800/80 pt-1.5 text-[11px] text-slate-300">

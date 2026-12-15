@@ -15,7 +15,13 @@ import {
   WatchStockItem,
 } from "../aiDoctor";
 import { HoldingSummary } from "../ledger";
-import { estimateNetPnl, estimateOrderCost, floorTwTick, suggestShares } from "../paperStore";
+import {
+  estimateNetPnl,
+  estimateOrderCost,
+  floorTwTick,
+  fmtSignedReturnPct,
+  suggestShares,
+} from "../paperStore";
 import { isEtfCode, isInverseEtf, lookupStockSync } from "../stockLookup";
 import { RegulatoryAlert, StockNewsDigest, TradeMode, WatchlistDailyUpdate } from "../types";
 import { KLineChart } from "./KLineChart";
@@ -538,33 +544,51 @@ export function StockDoctorPanel({
                         const mode = tradeModeMap[w.id] ?? "SWING";
                         const isDt = mode === "DAY_TRADE";
                         const hasCustomPx = rawPx !== "" && Number(rawPx) > 0;
-                        const effPx = hasCustomPx ? Number(rawPx) : rep.limitBuyPrice;
-                        const riskDist = Math.max(0.01, rep.limitBuyPrice - rep.stopPrice);
                         const isEtf = isEtfCode(w.code);
                         const isInv = isInverseEtf(w.code, rep.name || w.name);
-                        const effStop = hasCustomPx
-                          ? floorTwTick(Math.max(0.01, effPx - riskDist), isEtf)
+                        const effPx = hasCustomPx
+                          ? Number(rawPx)
+                          : isDt
+                          ? rep.close || rep.limitBuyPrice
+                          : rep.limitBuyPrice;
+                        const dtRiskDist = Math.min(
+                          effPx * 0.02,
+                          Math.max(effPx * 0.012, (rep.atr14 || effPx * 0.02) * 0.8)
+                        );
+                        const swingRiskDist = Math.max(0.01, rep.limitBuyPrice - rep.stopPrice);
+                        const effStop = isDt
+                          ? floorTwTick(Math.max(0.01, effPx - dtRiskDist), isEtf)
+                          : hasCustomPx
+                          ? floorTwTick(Math.max(0.01, effPx - swingRiskDist), isEtf)
                           : rep.stopPrice;
+                        const dtTpPrice = Math.max(
+                          effPx + 1.8 * Math.max(0.01, effPx - effStop),
+                          effPx * 1.035
+                        );
                         const effTp = floorTwTick(
-                          effPx * (isDt ? 1.035 : isInv ? 1.08 : 1.2),
+                          isDt ? dtTpPrice : effPx * (isInv ? 1.08 : 1.2),
                           isEtf
                         );
                         const effDefQty =
                           effPx > 0 && effStop > 0 && effStop < effPx
                             ? suggestShares(swingBudget, effPx, effStop, isDt)
+                            : isDt
+                            ? 0
                             : rep.suggestedShares;
                         const effQty =
                           rawQty !== "" && Number(rawQty) > 0 ? Math.floor(Number(rawQty)) : effDefQty;
                         const estCost = estimateOrderCost(effPx, effQty);
                         const stopNetPnl = estimateNetPnl(effPx, effStop, effQty, isDt, "LONG", w.code);
                         const tpNetPnl = estimateNetPnl(effPx, effTp, effQty, isDt, "LONG", w.code);
+                        const stopPctStr = fmtSignedReturnPct(effPx, effStop, "LONG");
+                        const tpPctStr = fmtSignedReturnPct(effPx, effTp, "LONG");
                         const fmtPnl = (v: number) =>
                           `${v > 0 ? "+" : ""}NT$${Math.round(v).toLocaleString()}`;
                         return (
                           <span>
                             買價 <strong className="text-slate-100">{effPx}</strong> ·
-                            停損 <strong className="text-twDown">{effStop} ({fmtPnl(stopNetPnl)})</strong> ·
-                            目標 <strong className="text-twUp">{effTp} ({fmtPnl(tpNetPnl)})</strong> ·
+                            停損 <strong className="text-twDown">{effStop} ({stopPctStr} / {fmtPnl(stopNetPnl)})</strong> ·
+                            目標 <strong className="text-twUp">{effTp} ({tpPctStr} / {fmtPnl(tpNetPnl)})</strong> ·
                             <strong className="text-slate-100">{effQty}股</strong> ·
                             含手續費 <strong className="text-amber-300">NT${estCost.toLocaleString()}</strong>
                             {w.mode === "HOLDING" &&

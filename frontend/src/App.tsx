@@ -84,6 +84,7 @@ import {
   estimateOrderCost,
   evaluatePaperPosition,
   floorTwTick,
+  fmtSignedReturnPct,
   getTaiwanMarketSession,
   loadPaperPortfolio,
   MarketRiskContext,
@@ -3722,11 +3723,17 @@ export default function App() {
                 </div>
                 <div>
                   <div className="text-slate-400">萬一停損淨損益</div>
-                  <div className="font-bold text-twDown">{fmtNtd(estStop)}</div>
+                  <div className="font-bold text-twDown">
+                    {fmtSignedReturnPct(entryNum, stopNum, quickOrderModal.side)} / {fmtNtd(estStop)}
+                  </div>
                 </div>
                 <div>
                   <div className="text-slate-400">達目標扣稅實賺</div>
-                  <div className="font-bold text-twUp">{tpNum > 0 ? fmtNtd(estTp) : "—"}</div>
+                  <div className="font-bold text-twUp">
+                    {tpNum > 0
+                      ? `${fmtSignedReturnPct(entryNum, tpNum, quickOrderModal.side)} / ${fmtNtd(estTp)}`
+                      : "—"}
+                  </div>
                 </div>
               </div>
 
