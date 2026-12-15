@@ -919,9 +919,11 @@ export default function App() {
     w: WatchStockItem,
     customShares?: number,
     tradeMode: TradeMode = "SWING",
-    customPrice?: number
+    customPrice?: number,
+    side: TradeSide = "LONG"
   ) => {
     if (!snap) return;
+    const effSide: TradeSide = tradeMode === "DAY_TRADE" ? side : "LONG";
     const rep = w.lastReport;
     const bars = liveCharts[w.code] ?? snap.charts[w.code] ?? rep?.bars;
     const iBars = liveIntraCharts[w.code] ?? snap.intraday_charts?.[w.code];
@@ -929,7 +931,7 @@ export default function App() {
       code: w.code,
       name: rep?.name || w.name,
       tradeMode,
-      side: "LONG",
+      side: effSide,
       budget: Math.max(20000, settings.allocatedForwardBudget) * snap.forward_live.defense.risk_scale,
       availableCash: paper.appSim?.cash,
       bars,
@@ -950,7 +952,9 @@ export default function App() {
         entryPx * (tradeMode === "DAY_TRADE" ? 0.02 : 0.06)
     );
     const stopPx = hasCustomPx
-      ? floorTwTick(Math.max(0.01, entryPx - riskDist), isEtf)
+      ? effSide === "SHORT"
+        ? ceilTwTick(entryPx + riskDist, isEtf)
+        : floorTwTick(Math.max(0.01, entryPx - riskDist), isEtf)
       : adv.suggestedStop;
     const tpPx =
       hasCustomPx && adv.suggestedEntry > 0
@@ -962,12 +966,15 @@ export default function App() {
       industry:
         rep?.industry || lookupStockSync(w.code, snap.stock_directory)?.industry || "自選觀察",
       tradeMode,
-      side: "LONG",
+      side: effSide,
       entryPrice: entryPx,
       stopPrice: stopPx,
       takeProfitPrice: tpPx,
       customShares,
-      note: tradeMode === "DAY_TRADE" ? "由自選觀察轉當沖模擬" : "由自選觀察轉波段模擬",
+      note:
+        tradeMode === "DAY_TRADE"
+          ? `由自選觀察轉當沖${effSide === "SHORT" ? "放空" : "做多"}模擬`
+          : "由自選觀察轉波段模擬",
     });
     if (ok) setTab("forward");
   };

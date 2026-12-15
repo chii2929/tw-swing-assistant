@@ -210,7 +210,7 @@ export function AppSimPanel({
   // Per-row custom shares, custom price & mode for Watchlist / Candidate quick-order buttons
   const [wlCustomQty, setWlCustomQty] = useState<Record<string, string>>({});
   const [wlCustomPrice, setWlCustomPrice] = useState<Record<string, string>>({});
-  const [wlMode, setWlMode] = useState<Record<string, TradeMode>>({});
+  const [wlMode, setWlMode] = useState<Record<string, "SWING" | "DAY_LONG" | "DAY_SHORT">>({});
   const [candCustomQty, setCandCustomQty] = useState<Record<string, string>>({});
   const [candCustomPrice, setCandCustomPrice] = useState<Record<string, string>>({});
   const [candMode, setCandMode] = useState<Record<string, TradeMode>>({});
@@ -926,7 +926,9 @@ export function AppSimPanel({
   const handleSimBuyWatchlist = (w: WatchStockItem) => {
     const rep = w.lastReport;
     const bars = liveCharts?.[w.code] ?? charts[w.code] ?? rep?.bars;
-    const mode = wlMode[w.id] ?? "SWING";
+    const sel = wlMode[w.id] ?? "SWING";
+    const mode: TradeMode = sel === "SWING" ? "SWING" : "DAY_TRADE";
+    const side: TradeSide = sel === "DAY_SHORT" ? "SHORT" : "LONG";
     const rawQty = (wlCustomQty[w.id] ?? "").trim();
     const rawPx = (wlCustomPrice[w.id] ?? "").trim();
     const customShares = rawQty !== "" && Number(rawQty) > 0 ? Math.floor(Number(rawQty)) : undefined;
@@ -936,7 +938,7 @@ export function AppSimPanel({
       code: w.code,
       name: rep?.name || w.name,
       tradeMode: mode,
-      side: "LONG",
+      side,
       budget: swingTargetBudget * forwardLive.defense.risk_scale,
       availableCash: sim.cash,
       bars,
@@ -953,7 +955,7 @@ export function AppSimPanel({
       ? recalcLevelsForCustomEntry(
           entryPx,
           mode,
-          "LONG",
+          side,
           w.code,
           rep?.name || w.name,
           advice.suggestedEntry,
@@ -970,12 +972,15 @@ export function AppSimPanel({
         lookupStockSync(w.code, stockDirectory)?.industry ||
         "自選觀察",
       tradeMode: mode,
-      side: "LONG",
+      side,
       entryPrice: entryPx,
       stopPrice: stopPx,
       takeProfitPrice: tpPx,
       customShares,
-      note: mode === "DAY_TRADE" ? "自選轉當沖模擬" : "自選觀察轉波段模擬",
+      note:
+        mode === "DAY_TRADE"
+          ? `自選轉當沖${side === "SHORT" ? "放空" : "做多"}模擬`
+          : "自選觀察轉波段模擬",
     });
     if (ok) {
       setWlCustomQty((prev) => ({ ...prev, [w.id]: "" }));
@@ -2333,13 +2338,15 @@ export function AppSimPanel({
                 </div>
                 {watchlist.map((w) => {
                   const rep = w.lastReport;
-                  const mode = wlMode[w.id] ?? "SWING";
+                  const sel = wlMode[w.id] ?? "SWING";
+                  const mode: TradeMode = sel === "SWING" ? "SWING" : "DAY_TRADE";
+                  const side: TradeSide = sel === "DAY_SHORT" ? "SHORT" : "LONG";
                   const bars = liveCharts?.[w.code] ?? charts[w.code] ?? rep?.bars;
                   const adv = computeOrderSuggestion({
                     code: w.code,
                     name: rep?.name || w.name,
                     tradeMode: mode,
-                    side: "LONG",
+                    side,
                     budget: swingTargetBudget * forwardLive.defense.risk_scale,
                     availableCash: sim.cash,
                     bars,
@@ -2356,7 +2363,7 @@ export function AppSimPanel({
                       ? recalcLevelsForCustomEntry(
                           effPx,
                           mode,
-                          "LONG",
+                          side,
                           w.code,
                           rep?.name || w.name,
                           adv.suggestedEntry,
@@ -2368,15 +2375,16 @@ export function AppSimPanel({
                           stop: adv?.suggestedStop ?? rep?.stopPrice ?? 0,
                           tp: adv?.suggestedTakeProfit ?? 0,
                         };
+                  const riskGap = Math.abs(effPx - effStop);
                   const defSh =
-                    effPx > 0 && effStop > 0 && effStop < effPx
+                    effPx > 0 && effStop > 0 && riskGap > 0
                       ? suggestShares(
                           swingTargetBudget * forwardLive.defense.risk_scale,
                           effPx,
-                          effStop,
+                          Math.max(0.01, effPx - riskGap),
                           mode === "DAY_TRADE"
                         )
-                      : adv?.suggestedShares ?? rep?.suggestedShares ?? 1;
+                      : adv?.suggestedShares ?? (mode === "DAY_TRADE" ? 0 : rep?.suggestedShares ?? 1);
                   const effSh =
                     (wlCustomQty[w.id] ?? "").trim() !== "" && Number(wlCustomQty[w.id]) > 0
                       ? Math.floor(Number(wlCustomQty[w.id]))
@@ -2385,11 +2393,11 @@ export function AppSimPanel({
                   const isDt = mode === "DAY_TRADE";
                   const stopNetPnl =
                     effPx > 0 && effStop > 0
-                      ? estimateNetPnl(effPx, effStop, effSh, isDt, "LONG", w.code)
+                      ? estimateNetPnl(effPx, effStop, effSh, isDt, side, w.code)
                       : 0;
                   const tpNetPnl =
                     effPx > 0 && effTp > 0
-                      ? estimateNetPnl(effPx, effTp, effSh, isDt, "LONG", w.code)
+                      ? estimateNetPnl(effPx, effTp, effSh, isDt, side, w.code)
                       : 0;
                   return (
                     <div
@@ -2402,13 +2410,14 @@ export function AppSimPanel({
                         </strong>{" "}
                         {adv ? (
                           <span className="text-[11px] text-slate-400">
-                            · 買價 <strong className="text-slate-100">{effPx}</strong> · 停損{" "}
+                            · {side === "SHORT" ? "先賣價" : "買價"}{" "}
+                            <strong className="text-slate-100">{effPx}</strong> · 停損{" "}
                             <strong className="text-twDown">
-                              {effStop} ({fmtSignedReturnPct(effPx, effStop, "LONG")} / {fmtNtd(stopNetPnl)})
+                              {effStop} ({fmtSignedReturnPct(effPx, effStop, side)} / {fmtNtd(stopNetPnl)})
                             </strong>{" "}
                             · 目標{" "}
                             <strong className="text-twUp">
-                              {effTp} ({fmtSignedReturnPct(effPx, effTp, "LONG")} / {fmtNtd(tpNetPnl)})
+                              {effTp} ({fmtSignedReturnPct(effPx, effTp, side)} / {fmtNtd(tpNetPnl)})
                             </strong>{" "}
                             · {effSh}股 ·{" "}
                             <strong className="text-amber-300">
@@ -2423,17 +2432,18 @@ export function AppSimPanel({
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <select
-                          value={mode}
+                          value={sel}
                           onChange={(e) =>
                             setWlMode((prev) => ({
                               ...prev,
-                              [w.id]: e.target.value as TradeMode,
+                              [w.id]: e.target.value as "SWING" | "DAY_LONG" | "DAY_SHORT",
                             }))
                           }
                           className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-200"
                         >
-                          <option value="SWING">📈 波段</option>
-                          <option value="DAY_TRADE">⚡ 當沖(稅減半)</option>
+                          <option value="SWING">📈 波段留倉</option>
+                          <option value="DAY_LONG">⚡ 當沖做多 (先買後賣)</option>
+                          <option value="DAY_SHORT">⚡ 當沖放空 (先賣後買)</option>
                         </select>
                         <input
                           type="number"
@@ -2446,7 +2456,11 @@ export function AppSimPanel({
                               [w.id]: e.target.value,
                             }))
                           }
-                          placeholder={defPx > 0 ? `買價預設 ${defPx}` : "自訂買價"}
+                          placeholder={
+                            defPx > 0
+                              ? `${side === "SHORT" ? "先賣" : "買價"}預設 ${defPx}`
+                              : "自訂委託價"
+                          }
                           className="w-28 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
                         />
                         <input

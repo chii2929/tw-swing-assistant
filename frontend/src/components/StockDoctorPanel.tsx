@@ -16,6 +16,7 @@ import {
 } from "../aiDoctor";
 import { HoldingSummary } from "../ledger";
 import {
+  ceilTwTick,
   estimateNetPnl,
   estimateOrderCost,
   floorTwTick,
@@ -23,7 +24,7 @@ import {
   suggestShares,
 } from "../paperStore";
 import { isEtfCode, isInverseEtf, lookupStockSync } from "../stockLookup";
-import { RegulatoryAlert, StockNewsDigest, TradeMode, WatchlistDailyUpdate } from "../types";
+import { RegulatoryAlert, StockNewsDigest, TradeMode, TradeSide, WatchlistDailyUpdate } from "../types";
 import { KLineChart } from "./KLineChart";
 import { NewsDigestBox } from "./NewsDigestBox";
 
@@ -45,7 +46,8 @@ interface Props {
     item: WatchStockItem,
     customShares?: number,
     tradeMode?: TradeMode,
-    customPrice?: number
+    customPrice?: number,
+    side?: TradeSide
   ) => void;
   notify: (msg: string) => void;
 }
@@ -79,7 +81,9 @@ export function StockDoctorPanel({
   const [openChartId, setOpenChartId] = useState<string | null>(null);
   const [customQtyMap, setCustomQtyMap] = useState<Record<string, string>>({});
   const [customPriceMap, setCustomPriceMap] = useState<Record<string, string>>({});
-  const [tradeModeMap, setTradeModeMap] = useState<Record<string, TradeMode>>({});
+  const [tradeModeMap, setTradeModeMap] = useState<
+    Record<string, "SWING" | "DAY_LONG" | "DAY_SHORT">
+  >({});
   const autoRefreshedDateRef = useRef<string>("");
 
   const runDiagnosis = async (target: WatchStockItem, listSnapshot: WatchStockItem[]) => {
@@ -541,8 +545,9 @@ export function StockDoctorPanel({
                       {(() => {
                         const rawQty = (customQtyMap[w.id] ?? "").trim();
                         const rawPx = (customPriceMap[w.id] ?? "").trim();
-                        const mode = tradeModeMap[w.id] ?? "SWING";
-                        const isDt = mode === "DAY_TRADE";
+                        const selMode = tradeModeMap[w.id] ?? "SWING";
+                        const isDt = selMode !== "SWING";
+                        const side: TradeSide = selMode === "DAY_SHORT" ? "SHORT" : "LONG";
                         const hasCustomPx = rawPx !== "" && Number(rawPx) > 0;
                         const isEtf = isEtfCode(w.code);
                         const isInv = isInverseEtf(w.code, rep.name || w.name);
@@ -557,36 +562,40 @@ export function StockDoctorPanel({
                         );
                         const swingRiskDist = Math.max(0.01, rep.limitBuyPrice - rep.stopPrice);
                         const effStop = isDt
-                          ? floorTwTick(Math.max(0.01, effPx - dtRiskDist), isEtf)
+                          ? side === "SHORT"
+                            ? ceilTwTick(effPx + dtRiskDist, isEtf)
+                            : floorTwTick(Math.max(0.01, effPx - dtRiskDist), isEtf)
                           : hasCustomPx
                           ? floorTwTick(Math.max(0.01, effPx - swingRiskDist), isEtf)
                           : rep.stopPrice;
-                        const dtTpPrice = Math.max(
-                          effPx + 1.8 * Math.max(0.01, effPx - effStop),
-                          effPx * 1.035
-                        );
+                        const riskGap = Math.max(0.01, Math.abs(effPx - effStop));
+                        const dtTpPrice =
+                          side === "SHORT"
+                            ? Math.max(0.01, Math.min(effPx - 1.8 * riskGap, effPx * 0.965))
+                            : Math.max(effPx + 1.8 * riskGap, effPx * 1.035);
                         const effTp = floorTwTick(
                           isDt ? dtTpPrice : effPx * (isInv ? 1.08 : 1.2),
                           isEtf
                         );
                         const effDefQty =
-                          effPx > 0 && effStop > 0 && effStop < effPx
-                            ? suggestShares(swingBudget, effPx, effStop, isDt)
+                          effPx > 0 && effStop > 0 && riskGap > 0
+                            ? suggestShares(swingBudget, effPx, Math.max(0.01, effPx - riskGap), isDt)
                             : isDt
                             ? 0
                             : rep.suggestedShares;
                         const effQty =
                           rawQty !== "" && Number(rawQty) > 0 ? Math.floor(Number(rawQty)) : effDefQty;
                         const estCost = estimateOrderCost(effPx, effQty);
-                        const stopNetPnl = estimateNetPnl(effPx, effStop, effQty, isDt, "LONG", w.code);
-                        const tpNetPnl = estimateNetPnl(effPx, effTp, effQty, isDt, "LONG", w.code);
-                        const stopPctStr = fmtSignedReturnPct(effPx, effStop, "LONG");
-                        const tpPctStr = fmtSignedReturnPct(effPx, effTp, "LONG");
+                        const stopNetPnl = estimateNetPnl(effPx, effStop, effQty, isDt, side, w.code);
+                        const tpNetPnl = estimateNetPnl(effPx, effTp, effQty, isDt, side, w.code);
+                        const stopPctStr = fmtSignedReturnPct(effPx, effStop, side);
+                        const tpPctStr = fmtSignedReturnPct(effPx, effTp, side);
                         const fmtPnl = (v: number) =>
                           `${v > 0 ? "+" : ""}NT$${Math.round(v).toLocaleString()}`;
                         return (
                           <span>
-                            買價 <strong className="text-slate-100">{effPx}</strong> ·
+                            {side === "SHORT" ? "先賣價" : "買價"}{" "}
+                            <strong className="text-slate-100">{effPx}</strong> ·
                             停損 <strong className="text-twDown">{effStop} ({stopPctStr} / {fmtPnl(stopNetPnl)})</strong> ·
                             目標 <strong className="text-twUp">{effTp} ({tpPctStr} / {fmtPnl(tpNetPnl)})</strong> ·
                             <strong className="text-slate-100">{effQty}股</strong> ·
@@ -609,13 +618,14 @@ export function StockDoctorPanel({
                               onChange={(e) =>
                                 setTradeModeMap((prev) => ({
                                   ...prev,
-                                  [w.id]: e.target.value as TradeMode,
+                                  [w.id]: e.target.value as "SWING" | "DAY_LONG" | "DAY_SHORT",
                                 }))
                               }
                               className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-200"
                             >
-                              <option value="SWING">📈 波段</option>
-                              <option value="DAY_TRADE">⚡ 當沖(稅減半)</option>
+                              <option value="SWING">📈 波段留倉</option>
+                              <option value="DAY_LONG">⚡ 當沖做多 (先買後賣)</option>
+                              <option value="DAY_SHORT">⚡ 當沖放空 (先賣後買)</option>
                             </select>
                             <input
                               type="number"
@@ -628,13 +638,21 @@ export function StockDoctorPanel({
                                   [w.id]: e.target.value,
                                 }))
                               }
-                              placeholder={`買價預設 ${rep.limitBuyPrice}`}
+                              placeholder={
+                                (tradeModeMap[w.id] ?? "SWING") === "DAY_SHORT"
+                                  ? `先賣預設 ${rep.close || rep.limitBuyPrice}`
+                                  : `買價預設 ${
+                                      (tradeModeMap[w.id] ?? "SWING") === "DAY_LONG"
+                                        ? rep.close || rep.limitBuyPrice
+                                        : rep.limitBuyPrice
+                                    }`
+                              }
                               className="w-28 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
                             />
                             <input
                               type="number"
-                              min={(tradeModeMap[w.id] ?? "SWING") === "DAY_TRADE" ? 1000 : 1}
-                              step={(tradeModeMap[w.id] ?? "SWING") === "DAY_TRADE" ? 1000 : 1}
+                              min={(tradeModeMap[w.id] ?? "SWING") !== "SWING" ? 1000 : 1}
+                              step={(tradeModeMap[w.id] ?? "SWING") !== "SWING" ? 1000 : 1}
                               value={customQtyMap[w.id] ?? ""}
                               onChange={(e) =>
                                 setCustomQtyMap((prev) => ({
@@ -643,7 +661,7 @@ export function StockDoctorPanel({
                                 }))
                               }
                               placeholder={
-                                (tradeModeMap[w.id] ?? "SWING") === "DAY_TRADE"
+                                (tradeModeMap[w.id] ?? "SWING") !== "SWING"
                                   ? "當沖限整張(1000)"
                                   : `預設 ${rep.suggestedShares} 股`
                               }
@@ -656,7 +674,10 @@ export function StockDoctorPanel({
                                 const rawP = (customPriceMap[w.id] ?? "").trim();
                                 const parsedQ = rawQ !== "" && Number(rawQ) > 0 ? Math.floor(Number(rawQ)) : undefined;
                                 const parsedP = rawP !== "" && Number(rawP) > 0 ? Number(rawP) : undefined;
-                                onSimBuy(w, parsedQ, tradeModeMap[w.id] ?? "SWING", parsedP);
+                                const sel = tradeModeMap[w.id] ?? "SWING";
+                                const tm: TradeMode = sel === "SWING" ? "SWING" : "DAY_TRADE";
+                                const sd: TradeSide = sel === "DAY_SHORT" ? "SHORT" : "LONG";
+                                onSimBuy(w, parsedQ, tm, parsedP, sd);
                                 setCustomQtyMap((prev) => ({ ...prev, [w.id]: "" }));
                                 setCustomPriceMap((prev) => ({ ...prev, [w.id]: "" }));
                               }}
