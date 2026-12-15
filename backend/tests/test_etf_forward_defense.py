@@ -514,9 +514,11 @@ def test_twse_tpex_disposition_pending_and_attention_alerts_and_telegram():
     assert alerts["3008"]["level"] == "PENDING_DISPOSITION"  # 2nd notice -> high disposition risk!
     assert alerts["1569"]["level"] == "ATTENTION"
 
-    # Cloud Gist monitor must send Telegram alert for user's watched/held stocks with regulatory alerts
+    # Cloud Gist monitor must ONLY send Telegram regulatory alerts for real held / simulated / pending stocks
+    # (NEVER for pure watchlist observation items!)
     gist_data = {
-        "watchlist": [{"code": "1799", "name": "易威"}],
+        "watchlist": [{"code": "1569", "name": "濱川"}],  # pure watchlist -> MUST NOT alert!
+        "ledger": [{"id": "l1", "code": "1799", "name": "易威", "side": "BUY", "shares": 1000, "price": 50.0}],
         "appSim": {"cash": 50000, "stockPositions": [], "pendingOrders": [], "logs": []},
     }
     updated, changed, _, alerts_out = reconcile_and_alert_gist_data(
@@ -525,6 +527,7 @@ def test_twse_tpex_disposition_pending_and_attention_alerts_and_telegram():
     assert changed is True
     assert len(alerts_out) == 1
     assert "1799" in alerts_out[0] and "即將處置" in alerts_out[0]
+    assert all("1569" not in m for m in alerts_out)
     # Second run on same day must deduplicate (no duplicate Telegram spam!)
     _, changed2, _, alerts_out2 = reconcile_and_alert_gist_data(
         updated, {}, "2026-12-14", regulatory_alerts=alerts

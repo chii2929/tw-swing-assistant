@@ -295,7 +295,9 @@ def reconcile_and_alert_gist_data(
             f"👉 已觸及停損線，請立即檢視處理！"
         )
 
-    # 2b. Check official TWSE/TPEX Disposition, Pending Disposition & Attention alerts on ALL user tracked/held stocks
+    # 2b. Check official TWSE/TPEX Disposition, Pending Disposition & Attention alerts
+    #     ONLY on stocks the user actually holds (real ledger), has simulated positions, or has pending orders
+    #     (NEVER on pure watchlist / observation items!)
     if regulatory_alerts:
         tracked_map: dict[str, str] = {}
         for pos in positions:
@@ -307,10 +309,21 @@ def reconcile_and_alert_gist_data(
                 c = str(od.get("code", "")).strip().upper()
                 if c and c not in tracked_map:
                     tracked_map[c] = str(od.get("name") or c)
-        for w in data.get("watchlist") or []:
-            c = str(w.get("code", "")).strip().upper()
-            if c and c not in tracked_map:
-                tracked_map[c] = str(w.get("name") or c)
+        # Replay real ledger entries to find currently held real stocks/ETFs (net shares > 0)
+        ledger_shares: dict[str, int] = {}
+        ledger_names: dict[str, str] = {}
+        for entry in data.get("ledger") or []:
+            c = str(entry.get("code", "")).strip().upper()
+            if not c:
+                continue
+            sh = int(entry.get("shares") or 0)
+            side_l = str(entry.get("side") or "BUY").upper()
+            ledger_shares[c] = ledger_shares.get(c, 0) + (sh if side_l == "BUY" else -sh)
+            if entry.get("name"):
+                ledger_names[c] = str(entry["name"])
+        for c, net_sh in ledger_shares.items():
+            if net_sh > 0 and c not in tracked_map:
+                tracked_map[c] = ledger_names.get(c, c)
 
         for code, nm in tracked_map.items():
             reg = regulatory_alerts.get(code)
@@ -550,12 +563,15 @@ def run_cloud_gist_monitor() -> None:
             if w.get("name"):
                 code_names[c] = str(w["name"])
 
-    # Also include today's snapshot candidates & surge_radar for Cloud AI Day-Trading
+    # Also include today's snapshot candidates & surge_radar for Cloud AI Day-Trading,
+    # and keep snapshot charts as Layer-3 OHLC fallback in case Yahoo rate-limits GitHub Actions!
     snap_path = os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "public", "snapshot.json")
+    snap_charts: dict[str, list[dict[str, Any]]] = {}
     if os.path.exists(snap_path):
         try:
             with open(snap_path, "r", encoding="utf-8") as fh:
                 snap_json = json.load(fh)
+            snap_charts = snap_json.get("charts") or {}
             dash = snap_json.get("dashboard") or {}
             for item in (dash.get("candidates") or []) + (dash.get("surge_radar") or []):
                 c = str(item.get("code") or "").strip().upper()
@@ -571,12 +587,74 @@ def run_cloud_gist_monitor() -> None:
         return
 
     quotes: dict[str, dict[str, Any]] = {}
+
+    # Layer 1: User's Cloudflare Worker live proxy (stored in Gist `intradayProxyUrl`) — zero Yahoo IP blocks!
+    proxy_url = str(data.get("intradayProxyUrl") or "").strip().rstrip("/")
+    if proxy_url:
+        try:
+            sorted_codes = sorted(codes)
+            for i in range(0, len(sorted_codes), 15):
+                batch = sorted_codes[i : i + 15]
+                r = httpx.get(
+                    f"{proxy_url}?codes={','.join(batch)}",
+                    headers={"User-Agent": "Mozilla/5.0"},
+                    timeout=12.0,
+                )
+                if r.status_code == 200:
+                    items = (r.json().get("items") or {})
+                    for c_key, it in items.items():
+                        c_clean = str(c_key).strip().upper()
+                        if it and float(it.get("close") or 0) > 0:
+                            quotes[c_clean] = {
+                                "code": c_clean,
+                                "date": str(it.get("date") or now_tw.strftime("%Y-%m-%d")),
+                                "open": round(float(it.get("open") or it["close"]), 2),
+                                "high": round(float(it.get("high") or it["close"]), 2),
+                                "low": round(float(it.get("low") or it["close"]), 2),
+                                "close": round(float(it["close"]), 2),
+                                "prev_close": round(float(it.get("prev_close") or it.get("open") or it["close"]), 2),
+                            }
+                            if c_clean in code_names:
+                                quotes[c_clean]["name"] = code_names[c_clean]
+        except Exception as exc:
+            print(f"[GIST_MONITOR] Worker proxy fallback error: {exc}")
+
+    # Layer 2: Direct Yahoo Finance intraday 5m OHLC for any remaining codes
     for c in sorted(codes):
+        if c in quotes:
+            continue
         q = fetch_yahoo_intraday_ohlc(c)
         if q:
             if c in code_names:
                 q["name"] = code_names[c]
             quotes[c] = q
+
+    # Layer 3: Fallback to freshly-generated snapshot.json FinMind daily/intraday OHLC bar
+    for c in sorted(codes):
+        if c in quotes:
+            continue
+        bars = snap_charts.get(c) or []
+        if bars:
+            last_b = bars[-1]
+            prev_b = bars[-2] if len(bars) >= 2 else last_b
+            if float(last_b.get("close") or 0) > 0:
+                quotes[c] = {
+                    "code": c,
+                    "date": str(last_b.get("time") or now_tw.strftime("%Y-%m-%d")),
+                    "open": round(float(last_b.get("open") or last_b["close"]), 2),
+                    "high": round(float(last_b.get("high") or last_b["close"]), 2),
+                    "low": round(float(last_b.get("low") or last_b["close"]), 2),
+                    "close": round(float(last_b["close"]), 2),
+                    "prev_close": round(float(prev_b.get("close") or last_b["close"]), 2),
+                }
+                if c in code_names:
+                    quotes[c]["name"] = code_names[c]
+
+    pending_cnt = sum(1 for o in (app_sim.get("pendingOrders") or []) if o.get("status") == "PENDING")
+    print(
+        f"[GIST_MONITOR] Loaded gist {gist_id}: pending={pending_cnt}, "
+        f"monitored_codes={len(codes)}, fetched_quotes={len(quotes)}, proxy={'yes' if proxy_url else 'no'}"
+    )
 
     today_tw = now_tw.strftime("%Y-%m-%d")
     run_stage = os.getenv("RUN_STAGE", "").strip().lower()

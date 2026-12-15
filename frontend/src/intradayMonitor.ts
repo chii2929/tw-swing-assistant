@@ -279,6 +279,7 @@ export async function dispatchStopLossAlertIfNeeded(params: {
   shares: number;
   telegramBotToken?: string;
   telegramChatId?: string;
+  cloudAlertedKeys?: string[];
 }): Promise<StopLossAlertEvent | null> {
   const {
     dateKey,
@@ -294,6 +295,7 @@ export async function dispatchStopLossAlertIfNeeded(params: {
     shares,
     telegramBotToken,
     telegramChatId,
+    cloudAlertedKeys,
   } = params;
   if (stopPrice <= 0 || currentPrice <= 0) return null;
 
@@ -301,10 +303,12 @@ export async function dispatchStopLossAlertIfNeeded(params: {
   const breached = side === "SHORT" ? extreme >= stopPrice : extreme <= stopPrice;
   if (!breached) return null;
 
-  const hasTgCreds = Boolean(telegramBotToken?.trim() && telegramChatId?.trim());
-  const dedupId = `${dateKey}:${code}:${side}:${stopPrice.toFixed(2)}:${hasTgCreds ? "tg" : "local"}`;
+  // Unified dedup key matching backend `gist_cloud_monitor.py` (`{date}:{code}:{side}:{stop:.2f}`)
+  const dedupId = `${dateKey}:${code}:${side}:${stopPrice.toFixed(2)}`;
   const alerted = loadAlertedSet();
-  if (alerted.has(dedupId)) return null;
+  if (alerted.has(dedupId) || (cloudAlertedKeys ?? []).includes(dedupId)) {
+    return null;
+  }
 
   const modeLbl = tradeMode === "DAY_TRADE" ? "當沖" : "波段";
   const dirLbl = side === "SHORT" ? "突破空單停損" : "跌破多單停損";
@@ -375,11 +379,9 @@ export async function dispatchStopLossAlertIfNeeded(params: {
     }
   }
 
-  // Only persist dedupId once local-only alert or actual Telegram delivery succeeded
-  if (!hasTgCreds || telegramSent) {
-    alerted.add(dedupId);
-    saveAlertedSet(alerted);
-  }
+  // Always persist dedupId so this stop-loss alert fires at most ONCE per trading day
+  alerted.add(dedupId);
+  saveAlertedSet(alerted);
 
   const now = new Date();
   const hhmmss = now.toTimeString().slice(0, 8);

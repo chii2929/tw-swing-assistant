@@ -1071,78 +1071,124 @@ export default function App() {
         }
       }
 
-      // 2. Check Stop-Loss Breaches ONLY on user-tracked / held stocks -> send alert ONLY when breached!
-      const stopWatchItems: {
-        code: string;
-        name: string;
-        source: string;
-        tradeMode: TradeMode;
-        side: TradeSide;
-        stopPrice: number;
-        shares: number;
-      }[] = [];
-
-      simPos.forEach((p) =>
-        stopWatchItems.push({
-          code: p.code,
-          name: p.name,
-          source: "模擬持倉",
-          tradeMode: p.trade_mode ?? "SWING",
-          side: p.side ?? "LONG",
-          stopPrice: p.current_stop,
-          shares: p.shares,
-        })
-      );
-      manPos.forEach((p) =>
-        stopWatchItems.push({
-          code: p.code,
-          name: p.name,
-          source: "手動覆盤追蹤",
-          tradeMode: p.trade_mode ?? "SWING",
-          side: p.side ?? "LONG",
-          stopPrice: p.current_stop,
-          shares: p.shares,
-        })
-      );
-      wl.forEach((w) => {
-        const sp = w.lastReport?.stopPrice ?? 0;
-        if (sp > 0) {
-          stopWatchItems.push({
-            code: w.code,
-            name: w.lastReport?.name || w.name,
-            source: w.mode === "HOLDING" ? "自選持股" : "自選觀察",
-            tradeMode: "SWING",
-            side: "LONG",
-            stopPrice: sp,
-            shares: w.shares,
-          });
-        }
-      });
-
+      // 2. Check Stop-Loss Breaches ONLY during Taiwan intraday hours (09:00-13:30 Mon-Fri)
+      //    and ONLY on stocks that are actively held (real ledger), simulated positions, or pending orders
+      //    (NEVER on pure watchlist/observation items, and NEVER firing on app open after hours!).
       const sess = getTaiwanMarketSession();
-      const newAlerts: StopLossAlertEvent[] = [];
-      for (const item of stopWatchItems) {
-        const q = quotes[item.code];
-        if (!q) continue;
-        const alertEv = await dispatchStopLossAlertIfNeeded({
-          dateKey: q.date || sess.todayTw,
-          code: item.code,
-          name: item.name,
-          source: item.source,
-          tradeMode: item.tradeMode,
-          side: item.side,
-          currentPrice: q.close,
-          intradayLow: q.low,
-          intradayHigh: q.high,
-          stopPrice: item.stopPrice,
-          shares: item.shares,
-          telegramBotToken: paper.telegramBotToken,
-          telegramChatId: paper.telegramChatId,
+      if (sess.isIntraday) {
+        const stopWatchItems: {
+          code: string;
+          name: string;
+          source: string;
+          tradeMode: TradeMode;
+          side: TradeSide;
+          stopPrice: number;
+          shares: number;
+        }[] = [];
+
+        const latestSimPos = paperRef.current.appSim?.stockPositions ?? [];
+        const latestSimPend = (paperRef.current.appSim?.pendingOrders ?? []).filter(
+          (o) => o.status === "PENDING"
+        );
+        const latestManPos = paperRef.current.positions ?? [];
+        const realHeldMap = new Map<string, { name: string; shares: number }>();
+        for (const h of [
+          ...replayLedger((paperRef.current.ledger ?? []).filter((e) => e.kind !== "ETF")).holdings,
+          ...replayLedger((paperRef.current.ledger ?? []).filter((e) => e.kind === "ETF")).holdings,
+        ]) {
+          if (h.shares > 0) {
+            realHeldMap.set(h.code.trim().toUpperCase(), { name: h.name, shares: h.shares });
+          }
+        }
+
+        latestSimPos.forEach((p) =>
+          stopWatchItems.push({
+            code: p.code,
+            name: p.name,
+            source: "模擬持倉",
+            tradeMode: p.trade_mode ?? "SWING",
+            side: p.side ?? "LONG",
+            stopPrice: p.current_stop,
+            shares: p.shares,
+          })
+        );
+        latestSimPend.forEach((o) =>
+          stopWatchItems.push({
+            code: o.code,
+            name: o.name,
+            source: "模擬預約單",
+            tradeMode: o.tradeMode ?? "SWING",
+            side: o.side ?? "LONG",
+            stopPrice: o.stopPrice,
+            shares: o.shares,
+          })
+        );
+        latestManPos.forEach((p) =>
+          stopWatchItems.push({
+            code: p.code,
+            name: p.name,
+            source: "模擬持倉",
+            tradeMode: p.trade_mode ?? "SWING",
+            side: p.side ?? "LONG",
+            stopPrice: p.current_stop,
+            shares: p.shares,
+          })
+        );
+        // Real ledger holdings that have a diagnosed stopPrice in watchlist
+        wl.forEach((w) => {
+          const cleanC = w.code.trim().toUpperCase();
+          const heldInfo = realHeldMap.get(cleanC);
+          const sp = w.lastReport?.stopPrice ?? 0;
+          if (heldInfo && sp > 0) {
+            stopWatchItems.push({
+              code: cleanC,
+              name: w.lastReport?.name || heldInfo.name || w.name,
+              source: "實際持股",
+              tradeMode: "SWING",
+              side: "LONG",
+              stopPrice: sp,
+              shares: heldInfo.shares,
+            });
+          }
         });
-        if (alertEv) newAlerts.push(alertEv);
-      }
-      if (newAlerts.length > 0) {
-        setStopAlerts((prev) => [...newAlerts, ...prev].slice(0, 20));
+
+        const cloudAlerted = paperRef.current.cloudStopAlerted ?? [];
+        const newAlerts: StopLossAlertEvent[] = [];
+        const newlyAlertedKeys: string[] = [];
+        for (const item of stopWatchItems) {
+          const q = quotes[item.code];
+          if (!q) continue;
+          const dateKey = q.date || sess.todayTw;
+          // Only alert if quote is from today's live session (never re-alert on yesterday's stale bar!)
+          if (dateKey < sess.todayTw) continue;
+          const alertEv = await dispatchStopLossAlertIfNeeded({
+            dateKey,
+            code: item.code,
+            name: item.name,
+            source: item.source,
+            tradeMode: item.tradeMode,
+            side: item.side,
+            currentPrice: q.close,
+            intradayLow: q.low,
+            intradayHigh: q.high,
+            stopPrice: item.stopPrice,
+            shares: item.shares,
+            telegramBotToken: paperRef.current.telegramBotToken,
+            telegramChatId: paperRef.current.telegramChatId,
+            cloudAlertedKeys: cloudAlerted,
+          });
+          if (alertEv) {
+            newAlerts.push(alertEv);
+            newlyAlertedKeys.push(
+              `${dateKey}:${item.code}:${item.side}:${item.stopPrice.toFixed(2)}`
+            );
+          }
+        }
+        if (newAlerts.length > 0) {
+          setStopAlerts((prev) => [...newAlerts, ...prev].slice(0, 20));
+          const mergedAlerted = Array.from(new Set([...cloudAlerted, ...newlyAlertedKeys])).slice(-100);
+          void updatePaper({ ...paperRef.current, cloudStopAlerted: mergedAlerted });
+        }
       }
 
       // 3. AI Simultaneous Intraday Screening & Simulation across all tracked + recommended stocks
