@@ -197,6 +197,9 @@ export function LiveRadarPanel({
   const [dragCode, setDragCode] = useState<string | null>(null);
   const [dragOverCode, setDragOverCode] = useState<string | null>(null);
   const [touchSortMode, setTouchSortMode] = useState(false);
+  const [compactView, setCompactView] = useState(false);
+  const [expandedCompactCode, setExpandedCompactCode] = useState<string | null>(null);
+  const [defaultChartOpen, setDefaultChartOpen] = useState(true);
 
   // Build unified deduplicated target list combining User Tracked + AI Recommended
   const unifiedTargets: UnifiedRadarTarget[] = useMemo(() => {
@@ -722,7 +725,10 @@ export function LiveRadarPanel({
 
       {/* Quick-Jump Stock Index & Drag-and-Drop Reorder Bar */}
       {filteredTargets.length > 0 && (
-        <div className="rounded-2xl border border-slate-800 bg-panel p-3 space-y-2 text-xs">
+        <div
+          id="radar-index-bar"
+          className="scroll-mt-28 rounded-2xl border border-slate-800 bg-panel p-3 space-y-2 text-xs"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-bold text-slate-100">
               <span>📋 盯盤快速索引清單（共 {filteredTargets.length} 檔）</span>
@@ -732,17 +738,43 @@ export function LiveRadarPanel({
                   : "點股票直達卡片 · 電腦可直接拖曳排序"}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setTouchSortMode((v) => !v)}
-              className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
-                touchSortMode
-                  ? "border-amber-400 bg-amber-500/20 text-amber-200"
-                  : "border-slate-700 bg-panelSoft text-slate-300 hover:bg-slate-800"
-              }`}
-            >
-              {touchSortMode ? "✅ 完成排序" : "↕️ 調整順序"}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setCompactView((v) => !v)}
+                className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
+                  compactView
+                    ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                    : "border-slate-700 bg-panelSoft text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                {compactView ? "🃏 切回完整卡片" : "📋 精簡看盤表"}
+              </button>
+              {!compactView && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !defaultChartOpen;
+                    setDefaultChartOpen(next);
+                    setOpenCharts({});
+                  }}
+                  className="rounded-lg border border-slate-700 bg-panelSoft px-2 py-0.5 text-[11px] font-semibold text-slate-300 hover:bg-slate-800"
+                >
+                  {defaultChartOpen ? "📉 全收合K線" : "📈 全展開K線"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTouchSortMode((v) => !v)}
+                className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
+                  touchSortMode
+                    ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                    : "border-slate-700 bg-panelSoft text-slate-300 hover:bg-slate-800"
+                }`}
+              >
+                {touchSortMode ? "✅ 完成排序" : "↕️ 調整順序"}
+              </button>
+            </div>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {filteredTargets.map((t, idx) => {
@@ -862,7 +894,7 @@ export function LiveRadarPanel({
           目前此分類暫無監控個股，可於上方輸入四碼代號加入盯盤。
         </div>
       ) : (
-        <div className="grid gap-3.5 sm:grid-cols-2">
+        <div className={compactView ? "space-y-2" : "grid gap-3.5 sm:grid-cols-2"}>
           {filteredTargets.map((t) => {
             const q = liveQuotes[t.code];
             const dBars = dailyCharts[t.code] ?? [];
@@ -917,14 +949,74 @@ export function LiveRadarPanel({
             const meterPct = Math.max(0, Math.min(100, Math.round((distPct / 0.1) * 100)));
 
             const aiLive = aiMap.get(t.code);
-            // Auto-open chart for first 4 cards or user-toggled cards
-            const isChartOpen = openCharts[t.code] ?? true;
+            const isChartOpen = openCharts[t.code] ?? defaultChartOpen;
+            const regAlert = regulatoryAlerts?.[t.code.trim().toUpperCase()];
+
+            if (compactView && expandedCompactCode !== t.code) {
+              return (
+                <div
+                  key={t.code}
+                  id={`radar-card-${t.code}`}
+                  className={`scroll-mt-28 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs transition ${
+                    pinnedFlashCode === t.code
+                      ? "border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/70"
+                      : isBreached
+                      ? "border-red-500 bg-red-500/10"
+                      : t.isHeldOrSim
+                      ? "border-amber-500/45 bg-panel"
+                      : "border-slate-800 bg-panel"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
+                    <span className="font-extrabold text-white">{t.code}</span>
+                    <span className="font-semibold text-slate-200">{t.name}</span>
+                    {t.isHeldOrSim && (
+                      <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                        持股/模擬
+                      </span>
+                    )}
+                    {regAlert && (
+                      <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] font-bold text-red-300">
+                        {regAlert.level === "DISPOSITION"
+                          ? "🚨處置"
+                          : regAlert.level === "PENDING_DISPOSITION"
+                          ? "⛔將處置"
+                          : "⚠️注意"}
+                      </span>
+                    )}
+                    <span className="text-[11px] text-slate-400">
+                      停損 {effStop.toFixed(2)} (
+                      <span className={isBreached ? "text-red-400 font-bold" : "text-slate-300"}>
+                        距 {(distPct * 100).toFixed(1)}%
+                      </span>
+                      )
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5">
+                    <div className="text-right">
+                      <span className="font-bold text-slate-100">{livePx.toFixed(2)}</span>{" "}
+                      <span className={`font-semibold ${twColor(dayRet)}`}>
+                        {dayRet > 0 ? "+" : ""}
+                        {(dayRet * 100).toFixed(2)}%
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setExpandedCompactCode(t.code)}
+                      className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25"
+                    >
+                      展開K線/下單
+                    </button>
+                  </div>
+                </div>
+              );
+            }
 
             return (
               <div
                 key={t.code}
                 id={`radar-card-${t.code}`}
-                className={`scroll-mt-24 rounded-2xl border p-4 space-y-3 transition ${
+                className={`scroll-mt-28 rounded-2xl border p-4 space-y-3 transition ${
                   pinnedFlashCode === t.code
                     ? "border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/70"
                     : isBreached
@@ -937,6 +1029,17 @@ export function LiveRadarPanel({
                 }`}
               >
                 {/* Card Header: Code + Name + Source Badges + Live Price */}
+                {compactView && expandedCompactCode === t.code && (
+                  <div className="flex justify-end -mt-1 -mb-1">
+                    <button
+                      type="button"
+                      onClick={() => setExpandedCompactCode(null)}
+                      className="rounded-lg border border-slate-700 bg-panelSoft px-2 py-0.5 text-[10.5px] text-slate-300 hover:bg-slate-800"
+                    >
+                      收合回精簡列
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5">

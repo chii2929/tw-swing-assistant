@@ -207,6 +207,13 @@ export default function App() {
   const [showTaiexChart, setShowTaiexChart] = useState(false);
   const [showRejected, setShowRejected] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [showScrollTop, setShowScrollTop] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setShowScrollTop(window.scrollY > 360);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
 
   // Manual close modal
   const [closingPos, setClosingPos] = useState<LocalPaperPosition | null>(null);
@@ -1848,7 +1855,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setTab("live")}
+              onClick={() => switchTab("live")}
               className={`inline-flex min-h-[36px] items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition active:scale-95 sm:min-h-0 sm:rounded-full sm:py-1 ${
                 stopAlerts.length > 0
                   ? "border-red-500 bg-red-500/20 text-red-300 animate-pulse"
@@ -1876,6 +1883,72 @@ export default function App() {
             </span>
           </div>
         </div>
+        {/* Compact Sticky Live Overview Bar across all tabs */}
+        {(() => {
+          const hStockUnreal = stockReplay.holdings.reduce((s, h) => {
+            const px = latestPrices[h.code] ?? h.avgPrice;
+            return s + estimateNetPnl(h.avgPrice, px, h.shares, false, "LONG", h.code);
+          }, 0);
+          const hEtfUnreal =
+            etfReplay.holdings.length > 0
+              ? etfReplay.holdings.reduce((s, h) => {
+                  const px = latestPrices[h.code] ?? h.avgPrice;
+                  return s + estimateNetPnl(h.avgPrice, px, h.shares, false, "LONG", h.code);
+                }, 0)
+              : pnl6208 + pnl631l;
+          const totalUnrealHeader = Math.round(hStockUnreal + hEtfUnreal);
+          const simPosCnt = paper.appSim?.stockPositions.length ?? 0;
+          const simPendCnt = (paper.appSim?.pendingOrders ?? []).filter(
+            (o) => o.status === "PENDING"
+          ).length;
+          return (
+            <div className="border-t border-slate-800/70 bg-slate-950/60">
+              <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3.5 py-1.5 text-[11px] sm:px-4">
+                <button
+                  type="button"
+                  onClick={() => switchTab("decision")}
+                  className="inline-flex items-center gap-1.5 text-slate-300 hover:text-white"
+                >
+                  <span className="text-slate-400">加權</span>
+                  <strong className="text-slate-100">
+                    {Math.round(market.close).toLocaleString()}
+                  </strong>
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                      market.bear
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : "bg-red-500/15 text-red-300"
+                    }`}
+                  >
+                    {market.bear ? "空頭保護" : "多頭趨勢"}
+                  </span>
+                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => switchTab("journal")}
+                    className="inline-flex items-center gap-1 text-slate-300 hover:text-white"
+                  >
+                    <span className="text-slate-400">真實未實現</span>
+                    <strong className={twColor(totalUnrealHeader)}>
+                      {fmtNtd(totalUnrealHeader)}
+                    </strong>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchTab("forward")}
+                    className="inline-flex items-center gap-1 text-slate-300 hover:text-white"
+                  >
+                    <span className="text-slate-400">模擬</span>
+                    <strong className="text-amber-300">
+                      {simPosCnt}倉{simPendCnt > 0 ? `/${simPendCnt}單` : ""}
+                    </strong>
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </header>
 
       <main className="mx-auto max-w-5xl px-3.5 pt-4 sm:px-6 space-y-4">
@@ -3887,6 +3960,26 @@ export default function App() {
         onPushCloud={handlePushCloud}
         onPullCloud={handlePullCloud}
       />
+
+      {/* Floating Quick Back-to-Index / Back-to-Top Button */}
+      {showScrollTop && (
+        <button
+          type="button"
+          onClick={() => {
+            if (tab === "live") {
+              const idxEl = document.getElementById("radar-index-bar");
+              if (idxEl) {
+                idxEl.scrollIntoView({ behavior: "smooth", block: "start" });
+                return;
+              }
+            }
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+          className="fixed bottom-20 right-4 z-40 inline-flex items-center gap-1 rounded-full border border-amber-400/60 bg-slate-900/95 px-3 py-2 text-xs font-bold text-amber-300 shadow-2xl backdrop-blur hover:bg-slate-800 active:scale-95"
+        >
+          {tab === "live" ? "↑ 回索引列" : "↑ 回頂部"}
+        </button>
+      )}
 
       {/* 5-Tab Clean Bottom Navigation (ETF & Real Ledger merged, zero overlap with Simulation!) */}
       <nav className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-800 bg-bgDeep/95 backdrop-blur nav-safe">
