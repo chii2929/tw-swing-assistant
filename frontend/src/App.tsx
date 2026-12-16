@@ -175,6 +175,26 @@ function LightDot({ light }: { light: Light }) {
 
 export default function App() {
   const [tab, setTab] = useState<TabKey>("decision");
+  const scrollPositionsRef = useRef<Record<TabKey, number>>({
+    decision: 0,
+    live: 0,
+    forward: 0,
+    journal: 0,
+    eval: 0,
+  });
+  const switchTab = (nextTab: TabKey) => {
+    if (nextTab === tab) return;
+    scrollPositionsRef.current[tab] = window.scrollY;
+    setTab(nextTab);
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        window.scrollTo({
+          top: scrollPositionsRef.current[nextTab] ?? 0,
+          behavior: "auto",
+        });
+      });
+    });
+  };
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -3901,7 +3921,7 @@ export default function App() {
             return (
               <button
                 key={item.key}
-                onClick={() => setTab(item.key as TabKey)}
+                onClick={() => switchTab(item.key as TabKey)}
                 className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] sm:text-[11px] font-medium transition ${
                   item.alert
                     ? "text-red-400 font-bold animate-pulse"

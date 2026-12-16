@@ -8,6 +8,7 @@ import {
   Bot,
   Clock,
   Eye,
+  GripVertical,
   PlusCircle,
   Radio,
   RefreshCw,
@@ -193,6 +194,9 @@ export function LiveRadarPanel({
   const [cardMode, setCardMode] = useState<Record<string, { mode: TradeMode; side: TradeSide }>>({});
   const [cardShares, setCardShares] = useState<Record<string, string>>({});
   const [pinnedFlashCode, setPinnedFlashCode] = useState<string | null>(null);
+  const [dragCode, setDragCode] = useState<string | null>(null);
+  const [dragOverCode, setDragOverCode] = useState<string | null>(null);
+  const [touchSortMode, setTouchSortMode] = useState(false);
 
   // Build unified deduplicated target list combining User Tracked + AI Recommended
   const unifiedTargets: UnifiedRadarTarget[] = useMemo(() => {
@@ -716,6 +720,141 @@ export function LiveRadarPanel({
         )}
       </div>
 
+      {/* Quick-Jump Stock Index & Drag-and-Drop Reorder Bar */}
+      {filteredTargets.length > 0 && (
+        <div className="rounded-2xl border border-slate-800 bg-panel p-3 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-bold text-slate-100">
+              <span>📋 盯盤快速索引清單（共 {filteredTargets.length} 檔）</span>
+              <span className="text-[10.5px] font-normal text-slate-400">
+                {touchSortMode
+                  ? "點 ◀ / ▶ 調整順序（自動雲端同步）"
+                  : "點股票直達卡片 · 電腦可直接拖曳排序"}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTouchSortMode((v) => !v)}
+              className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
+                touchSortMode
+                  ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                  : "border-slate-700 bg-panelSoft text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              {touchSortMode ? "✅ 完成排序" : "↕️ 調整順序"}
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {filteredTargets.map((t, idx) => {
+              const q = liveQuotes[t.code];
+              const dBars = dailyCharts[t.code] ?? [];
+              const lastBar = dBars.length > 0 ? dBars[dBars.length - 1] : null;
+              const prevBar = dBars.length >= 2 ? dBars[dBars.length - 2] : null;
+              const ret =
+                q?.dayRet ??
+                (lastBar && prevBar && prevBar.close > 0
+                  ? lastBar.close / prevBar.close - 1
+                  : 0);
+              const isDragging = dragCode === t.code;
+              const isDragOver = dragOverCode === t.code && dragCode !== t.code;
+
+              const reorderCodes = (fromCode: string, toCode: string) => {
+                if (!onChangeRadarOrder || fromCode === toCode) return;
+                const list = unifiedTargets.map((x) => x.code);
+                const fromIdx = list.indexOf(fromCode);
+                const toIdx = list.indexOf(toCode);
+                if (fromIdx < 0 || toIdx < 0) return;
+                const next = [...list];
+                const [moved] = next.splice(fromIdx, 1);
+                next.splice(toIdx, 0, moved);
+                onChangeRadarOrder(next);
+              };
+
+              const jumpToCard = () => {
+                const el = document.getElementById(`radar-card-${t.code}`);
+                if (el) {
+                  el.scrollIntoView({ behavior: "smooth", block: "center" });
+                }
+                setPinnedFlashCode(t.code);
+                window.setTimeout(() => {
+                  setPinnedFlashCode((cur) => (cur === t.code ? null : cur));
+                }, 2200);
+              };
+
+              return (
+                <div
+                  key={t.code}
+                  draggable={Boolean(onChangeRadarOrder)}
+                  onDragStart={() => setDragCode(t.code)}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (dragOverCode !== t.code) setDragOverCode(t.code);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverCode === t.code) setDragOverCode(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (dragCode) reorderCodes(dragCode, t.code);
+                    setDragCode(null);
+                    setDragOverCode(null);
+                  }}
+                  onDragEnd={() => {
+                    setDragCode(null);
+                    setDragOverCode(null);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1 transition select-none ${
+                    isDragging
+                      ? "opacity-40 border-amber-400 bg-amber-500/15"
+                      : isDragOver
+                      ? "border-amber-400 bg-amber-500/25 scale-105"
+                      : t.isHeldOrSim
+                      ? "border-amber-500/45 bg-amber-500/10 hover:bg-amber-500/20"
+                      : "border-slate-700/90 bg-panelSoft hover:border-slate-500"
+                  }`}
+                >
+                  <GripVertical className="h-3 w-3 text-slate-500 cursor-grab shrink-0" />
+                  {touchSortMode && idx > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => reorderCodes(t.code, filteredTargets[idx - 1].code)}
+                      className="rounded bg-slate-800 px-1 text-[10px] text-amber-300 hover:bg-slate-700"
+                      title="往前移"
+                    >
+                      ◀
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={jumpToCard}
+                    className="inline-flex items-center gap-1 text-left"
+                  >
+                    <span className="font-bold text-slate-100">{t.code}</span>
+                    <span className="text-[11px] text-slate-300 max-w-[4.5rem] truncate">
+                      {t.name}
+                    </span>
+                    <span className={`text-[10.5px] font-semibold ${twColor(ret)}`}>
+                      {ret > 0 ? "+" : ""}
+                      {(ret * 100).toFixed(1)}%
+                    </span>
+                  </button>
+                  {touchSortMode && idx < filteredTargets.length - 1 && (
+                    <button
+                      type="button"
+                      onClick={() => reorderCodes(t.code, filteredTargets[idx + 1].code)}
+                      className="rounded bg-slate-800 px-1 text-[10px] text-amber-300 hover:bg-slate-700"
+                      title="往後移"
+                    >
+                      ▶
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Live Monitored Stock Cards (K-Line + 5m Intraday K-Bars + Suggested Shares + Stop + Sim Order) */}
       {filteredTargets.length === 0 ? (
         <div className="rounded-2xl border border-slate-800 bg-panel p-6 text-center text-xs text-slate-400">
@@ -784,7 +923,8 @@ export function LiveRadarPanel({
             return (
               <div
                 key={t.code}
-                className={`rounded-2xl border p-4 space-y-3 transition ${
+                id={`radar-card-${t.code}`}
+                className={`scroll-mt-24 rounded-2xl border p-4 space-y-3 transition ${
                   pinnedFlashCode === t.code
                     ? "border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/70"
                     : isBreached
