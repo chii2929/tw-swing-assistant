@@ -21,6 +21,7 @@ import {
   ceilTwTick,
   computeLocalTradeStats,
   computeOrderSuggestion,
+  consolidateSimPositions,
   DAY_TRADE_LOT_SIZE,
   DEFAULT_AI_DAY_TRADE_SIM,
   estimateNetPnl,
@@ -30,6 +31,7 @@ import {
   fmtSignedReturnPct,
   getTaiwanMarketSession,
   MarketRiskContext,
+  mergeIntoSimPositions,
   suggestShares,
 } from "../paperStore";
 import { isEtfCode, isInverseEtf, lookupStockAsync, lookupStockSync } from "../stockLookup";
@@ -215,6 +217,7 @@ export function AppSimPanel({
   const [candCustomPrice, setCandCustomPrice] = useState<Record<string, string>>({});
   const [candMode, setCandMode] = useState<Record<string, TradeMode>>({});
   const [openPosChartId, setOpenPosChartId] = useState<string | null>(null);
+  const [openPosLotsId, setOpenPosLotsId] = useState<string | null>(null);
 
   const [etfManualCode, setEtfManualCode] = useState<"006208" | "00631L">("006208");
   const [etfManualSide, setEtfManualSide] = useState<"BUY" | "SELL">("BUY");
@@ -230,16 +233,21 @@ export function AppSimPanel({
   const aiW631l = aiEtfPlan.etf_00631l.target_weight;
   const aiWSwing = Math.max(0, Number((1 - aiW6208 - aiW631l).toFixed(4)));
 
+  const consolidatedStocks = useMemo(
+    () => consolidateSimPositions(sim.stockPositions),
+    [sim.stockPositions]
+  );
+
   const evalStocks = useMemo(
     () =>
-      sim.stockPositions.map((p) =>
+      consolidatedStocks.map((p) =>
         evaluatePaperPosition(
           p,
           liveCharts?.[p.code] ?? charts[p.code] ?? adHocBars[p.code],
           marketContext
         )
       ),
-    [sim.stockPositions, charts, liveCharts, adHocBars, marketContext]
+    [consolidatedStocks, charts, liveCharts, adHocBars, marketContext]
   );
 
   const reservedPendingCash = activePending.reduce((s, o) => s + o.reservedCash, 0);
@@ -528,11 +536,11 @@ export function AppSimPanel({
     onChangeSim({
       ...sim,
       cash: Math.round(sim.cash - cost),
-      stockPositions: [newPos, ...sim.stockPositions],
+      stockPositions: mergeIntoSimPositions(sim.stockPositions, newPos),
       logs: [
         `${fillDate} [${modeTag}] 模擬成交 ${code} ${name} ${qty}股 @ ${entryPrice} (停損 ${stopPrice})`,
         ...sim.logs,
-      ].slice(0, 40),
+      ].slice(0, 60),
     });
     notify(`模擬成交：${code} ${name} [${modeTag}] ${qty} 股 @ ${entryPrice}`);
     return true;
@@ -581,7 +589,7 @@ export function AppSimPanel({
     };
     onChangeSim({
       ...sim,
-      stockPositions: [newPos, ...sim.stockPositions],
+      stockPositions: mergeIntoSimPositions(sim.stockPositions, newPos),
       pendingOrders: pendingOrders.map((o) =>
         o.id === orderId
           ? { ...o, status: "FILLED" as const, execPrice: od.limitPrice, execTime: "手動觸發成交" }
@@ -1014,12 +1022,26 @@ export function AppSimPanel({
       (brokerFee(pos.entry_price * pos.initial_shares) * qty) / pos.initial_shares
     );
     const returnedCash = pos.entry_price * qty + entryPortionFee + tr.net_pnl;
+    const sellLot = {
+      id: `lot-sell-${Date.now()}-${pos.code}`,
+      date: marketSession.todayTw || tradeDate,
+      action: (pos.side === "SHORT" ? "COVER" : "SELL") as "SELL" | "COVER",
+      price: Number(exitPx.toFixed(2)),
+      shares: qty,
+      fee: brokerFee(exitPx * qty),
+      note: `${reasonLabel} (${fmtNtd(tr.net_pnl)})`,
+    };
     onChangeSim({
       ...sim,
       cash: Math.round(sim.cash + returnedCash),
-      stockPositions: sim.stockPositions.map((x) =>
+      stockPositions: consolidateSimPositions(sim.stockPositions).map((x) =>
         x.id === pos.id
-          ? { ...x, shares: x.shares - qty, partial_exit_done: true }
+          ? {
+              ...x,
+              shares: x.shares - qty,
+              partial_exit_done: true,
+              lots: [...(x.lots ?? []), sellLot],
+            }
           : x
       ),
       closedTrades: [tr, ...sim.closedTrades],
@@ -1028,7 +1050,7 @@ export function AppSimPanel({
           tr.net_pnl
         )})`,
         ...sim.logs,
-      ].slice(0, 40),
+      ].slice(0, 60),
     });
     notify(`已減碼 ${pos.code} ${qty} 股（剩 ${pos.shares - qty} 股），淨損益 ${fmtNtd(tr.net_pnl)}`);
   };
@@ -1044,10 +1066,19 @@ export function AppSimPanel({
     const cost = qty * buyPx + brokerFee(qty * buyPx);
     const newShares = pos.shares + qty;
     const newAvg = Number(((pos.entry_price * pos.shares + buyPx * qty) / newShares).toFixed(2));
+    const addLot = {
+      id: `lot-add-${Date.now()}-${pos.code}`,
+      date: marketSession.todayTw || tradeDate,
+      action: "BUY" as const,
+      price: Number(buyPx.toFixed(2)),
+      shares: qty,
+      fee: brokerFee(qty * buyPx),
+      note: "加碼買進",
+    };
     onChangeSim({
       ...sim,
       cash: Math.round(sim.cash - cost),
-      stockPositions: sim.stockPositions.map((x) =>
+      stockPositions: consolidateSimPositions(sim.stockPositions).map((x) =>
         x.id === pos.id
           ? {
               ...x,
@@ -1055,13 +1086,14 @@ export function AppSimPanel({
               initial_shares: x.initial_shares + qty,
               entry_price: newAvg,
               highest_price: Math.max(x.highest_price, buyPx),
+              lots: [...(x.lots ?? []), addLot],
             }
           : x
       ),
       logs: [
         `${marketSession.todayTw || tradeDate} 手動模擬加碼 ${pos.code} ${pos.name} +${qty}股 @ ${buyPx}（均價 ${newAvg}）`,
         ...sim.logs,
-      ].slice(0, 40),
+      ].slice(0, 60),
     });
     notify(`已加碼 ${pos.code} +${qty} 股（新均價 ${newAvg}）`);
   };
@@ -2660,9 +2692,15 @@ export function AppSimPanel({
                               {ev.pos.code} {ev.pos.name}
                             </strong>
                             <span className="text-slate-400">
-                              ({ev.pos.industry} · {ev.pos.shares}股 @ {ev.pos.entry_price} · 投入含手續費 NT$
+                              ({ev.pos.industry} · 總數 <strong className="text-slate-200">{ev.pos.shares}股</strong> · 均價{" "}
+                              <strong className="text-slate-200">{ev.pos.entry_price}</strong> · 投入含手續費 NT$
                               {estimateOrderCost(ev.pos.entry_price, ev.pos.shares).toLocaleString()})
                             </span>
+                            {ev.pos.lots && ev.pos.lots.length > 1 && (
+                              <span className="rounded bg-sky-500/15 border border-sky-500/30 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                                合併 {ev.pos.lots.length} 筆分批
+                              </span>
+                            )}
                           </div>
                           <div className="mt-1 text-[11px] text-slate-300">
                             現價 <strong>{ev.currentPrice.toFixed(2)}</strong>{" "}
@@ -2725,6 +2763,19 @@ export function AppSimPanel({
                       </div>
 
                       <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenPosLotsId(openPosLotsId === ev.pos.id ? null : ev.pos.id)
+                          }
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                            openPosLotsId === ev.pos.id
+                              ? "border-sky-400 bg-sky-500/20 text-sky-200"
+                              : "border-slate-700 text-slate-200 hover:bg-slate-800"
+                          }`}
+                        >
+                          📋 分批明細 ({ev.pos.lots?.length ?? 1}筆)
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
@@ -2855,6 +2906,68 @@ export function AppSimPanel({
                           {isDayTrade ? "⚡ 當沖沖銷" : "平倉結算"}
                         </button>
                       </div>
+
+                      {openPosLotsId === ev.pos.id && (
+                        <div className="rounded-xl border border-slate-700/80 bg-bgDeep/80 p-2.5 space-y-1.5 text-[11px]">
+                          <div className="flex items-center justify-between font-semibold text-sky-300">
+                            <span>📋 {ev.pos.code} {ev.pos.name} 分批買賣明細（現存 {ev.pos.shares} 股 · 加權均價 {ev.pos.entry_price}）</span>
+                          </div>
+                          <div className="divide-y divide-slate-800">
+                            {(ev.pos.lots && ev.pos.lots.length > 0
+                              ? ev.pos.lots
+                              : [
+                                  {
+                                    id: `def-${ev.pos.id}`,
+                                    date: ev.pos.entry_date,
+                                    action: (ev.pos.side === "SHORT" ? "SHORT" : "BUY") as "BUY" | "SHORT",
+                                    price: ev.pos.entry_price,
+                                    shares: ev.pos.shares,
+                                    fee: brokerFee(ev.pos.entry_price * ev.pos.shares),
+                                    note: ev.pos.note,
+                                  },
+                                ]
+                            ).map((lot) => {
+                              const isOut = lot.action === "SELL" || lot.action === "COVER";
+                              const actLbl =
+                                lot.action === "SHORT"
+                                  ? "放空先賣"
+                                  : lot.action === "COVER"
+                                  ? "回補買回"
+                                  : lot.action === "SELL"
+                                  ? "減碼賣出"
+                                  : "分批買進";
+                              return (
+                                <div
+                                  key={lot.id}
+                                  className="flex flex-wrap items-center justify-between gap-2 py-1.5"
+                                >
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-slate-400">{lot.date}</span>
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                        isOut
+                                          ? "bg-emerald-500/20 text-emerald-300"
+                                          : "bg-red-500/20 text-red-300"
+                                      }`}
+                                    >
+                                      {actLbl}
+                                    </span>
+                                    <span className="font-semibold text-slate-100">
+                                      {lot.shares} 股 @ {lot.price.toFixed(2)}
+                                    </span>
+                                    <span className="text-slate-400">
+                                      (含費 NT${Math.round(lot.price * lot.shares + lot.fee).toLocaleString()})
+                                    </span>
+                                  </div>
+                                  {lot.note && (
+                                    <span className="text-[10.5px] text-slate-400">{lot.note}</span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       {showPosChart && (dBars.length > 0 || iBars.length > 0) && (
                         <KLineChart

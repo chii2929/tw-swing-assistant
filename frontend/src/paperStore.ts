@@ -6,6 +6,7 @@ import {
   ETFPlan,
   IntradayBar,
   LocalPaperPosition,
+  PositionLot,
   SimPendingOrder,
   SurgeRadarItem,
   TradeMode,
@@ -1297,6 +1298,105 @@ export function computeOrderSuggestion(params: {
   };
 }
 
+function ensurePositionLots(pos: LocalPaperPosition): PositionLot[] {
+  if (pos.lots && pos.lots.length > 0) return [...pos.lots];
+  return [
+    {
+      id: `lot-${pos.id}`,
+      date: pos.entry_date,
+      action: pos.side === "SHORT" ? "SHORT" : "BUY",
+      price: Number(pos.entry_price.toFixed(2)),
+      shares: pos.shares,
+      fee: brokerFee(pos.entry_price * pos.shares),
+      note: pos.note,
+    },
+  ];
+}
+
+/**
+ * Merges a new simulated fill into an existing position with the same (code, trade_mode, side),
+ * recalculating total shares & weighted average price while preserving full per-lot trade details.
+ */
+export function mergeIntoSimPositions(
+  positions: LocalPaperPosition[],
+  incoming: LocalPaperPosition
+): LocalPaperPosition[] {
+  const cleanCode = incoming.code.trim().toUpperCase();
+  const inMode: TradeMode = incoming.trade_mode ?? "SWING";
+  const inSide: TradeSide = incoming.side ?? "LONG";
+  const inLots = ensurePositionLots(incoming);
+
+  const idx = positions.findIndex(
+    (p) =>
+      p.code.trim().toUpperCase() === cleanCode &&
+      (p.trade_mode ?? "SWING") === inMode &&
+      (p.side ?? "LONG") === inSide
+  );
+  if (idx < 0) {
+    return [{ ...incoming, code: cleanCode, lots: inLots }, ...positions];
+  }
+
+  const cur = positions[idx];
+  const curLots = ensurePositionLots(cur);
+  const totalShares = cur.shares + incoming.shares;
+  const weightedAvg =
+    totalShares > 0
+      ? Number(((cur.entry_price * cur.shares + incoming.entry_price * incoming.shares) / totalShares).toFixed(2))
+      : incoming.entry_price;
+
+  const isEtf = isEtfCode(cleanCode);
+  const curRisk = Math.abs(cur.entry_price - cur.current_stop);
+  const inRisk = Math.abs(incoming.entry_price - incoming.current_stop);
+  const blendedRisk =
+    totalShares > 0
+      ? (curRisk * cur.shares + inRisk * incoming.shares) / totalShares
+      : inRisk;
+  const nextStop =
+    inSide === "SHORT"
+      ? ceilTwTick(weightedAvg + Math.max(twTickSize(weightedAvg, isEtf), blendedRisk), isEtf)
+      : floorTwTick(Math.max(0.01, weightedAvg - Math.max(twTickSize(weightedAvg, isEtf), blendedRisk)), isEtf);
+
+  const nextTp =
+    cur.take_profit && incoming.take_profit && totalShares > 0
+      ? floorTwTick(
+          (cur.take_profit * cur.shares + incoming.take_profit * incoming.shares) / totalShares,
+          isEtf
+        )
+      : incoming.take_profit ?? cur.take_profit;
+
+  const merged: LocalPaperPosition = {
+    ...cur,
+    code: cleanCode,
+    entry_date: cur.entry_date <= incoming.entry_date ? cur.entry_date : incoming.entry_date,
+    entry_price: weightedAvg,
+    shares: totalShares,
+    initial_shares: (cur.initial_shares || cur.shares) + incoming.shares,
+    current_stop: nextStop,
+    take_profit: nextTp,
+    highest_price: Math.max(cur.highest_price, incoming.highest_price, weightedAvg),
+    lowest_price: Math.min(cur.lowest_price ?? cur.entry_price, incoming.lowest_price ?? incoming.entry_price, weightedAvg),
+    lots: [...curLots, ...inLots],
+  };
+
+  const next = [...positions];
+  next[idx] = merged;
+  return next;
+}
+
+/**
+ * Consolidates any existing duplicate (code, trade_mode, side) positions into single
+ * combined rows with weighted average price and preserved lot history.
+ */
+export function consolidateSimPositions(positions: LocalPaperPosition[]): LocalPaperPosition[] {
+  if (!positions || positions.length <= 1) return positions;
+  let out: LocalPaperPosition[] = [];
+  // Process oldest first so entry_date & lot order are chronological
+  for (let i = positions.length - 1; i >= 0; i--) {
+    out = mergeIntoSimPositions(out, positions[i]);
+  }
+  return out;
+}
+
 export function reconcilePendingOrders(
   sim: AppSimPortfolio,
   chartsMap: Record<string, ChartBar[]>,
@@ -1308,7 +1408,7 @@ export function reconcilePendingOrders(
   }
   let changed = false;
   let cash = sim.cash;
-  const nextPositions = [...sim.stockPositions];
+  let nextPositions = [...sim.stockPositions];
   const nextLogs = [...sim.logs];
   const filledEvents: string[] = [];
 
@@ -1398,7 +1498,7 @@ export function reconcilePendingOrders(
       side: od.side,
       note: od.note,
     };
-    nextPositions.unshift(newPos);
+    nextPositions = mergeIntoSimPositions(nextPositions, newPos);
     const modeTag =
       od.tradeMode === "DAY_TRADE"
         ? `當沖${od.side === "SHORT" ? "空單" : "多單"}`

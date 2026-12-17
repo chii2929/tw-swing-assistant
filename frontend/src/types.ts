@@ -383,6 +383,16 @@ export interface Snapshot {
   stock_directory?: Record<string, string[]>;
 }
 
+export interface PositionLot {
+  id: string;
+  date: string;
+  action: "BUY" | "SELL" | "SHORT" | "COVER";
+  price: number;
+  shares: number;
+  fee: number;
+  note?: string;
+}
+
 export interface LocalPaperPosition {
   id: string;
   code: string;
@@ -403,6 +413,7 @@ export interface LocalPaperPosition {
   session?: "PRE_OPEN" | "MIDDAY" | "INTRADAY";
   trade_mode?: TradeMode;
   side?: TradeSide;
+  lots?: PositionLot[];
 }
 
 export interface SimPendingOrder {

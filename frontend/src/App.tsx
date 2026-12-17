@@ -77,6 +77,7 @@ import {
   ceilTwTick,
   computeLocalTradeStats,
   computeOrderSuggestion,
+  consolidateSimPositions,
   DAY_TRADE_LOT_SIZE,
   DEFAULT_AI_DAY_TRADE_SIM,
   DEFAULT_USER_SETTINGS,
@@ -88,6 +89,7 @@ import {
   getTaiwanMarketSession,
   loadPaperPortfolio,
   MarketRiskContext,
+  mergeIntoSimPositions,
   PaperPortfolioData,
   recomputeInteractiveETF,
   reconcilePendingOrders,
@@ -252,7 +254,12 @@ export default function App() {
         settings: mergedSettings,
         ledger: loaded.ledger || [],
         watchlist: loaded.watchlist || [],
-        appSim: loaded.appSim,
+        appSim: loaded.appSim
+          ? {
+              ...loaded.appSim,
+              stockPositions: consolidateSimPositions(loaded.appSim.stockPositions ?? []),
+            }
+          : undefined,
         aiDayTradeSim: loaded.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM,
         aiCapitalTopUp: loaded.aiCapitalTopUp ?? 0,
         radarOrder: loaded.radarOrder || [],
@@ -881,11 +888,11 @@ export default function App() {
     const nextSim: AppSimPortfolio = {
       ...baseSim,
       cash: Math.round(baseSim.cash - cost),
-      stockPositions: [newPos, ...baseSim.stockPositions],
+      stockPositions: mergeIntoSimPositions(baseSim.stockPositions, newPos),
       logs: [
         `${fillDt} [${modeTag}] 模擬買進 ${cleanCode} ${name} ${qty}股 @ ${entryPrice} (停損 ${stopPrice})`,
         ...baseSim.logs,
-      ].slice(0, 40),
+      ].slice(0, 60),
     };
     await updatePaper({
       ...curPaper,

@@ -236,28 +236,74 @@ def reconcile_and_alert_gist_data(
             else orig_tp
         )
 
-        new_pos = {
-            "id": f"pos-{od.get('id')}",
-            "code": code,
-            "name": od.get("name", code),
-            "industry": od.get("industry", "台股"),
-            "entry_date": q["date"],
-            "entry_price": round(fill_px, 2),
+        in_lot = {
+            "id": f"lot-{od.get('id')}",
+            "date": q["date"],
+            "action": "SHORT" if side == "SHORT" else "BUY",
+            "price": round(fill_px, 2),
             "shares": shares,
-            "initial_shares": shares,
-            "initial_stop": adj_stop,
-            "current_stop": adj_stop,
-            "take_profit": adj_tp,
-            "highest_price": round(fill_px, 2),
-            "lowest_price": round(fill_px, 2),
-            "partial_exit_done": False,
-            "breakeven_done": False,
-            "session": "PRE_OPEN",
-            "trade_mode": od.get("tradeMode", "SWING"),
-            "side": side,
+            "fee": _cathay_fee(fill_px * shares),
             "note": od.get("note", ""),
         }
-        positions.insert(0, new_pos)
+        od_mode = od.get("tradeMode", "SWING")
+        existing_idx = next(
+            (
+                i
+                for i, p in enumerate(positions)
+                if str(p.get("code", "")).strip().upper() == code
+                and str(p.get("trade_mode", "SWING")) == od_mode
+                and str(p.get("side", "LONG")) == side
+            ),
+            None,
+        )
+        if existing_idx is not None:
+            cur = positions[existing_idx]
+            cur_sh = int(cur.get("shares", 0))
+            cur_px = float(cur.get("entry_price", fill_px))
+            cur_lots = list(cur.get("lots") or [])
+            if not cur_lots:
+                cur_lots.append(
+                    {
+                        "id": f"lot-{cur.get('id', code)}",
+                        "date": cur.get("entry_date", q["date"]),
+                        "action": "SHORT" if side == "SHORT" else "BUY",
+                        "price": round(cur_px, 2),
+                        "shares": cur_sh,
+                        "fee": _cathay_fee(cur_px * cur_sh),
+                        "note": cur.get("note", ""),
+                    }
+                )
+            tot_sh = cur_sh + shares
+            avg_px = round((cur_px * cur_sh + fill_px * shares) / tot_sh, 2) if tot_sh > 0 else round(fill_px, 2)
+            cur["shares"] = tot_sh
+            cur["initial_shares"] = int(cur.get("initial_shares", cur_sh)) + shares
+            cur["entry_price"] = avg_px
+            cur["lots"] = cur_lots + [in_lot]
+            positions[existing_idx] = cur
+        else:
+            new_pos = {
+                "id": f"pos-{od.get('id')}",
+                "code": code,
+                "name": od.get("name", code),
+                "industry": od.get("industry", "台股"),
+                "entry_date": q["date"],
+                "entry_price": round(fill_px, 2),
+                "shares": shares,
+                "initial_shares": shares,
+                "initial_stop": adj_stop,
+                "current_stop": adj_stop,
+                "take_profit": adj_tp,
+                "highest_price": round(fill_px, 2),
+                "lowest_price": round(fill_px, 2),
+                "partial_exit_done": False,
+                "breakeven_done": False,
+                "session": "PRE_OPEN",
+                "trade_mode": od_mode,
+                "side": side,
+                "note": od.get("note", ""),
+                "lots": [in_lot],
+            }
+            positions.insert(0, new_pos)
         log_line = f"{q['date']} [雲端預約單自動成交] {code} {od.get('name', code)} {shares}股 @ {fill_px:.2f} (停損 {adj_stop:.2f})"
         logs.insert(0, log_line)
         fill_msgs.append(log_line)
