@@ -95,6 +95,7 @@ interface Props {
   runningAiDayTrade?: boolean;
   oddLotPrices?: Record<string, OddLotQuote>;
   regulatoryAlerts?: Record<string, RegulatoryAlert>;
+  radarOrder?: string[];
   hiddenWatchlistIds?: string[];
   onChangeHiddenWatchlistIds?: (ids: string[]) => void;
   simAccounts?: AppSimPortfolio[];
@@ -174,6 +175,7 @@ export function AppSimPanel({
   runningAiDayTrade,
   oddLotPrices,
   regulatoryAlerts,
+  radarOrder = [],
   hiddenWatchlistIds = [],
   onChangeHiddenWatchlistIds,
   simAccounts,
@@ -2647,6 +2649,7 @@ export function AppSimPanel({
             {/* Section 3: Quick Order from My Watchlist (with Custom Shares & Day-Trade option!) */}
             <SimWatchlistDrawer
               watchlist={watchlist}
+              radarOrder={radarOrder}
               hiddenIds={hiddenWatchlistIds}
               onToggleHide={(id) => {
                 if (!onChangeHiddenWatchlistIds) return;

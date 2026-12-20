@@ -8,6 +8,7 @@ import {
   Bot,
   Clock,
   Eye,
+  EyeOff,
   GripVertical,
   PlusCircle,
   Radio,
@@ -15,10 +16,10 @@ import {
   RotateCcw,
   Settings2,
   ShieldAlert,
-  Trash2,
   Zap,
 } from "lucide-react";
 import { WatchStockItem } from "../aiDoctor";
+import { useLongPressReorder } from "../hooks/useLongPressReorder";
 import { HoldingSummary } from "../ledger";
 import {
   AiIntradaySimItem,
@@ -30,6 +31,7 @@ import {
   computeOrderSuggestion,
   estimateNetPnl,
   estimateOrderCost,
+  floorTwTick,
   fmtSignedReturnPct,
   TaiwanMarketSession,
 } from "../paperStore";
@@ -112,6 +114,7 @@ interface Props {
   onQuickAddWatchCode: (code: string) => void;
   onChangeRadarOrder?: (next: string[]) => void;
   onHideRadarCode?: (code: string) => void;
+  onUnhideRadarCode?: (code: string) => void;
   onResetRadarCustom?: () => void;
   onPlaceSimOrder: (order: {
     code: string;
@@ -178,6 +181,7 @@ export function LiveRadarPanel({
   onQuickAddWatchCode,
   onChangeRadarOrder,
   onHideRadarCode,
+  onUnhideRadarCode,
   onResetRadarCustom,
   onPlaceSimOrder,
   onSaveTelegramConfig,
@@ -208,6 +212,7 @@ export function LiveRadarPanel({
   const [compactView, setCompactView] = useState(false);
   const [expandedCompactCode, setExpandedCompactCode] = useState<string | null>(null);
   const [defaultChartOpen, setDefaultChartOpen] = useState(true);
+  const [showHiddenDrawer, setShowHiddenDrawer] = useState(false);
 
   // Build unified deduplicated target list combining User Tracked + AI Recommended
   const unifiedTargets: UnifiedRadarTarget[] = useMemo(() => {
@@ -396,6 +401,27 @@ export function LiveRadarPanel({
   const mm = String(Math.floor(secondsUntilRefresh / 60)).padStart(2, "0");
   const ss = String(secondsUntilRefresh % 60).padStart(2, "0");
 
+  const reorderRadarCodes = (fromCode: string, toCode: string) => {
+    if (!onChangeRadarOrder || fromCode === toCode) return;
+    const list = unifiedTargets.map((x) => x.code);
+    const fromIdx = list.indexOf(fromCode);
+    const toIdx = list.indexOf(toCode);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = [...list];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    onChangeRadarOrder(next);
+  };
+
+  const indexTouchDrag = useLongPressReorder(
+    onChangeRadarOrder ? reorderRadarCodes : undefined,
+    240
+  );
+  const cardTouchDrag = useLongPressReorder(
+    onChangeRadarOrder ? reorderRadarCodes : undefined,
+    260
+  );
+
   const notifGranted =
     typeof window !== "undefined" &&
     "Notification" in window &&
@@ -539,6 +565,16 @@ export function LiveRadarPanel({
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {radarHiddenCodes.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowHiddenDrawer((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300 hover:bg-amber-500/20"
+              >
+                <EyeOff className="h-3 w-3" />
+                已隱藏 ({radarHiddenCodes.length})
+              </button>
+            )}
             {(radarOrder.length > 0 || radarHiddenCodes.length > 0) && onResetRadarCustom && (
               <button
                 type="button"
@@ -547,12 +583,45 @@ export function LiveRadarPanel({
               >
                 <RotateCcw className="h-3 w-3" />
                 恢復預設排序
-                {radarHiddenCodes.length > 0 ? ` / 還原隱藏(${radarHiddenCodes.length})` : ""}
+                {radarHiddenCodes.length > 0 ? ` / 全還原` : ""}
               </button>
             )}
             <span className="text-amber-300">{marketSession.label}</span>
           </div>
         </div>
+
+        {/* Individual Hidden Stock Restore Drawer */}
+        {showHiddenDrawer && radarHiddenCodes.length > 0 && (
+          <div className="rounded-xl border border-amber-500/30 bg-bgDeep/80 p-2.5 space-y-1.5 text-xs">
+            <div className="flex items-center justify-between text-[11px] font-semibold text-amber-300">
+              <span>👁️ 盤中盯盤已隱藏清單（不影響自選與持倉，點代號即可還原）</span>
+              <button
+                type="button"
+                onClick={() => setShowHiddenDrawer(false)}
+                className="text-slate-400 hover:text-slate-200"
+              >
+                收合
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {radarHiddenCodes.map((hc) => {
+                const meta = lookupStockSync(hc, stockDirectory);
+                return (
+                  <button
+                    key={hc}
+                    type="button"
+                    onClick={() => onUnhideRadarCode?.(hc)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panelSoft px-2.5 py-1 text-[11px] text-slate-200 hover:border-amber-400 hover:text-amber-200"
+                  >
+                    <Eye className="h-3 w-3 text-amber-400" />
+                    <span className="font-bold">{hc}</span>
+                    {meta?.name && <span className="text-slate-400">{meta.name}</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Collapsible Stop-Loss Alert Channel Settings */}
         {showAlertConfig && (
@@ -742,8 +811,8 @@ export function LiveRadarPanel({
               <span>📋 盯盤快速索引清單（共 {filteredTargets.length} 檔）</span>
               <span className="text-[10.5px] font-normal text-slate-400">
                 {touchSortMode
-                  ? "點 ◀ / ▶ 調整順序（自動雲端同步）"
-                  : "點股票直達卡片 · 電腦可直接拖曳排序"}
+                  ? "點 ◀ / ▶ 或長按拖曳調整順序（同步診斷室＆雲端）"
+                  : "點股票直達卡片 · 手機長按 0.3 秒即可拖曳排序"}
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -795,22 +864,13 @@ export function LiveRadarPanel({
                 (lastBar && prevBar && prevBar.close > 0
                   ? lastBar.close / prevBar.close - 1
                   : 0);
-              const isDragging = dragCode === t.code;
-              const isDragOver = dragOverCode === t.code && dragCode !== t.code;
-
-              const reorderCodes = (fromCode: string, toCode: string) => {
-                if (!onChangeRadarOrder || fromCode === toCode) return;
-                const list = unifiedTargets.map((x) => x.code);
-                const fromIdx = list.indexOf(fromCode);
-                const toIdx = list.indexOf(toCode);
-                if (fromIdx < 0 || toIdx < 0) return;
-                const next = [...list];
-                const [moved] = next.splice(fromIdx, 1);
-                next.splice(toIdx, 0, moved);
-                onChangeRadarOrder(next);
-              };
+              const isDragging = dragCode === t.code || indexTouchDrag.touchDragCode === t.code;
+              const isDragOver =
+                (dragOverCode === t.code && dragCode !== t.code) ||
+                (indexTouchDrag.touchOverCode === t.code && indexTouchDrag.touchDragCode !== t.code);
 
               const jumpToCard = () => {
+                if (indexTouchDrag.shouldSuppressClick()) return;
                 const el = document.getElementById(`radar-card-${t.code}`);
                 if (el) {
                   el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -824,7 +884,9 @@ export function LiveRadarPanel({
               return (
                 <div
                   key={t.code}
+                  data-reorder-code={t.code}
                   draggable={Boolean(onChangeRadarOrder)}
+                  {...indexTouchDrag.getTouchHandlers(t.code, "data-reorder-code")}
                   onDragStart={() => setDragCode(t.code)}
                   onDragOver={(e) => {
                     e.preventDefault();
@@ -835,7 +897,7 @@ export function LiveRadarPanel({
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
-                    if (dragCode) reorderCodes(dragCode, t.code);
+                    if (dragCode) reorderRadarCodes(dragCode, t.code);
                     setDragCode(null);
                     setDragOverCode(null);
                   }}
@@ -843,9 +905,9 @@ export function LiveRadarPanel({
                     setDragCode(null);
                     setDragOverCode(null);
                   }}
-                  className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1 transition select-none ${
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 transition select-none touch-manipulation ${
                     isDragging
-                      ? "opacity-40 border-amber-400 bg-amber-500/15"
+                      ? "opacity-60 border-amber-400 bg-amber-500/25 ring-2 ring-amber-400 scale-105"
                       : isDragOver
                       ? "border-amber-400 bg-amber-500/25 scale-105"
                       : t.isHeldOrSim
@@ -853,12 +915,12 @@ export function LiveRadarPanel({
                       : "border-slate-700/90 bg-panelSoft hover:border-slate-500"
                   }`}
                 >
-                  <GripVertical className="h-3 w-3 text-slate-500 cursor-grab shrink-0" />
+                  <GripVertical className="h-3.5 w-3.5 text-slate-400 cursor-grab shrink-0" />
                   {touchSortMode && idx > 0 && (
                     <button
                       type="button"
-                      onClick={() => reorderCodes(t.code, filteredTargets[idx - 1].code)}
-                      className="rounded bg-slate-800 px-1 text-[10px] text-amber-300 hover:bg-slate-700"
+                      onClick={() => reorderRadarCodes(t.code, filteredTargets[idx - 1].code)}
+                      className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-amber-300 hover:bg-slate-700"
                       title="往前移"
                     >
                       ◀
@@ -881,8 +943,8 @@ export function LiveRadarPanel({
                   {touchSortMode && idx < filteredTargets.length - 1 && (
                     <button
                       type="button"
-                      onClick={() => reorderCodes(t.code, filteredTargets[idx + 1].code)}
-                      className="rounded bg-slate-800 px-1 text-[10px] text-amber-300 hover:bg-slate-700"
+                      onClick={() => reorderRadarCodes(t.code, filteredTargets[idx + 1].code)}
+                      className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-amber-300 hover:bg-slate-700"
                       title="往後移"
                     >
                       ▶
@@ -1006,13 +1068,23 @@ export function LiveRadarPanel({
             const aiLive = aiMap.get(t.code);
             const isChartOpen = openCharts[t.code] ?? defaultChartOpen;
 
+            const cardDragging = cardTouchDrag.touchDragCode === t.code;
+            const cardDragOver =
+              cardTouchDrag.touchOverCode === t.code && cardTouchDrag.touchDragCode !== t.code;
+
             if (compactView && expandedCompactCode !== t.code) {
               return (
                 <div
                   key={t.code}
                   id={`radar-card-${t.code}`}
-                  className={`scroll-mt-28 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs transition ${
-                    pinnedFlashCode === t.code
+                  data-reorder-card={t.code}
+                  {...cardTouchDrag.getTouchHandlers(t.code, "data-reorder-card")}
+                  className={`scroll-mt-28 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs transition select-none touch-manipulation ${
+                    cardDragging
+                      ? "opacity-60 border-amber-400 bg-amber-500/20 ring-2 ring-amber-400"
+                      : cardDragOver
+                      ? "border-amber-400 bg-amber-500/20 scale-[1.01]"
+                      : pinnedFlashCode === t.code
                       ? "border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/70"
                       : isBreached
                       ? "border-red-500 bg-red-500/10"
@@ -1070,8 +1142,13 @@ export function LiveRadarPanel({
               <div
                 key={t.code}
                 id={`radar-card-${t.code}`}
+                data-reorder-card={t.code}
                 className={`scroll-mt-28 rounded-2xl border p-4 space-y-3 transition ${
-                  pinnedFlashCode === t.code
+                  cardDragging
+                    ? "opacity-60 border-amber-400 bg-amber-500/20 ring-2 ring-amber-400"
+                    : cardDragOver
+                    ? "border-amber-400 bg-amber-500/20 ring-2 ring-amber-400/70"
+                    : pinnedFlashCode === t.code
                     ? "border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/70"
                     : isBreached
                     ? "border-red-500 bg-red-500/10 shadow-[0_0_20px_rgba(239,68,68,0.2)]"
@@ -1082,7 +1159,7 @@ export function LiveRadarPanel({
                     : "border-slate-800 bg-panel"
                 }`}
               >
-                {/* Card Header: Code + Name + Source Badges + Live Price */}
+                {/* Card Header: Long-press drag handle + Code + Name + Source Badges + Live Price */}
                 {compactView && expandedCompactCode === t.code && (
                   <div className="flex justify-end -mt-1 -mb-1">
                     <button
@@ -1094,9 +1171,16 @@ export function LiveRadarPanel({
                     </button>
                   </div>
                 )}
-                <div className="flex items-start justify-between gap-2">
+                <div
+                  {...cardTouchDrag.getTouchHandlers(t.code, "data-reorder-card")}
+                  className="flex items-start justify-between gap-2 select-none touch-manipulation"
+                >
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <GripVertical
+                        className="h-4 w-4 text-slate-500 shrink-0 cursor-grab"
+                        aria-label="長按拖曳調整順序"
+                      />
                       <span className="text-base font-extrabold text-white">{t.code}</span>
                       <span className="text-sm font-bold text-slate-100">{t.name}</span>
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
@@ -1155,10 +1239,10 @@ export function LiveRadarPanel({
                         <button
                           type="button"
                           onClick={() => onHideRadarCode(t.code)}
-                          title="從盤中盯盤移除（不影響實際帳本與模擬倉）"
-                          className="rounded border border-slate-700 bg-bgDeep p-0.5 text-slate-500 hover:border-red-500/50 hover:text-red-400"
+                          title="暫時隱藏於盤中盯盤（不會刪除自選或持倉，可隨時還原）"
+                          className="rounded border border-slate-700 bg-bgDeep p-1 text-slate-400 hover:border-amber-400 hover:text-amber-300"
                         >
-                          <Trash2 className="h-3 w-3" />
+                          <EyeOff className="h-3.5 w-3.5" />
                         </button>
                       )}
                     </div>
@@ -1316,39 +1400,70 @@ export function LiveRadarPanel({
                       <label className="block text-[10px] text-slate-400 mb-0.5">委託價</label>
                       <input
                         type="number"
+                        inputMode="decimal"
                         step="0.05"
                         value={cardPrice[t.code] ?? ""}
                         onChange={(e) =>
                           setCardPrice((prev) => ({ ...prev, [t.code]: e.target.value }))
                         }
+                        onBlur={() => {
+                          const v = Number(cardPrice[t.code]);
+                          if (v > 0) {
+                            const aligned = floorTwTick(v, t.isEtf);
+                            if (Math.abs(aligned - v) > 1e-6) {
+                              setCardPrice((prev) => ({ ...prev, [t.code]: String(aligned) }));
+                              notify(`已自動對齊台股合法檔位：${v} → ${aligned}`);
+                            }
+                          }
+                        }}
                         placeholder={effEntry > 0 ? effEntry.toFixed(2) : "市價"}
-                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1 text-slate-100"
+                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
                       />
                     </div>
                     <div>
                       <label className="block text-[10px] text-slate-400 mb-0.5">停損價</label>
                       <input
                         type="number"
+                        inputMode="decimal"
                         step="0.05"
                         value={cardStop[t.code] ?? ""}
                         onChange={(e) =>
                           setCardStop((prev) => ({ ...prev, [t.code]: e.target.value }))
                         }
+                        onBlur={() => {
+                          const v = Number(cardStop[t.code]);
+                          if (v > 0) {
+                            const aligned = floorTwTick(v, t.isEtf);
+                            if (Math.abs(aligned - v) > 1e-6) {
+                              setCardStop((prev) => ({ ...prev, [t.code]: String(aligned) }));
+                            }
+                          }
+                        }}
                         placeholder={effStop > 0 ? effStop.toFixed(2) : "停損"}
-                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1 text-slate-100"
+                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
                       />
                     </div>
                     <div>
                       <label className="block text-[10px] text-slate-400 mb-0.5">停利價</label>
                       <input
                         type="number"
+                        inputMode="decimal"
                         step="0.05"
                         value={cardTp[t.code] ?? ""}
                         onChange={(e) =>
                           setCardTp((prev) => ({ ...prev, [t.code]: e.target.value }))
                         }
+                        onBlur={() => {
+                          const v = Number(cardTp[t.code]);
+                          if (v > 0) {
+                            const aligned = floorTwTick(v, t.isEtf);
+                            if (Math.abs(aligned - v) > 1e-6) {
+                              setCardTp((prev) => ({ ...prev, [t.code]: String(aligned) }));
+                            }
+                          }
+                        }}
                         placeholder={effTp > 0 ? effTp.toFixed(2) : "選填"}
-                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1 text-slate-100"
+                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
                       />
                     </div>
                     <div>
@@ -1357,6 +1472,7 @@ export function LiveRadarPanel({
                       </label>
                       <input
                         type="number"
+                        inputMode="numeric"
                         min={sel.mode === "DAY_TRADE" ? 1000 : 1}
                         step={sel.mode === "DAY_TRADE" ? 1000 : 1}
                         value={customRaw}
@@ -1370,7 +1486,7 @@ export function LiveRadarPanel({
                               : "限1000倍數"
                             : `${defaultShares}股`
                         }
-                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1 text-slate-100"
+                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
                       />
                     </div>
                   </div>

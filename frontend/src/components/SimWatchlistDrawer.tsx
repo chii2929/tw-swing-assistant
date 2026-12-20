@@ -5,11 +5,13 @@ import {
   computeOrderSuggestion,
   estimateNetPnl,
   estimateOrderCost,
+  floorTwTick,
   fmtSignedReturnPct,
   MarketRiskContext,
   suggestShares,
 } from "../paperStore";
 import { isOddLotShares, resolveExecutionQuote } from "../simEngine";
+import { isEtfCode } from "../stockLookup";
 import { recommendBestAction } from "../strategyRecommender";
 import {
   ChartBar,
@@ -22,6 +24,7 @@ import {
 
 interface Props {
   watchlist: WatchStockItem[];
+  radarOrder?: string[];
   hiddenIds: string[];
   onToggleHide: (id: string) => void;
   onRestoreAllHidden: () => void;
@@ -63,6 +66,7 @@ function fmtNtd(val: number): string {
 
 export function SimWatchlistDrawer({
   watchlist,
+  radarOrder = [],
   hiddenIds,
   onToggleHide,
   onRestoreAllHidden,
@@ -95,6 +99,7 @@ export function SimWatchlistDrawer({
   });
   const [query, setQuery] = useState("");
   const [showAll, setShowAll] = useState(false);
+  const [showHiddenList, setShowHiddenList] = useState(false);
 
   useEffect(() => {
     try {
@@ -106,16 +111,30 @@ export function SimWatchlistDrawer({
 
   const hiddenSet = useMemo(() => new Set(hiddenIds), [hiddenIds]);
 
+  const orderedWatchlist = useMemo(() => {
+    if (!radarOrder.length) return watchlist;
+    const rankMap = new Map(radarOrder.map((c, idx) => [c.trim().toUpperCase(), idx]));
+    return [...watchlist].sort((a, b) => {
+      const ra = rankMap.get(a.code.trim().toUpperCase()) ?? 9999;
+      const rb = rankMap.get(b.code.trim().toUpperCase()) ?? 9999;
+      return ra - rb;
+    });
+  }, [watchlist, radarOrder]);
+
   const visibleList = useMemo(() => {
     const q = query.trim().toUpperCase();
-    return watchlist.filter((w) => {
+    return orderedWatchlist.filter((w) => {
       if (hiddenSet.has(w.id)) return false;
       if (!q) return true;
       return w.code.toUpperCase().includes(q) || (w.name || "").toUpperCase().includes(q);
     });
-  }, [watchlist, hiddenSet, query]);
+  }, [orderedWatchlist, hiddenSet, query]);
 
-  const hiddenCount = watchlist.filter((w) => hiddenSet.has(w.id)).length;
+  const hiddenItems = useMemo(
+    () => orderedWatchlist.filter((w) => hiddenSet.has(w.id)),
+    [orderedWatchlist, hiddenSet]
+  );
+  const hiddenCount = hiddenItems.length;
   const displayed = showAll ? visibleList : visibleList.slice(0, 5);
 
   if (watchlist.length === 0) return null;
@@ -138,14 +157,24 @@ export function SimWatchlistDrawer({
 
         <div className="flex items-center gap-1.5 text-[10.5px]">
           {hiddenCount > 0 && (
-            <button
-              type="button"
-              onClick={onRestoreAllHidden}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panelSoft px-2 py-0.5 text-slate-300 hover:text-amber-300"
-            >
-              <RotateCcw className="h-3 w-3" />
-              還原隱藏 ({hiddenCount})
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setShowHiddenList((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-semibold text-amber-300 hover:bg-amber-500/20"
+              >
+                <EyeOff className="h-3 w-3" />
+                已隱藏 ({hiddenCount})
+              </button>
+              <button
+                type="button"
+                onClick={onRestoreAllHidden}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panelSoft px-2 py-0.5 text-slate-300 hover:text-amber-300"
+              >
+                <RotateCcw className="h-3 w-3" />
+                全還原
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -156,6 +185,27 @@ export function SimWatchlistDrawer({
           </button>
         </div>
       </div>
+
+      {/* Individual Hidden Items Restore Strip */}
+      {showHiddenList && hiddenCount > 0 && (
+        <div className="rounded-xl border border-amber-500/30 bg-bgDeep/80 p-2 space-y-1.5 text-[11px]">
+          <div className="text-amber-300 font-semibold">點選代號單獨恢復顯示：</div>
+          <div className="flex flex-wrap gap-1.5">
+            {hiddenItems.map((hw) => (
+              <button
+                key={hw.id}
+                type="button"
+                onClick={() => onToggleHide(hw.id)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panelSoft px-2 py-1 text-slate-200 hover:border-amber-400 hover:text-amber-200"
+              >
+                <Eye className="h-3 w-3 text-amber-400" />
+                <span className="font-bold">{hw.code}</span>
+                <span className="text-slate-400">{hw.lastReport?.name || hw.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {!collapsed && (
         <div className="space-y-2">
@@ -342,20 +392,31 @@ export function SimWatchlistDrawer({
                       </div>
                       <input
                         type="number"
+                        inputMode="decimal"
                         step="0.05"
                         value={wlCustomPrice[w.id] ?? ""}
                         onChange={(e) => onChangeWlPrice(w.id, e.target.value)}
+                        onBlur={() => {
+                          const v = Number(wlCustomPrice[w.id]);
+                          if (v > 0) {
+                            const aligned = floorTwTick(v, isEtfCode(w.code));
+                            if (Math.abs(aligned - v) > 1e-6) {
+                              onChangeWlPrice(w.id, String(aligned));
+                            }
+                          }
+                        }}
                         placeholder={`價 ${effPx > 0 ? effPx.toFixed(2) : "—"}`}
-                        className="w-24 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
+                        className="w-24 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1.5 text-[11px] text-slate-100"
                       />
                       <input
                         type="number"
+                        inputMode="numeric"
                         min={isDt ? 1000 : 1}
                         step={isDt ? 1000 : 1}
                         value={wlCustomQty[w.id] ?? ""}
                         onChange={(e) => onChangeWlQty(w.id, e.target.value)}
                         placeholder={`${defSh}股`}
-                        className="w-20 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
+                        className="w-20 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1.5 text-[11px] text-slate-100"
                       />
                     </div>
 

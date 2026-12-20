@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   CheckCircle2,
+  GripVertical,
   KeyRound,
   Loader2,
   PlusCircle,
@@ -14,6 +15,7 @@ import {
   diagnoseStockOnDemand,
   WatchStockItem,
 } from "../aiDoctor";
+import { useLongPressReorder } from "../hooks/useLongPressReorder";
 import { HoldingSummary } from "../ledger";
 import {
   ceilTwTick,
@@ -40,6 +42,8 @@ interface Props {
   watchlistUpdates?: WatchlistDailyUpdate[];
   newsDigests?: Record<string, StockNewsDigest>;
   regulatoryAlerts?: Record<string, RegulatoryAlert>;
+  radarOrder?: string[];
+  onChangeRadarOrder?: (next: string[]) => void;
   onChangeWatchlist: (next: WatchStockItem[]) => void;
   onSaveKeys: (finmind: string, gemini: string) => void;
   onSimBuy?: (
@@ -64,6 +68,8 @@ export function StockDoctorPanel({
   watchlistUpdates,
   newsDigests,
   regulatoryAlerts,
+  radarOrder = [],
+  onChangeRadarOrder,
   onChangeWatchlist,
   onSaveKeys,
   onSimBuy,
@@ -85,6 +91,41 @@ export function StockDoctorPanel({
     Record<string, "SWING" | "DAY_LONG" | "DAY_SHORT">
   >({});
   const autoRefreshedDateRef = useRef<string>("");
+
+  // Sync display order with LiveRadarPanel (`radarOrder`)
+  const orderedWatchlist = useMemo(() => {
+    if (!radarOrder.length) return watchlist;
+    const rankMap = new Map(radarOrder.map((c, idx) => [c.trim().toUpperCase(), idx]));
+    return [...watchlist].sort((a, b) => {
+      const ra = rankMap.get(a.code.trim().toUpperCase()) ?? 9999;
+      const rb = rankMap.get(b.code.trim().toUpperCase()) ?? 9999;
+      return ra - rb;
+    });
+  }, [watchlist, radarOrder]);
+
+  const reorderDocCodes = (fromCode: string, toCode: string) => {
+    if (!onChangeRadarOrder || fromCode === toCode) return;
+    const baseCodes = Array.from(
+      new Set([
+        ...radarOrder.map((c) => c.trim().toUpperCase()),
+        ...orderedWatchlist.map((w) => w.code.trim().toUpperCase()),
+      ])
+    );
+    const f = fromCode.trim().toUpperCase();
+    const t = toCode.trim().toUpperCase();
+    const fi = baseCodes.indexOf(f);
+    const ti = baseCodes.indexOf(t);
+    if (fi < 0 || ti < 0) return;
+    const next = [...baseCodes];
+    const [moved] = next.splice(fi, 1);
+    next.splice(ti, 0, moved);
+    onChangeRadarOrder(next);
+  };
+
+  const docTouchDrag = useLongPressReorder(
+    onChangeRadarOrder ? reorderDocCodes : undefined,
+    260
+  );
 
   const runDiagnosis = async (target: WatchStockItem, listSnapshot: WatchStockItem[]) => {
     setRunningId(target.id);
@@ -424,21 +465,40 @@ export function StockDoctorPanel({
         </div>
       )}
 
-      {/* Evaluated Watchlist / Holdings Cards */}
-      {watchlist.length > 0 && (
+      {/* Evaluated Watchlist / Holdings Cards (synced with LiveRadar order + mobile long-press drag) */}
+      {orderedWatchlist.length > 0 && (
         <div className="space-y-2.5 pt-1">
-          {watchlist.map((w) => {
+          {orderedWatchlist.map((w) => {
             const rep = w.lastReport;
             const isBusy = runningId === w.id;
             const showChart = openChartId === w.id;
+            const cleanCode = w.code.trim().toUpperCase();
+            const isDragging = docTouchDrag.touchDragCode === cleanCode;
+            const isDragOver =
+              docTouchDrag.touchOverCode === cleanCode &&
+              docTouchDrag.touchDragCode !== cleanCode;
             return (
               <div
                 key={w.id}
-                className="rounded-xl border border-slate-800 bg-panelSoft p-3.5 space-y-2.5 text-xs"
+                data-reorder-doc={cleanCode}
+                className={`rounded-xl border p-3.5 space-y-2.5 text-xs transition ${
+                  isDragging
+                    ? "opacity-60 border-amber-400 bg-amber-500/20 ring-2 ring-amber-400"
+                    : isDragOver
+                    ? "border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/70"
+                    : "border-slate-800 bg-panelSoft"
+                }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300 mr-1.5">
+                <div
+                  {...docTouchDrag.getTouchHandlers(cleanCode, "data-reorder-doc")}
+                  className="flex flex-wrap items-center justify-between gap-2 select-none touch-manipulation"
+                >
+                  <div className="flex flex-wrap items-center gap-1">
+                    <GripVertical
+                      className="h-3.5 w-3.5 text-slate-500 shrink-0 cursor-grab"
+                      aria-label="長按拖曳調整順序（同步盤中盯盤）"
+                    />
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300 mr-1">
                       {w.mode === "HOLDING"
                         ? `持有 ${w.shares}股 @ ${w.avgPrice}`
                         : "自選觀察"}
@@ -495,6 +555,7 @@ export function StockDoctorPanel({
                       onClick={() =>
                         onChangeWatchlist(watchlist.filter((x) => x.id !== w.id))
                       }
+                      title="刪除自選（同步從盤中盯盤移除）"
                       className="rounded-lg p-1.5 text-slate-500 hover:text-red-400"
                     >
                       <Trash2 className="h-3.5 w-3.5" />

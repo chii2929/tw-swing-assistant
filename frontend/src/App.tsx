@@ -2542,9 +2542,36 @@ export default function App() {
               watchlistUpdates={snap.watchlist_updates}
               newsDigests={snap.news_digests}
               regulatoryAlerts={snap.regulatory_alerts}
-              onChangeWatchlist={(next: WatchStockItem[]) =>
-                updatePaper({ ...paper, watchlist: next })
+              radarOrder={paper.radarOrder ?? []}
+              onChangeRadarOrder={(nextOrder) =>
+                void updatePaper({ ...paperRef.current, radarOrder: nextOrder })
               }
+              onChangeWatchlist={(next: WatchStockItem[]) => {
+                const prevCodes = new Set(
+                  (paperRef.current.watchlist ?? []).map((w) => w.code.trim().toUpperCase())
+                );
+                const nextCodes = new Set(next.map((w) => w.code.trim().toUpperCase()));
+                const removedCodes = Array.from(prevCodes).filter((c) => !nextCodes.has(c));
+                const addedCodes = Array.from(nextCodes).filter((c) => !prevCodes.has(c));
+
+                const nextOrder = (paperRef.current.radarOrder ?? []).filter(
+                  (c) => !removedCodes.includes(c.trim().toUpperCase())
+                );
+                const hiddenSet = new Set(
+                  (paperRef.current.radarHiddenCodes ?? []).map((c) => c.trim().toUpperCase())
+                );
+                // Deleted in 今日決策 -> also hide from 盤中盯盤 immediately
+                removedCodes.forEach((c) => hiddenSet.add(c));
+                // Newly added -> ensure visible in 盤中盯盤
+                addedCodes.forEach((c) => hiddenSet.delete(c));
+
+                void updatePaper({
+                  ...paperRef.current,
+                  watchlist: next,
+                  radarOrder: nextOrder,
+                  radarHiddenCodes: Array.from(hiddenSet),
+                });
+              }}
               onSaveKeys={(fm, gm) =>
                 updatePaper({ ...paper, finmindToken: fm, geminiApiKey: gm })
               }
@@ -3210,8 +3237,19 @@ export default function App() {
                   ...paperRef.current,
                   radarHiddenCodes: [...curHidden, clean],
                 });
-                notify(`已從盤中盯盤移除 ${clean}（可隨時點「還原隱藏」恢復）`);
+                notify(`已於盤中盯盤暫時隱藏 ${clean}（自選與持倉不受影響，可隨時點「已隱藏」還原）`);
               }
+            }}
+            onUnhideRadarCode={(codeToRestore) => {
+              const clean = codeToRestore.trim().toUpperCase();
+              const nextHidden = (paperRef.current.radarHiddenCodes ?? []).filter(
+                (c) => c.trim().toUpperCase() !== clean
+              );
+              void updatePaper({
+                ...paperRef.current,
+                radarHiddenCodes: nextHidden,
+              });
+              notify(`已還原顯示 ${clean} 至盤中盯盤！`);
             }}
             onResetRadarCustom={() => {
               void updatePaper({
@@ -3289,6 +3327,7 @@ export default function App() {
             }}
             oddLotPrices={snap.odd_lot_prices}
             regulatoryAlerts={snap.regulatory_alerts}
+            radarOrder={paper.radarOrder ?? []}
             hiddenWatchlistIds={paper.hiddenWatchlistIds ?? []}
             onChangeHiddenWatchlistIds={(ids) =>
               void updatePaper({ ...paper, hiddenWatchlistIds: ids })
@@ -4128,7 +4167,7 @@ export default function App() {
               <button
                 key={item.key}
                 onClick={() => switchTab(item.key as TabKey)}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 text-[10px] sm:text-[11px] font-medium transition ${
+                className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[9.5px] sm:text-[11px] font-medium transition touch-manipulation ${
                   item.alert
                     ? "text-red-400 font-bold animate-pulse"
                     : active
@@ -4136,8 +4175,8 @@ export default function App() {
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
-                <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
-                <span className="truncate max-w-full px-0.5">{item.label}</span>
+                <Icon className="h-4 w-4 sm:h-5 sm:w-5 shrink-0" />
+                <span className="truncate max-w-full leading-tight">{item.label}</span>
               </button>
             );
           })}

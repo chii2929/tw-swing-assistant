@@ -1,4 +1,4 @@
-const CACHE_NAME = "tw-swing-pwa-v8";
+const CACHE_NAME = "tw-swing-pwa-v9";
 const SHELL_ASSETS = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", (event) => {
@@ -20,18 +20,20 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
-  // Network-first for HTML navigation & snapshot.json so daily updates apply immediately
-  if (req.mode === "navigate" || req.url.includes("snapshot.json")) {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
+  const url = new URL(req.url);
+  // Only cache same-origin app assets; never intercept cross-origin APIs
+  if (url.origin !== self.location.origin) return;
+
+  // Network-first for HTML, JS, CSS & snapshot.json so GitHub Pages updates apply immediately!
+  event.respondWith(
+    fetch(req, { cache: "no-cache" })
+      .then((res) => {
+        if (res && res.ok) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, clone));
-          return res;
-        })
-        .catch(() => caches.match(req))
-    );
-    return;
-  }
-  event.respondWith(caches.match(req).then((cached) => cached || fetch(req)));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
+  );
 });
