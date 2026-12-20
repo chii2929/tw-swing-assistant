@@ -18,6 +18,49 @@
   </head>
   <body class="bg-bgDeep text-slate-100 antialiased selection:bg-red-500/30">
     <div id="root"></div>
+    <script>
+      (function () {
+        function healStaleCache() {
+          try {
+            var now = Date.now();
+            var last = Number(sessionStorage.getItem("pwa_auto_heal_at") || "0");
+            if (now - last < 30000) return;
+            sessionStorage.setItem("pwa_auto_heal_at", String(now));
+            var tasks = [];
+            if ("serviceWorker" in navigator) {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                })
+              );
+            }
+            if ("caches" in window) {
+              tasks.push(
+                caches.keys().then(function (keys) {
+                  return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+                })
+              );
+            }
+            Promise.all(tasks).finally(function () {
+              window.location.reload();
+            });
+          } catch (e) {
+            window.location.reload();
+          }
+        }
+        window.addEventListener(
+          "error",
+          function (ev) {
+            var t = ev && ev.target;
+            if (t && (t.tagName === "SCRIPT" || t.tagName === "LINK")) {
+              var src = t.src || t.href || "";
+              if (src.indexOf("/assets/") !== -1) healStaleCache();
+            }
+          },
+          true
+        );
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
