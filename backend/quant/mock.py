@@ -93,6 +93,8 @@ class MockUniverse:
     dispositions: set[str] = field(default_factory=set)
     news_scenarios: dict[str, str] = field(default_factory=dict)
     global_market: GlobalMarketInput = field(default_factory=make_mock_global_market)
+    whale_holdings: dict[str, pd.DataFrame] = field(default_factory=dict)
+    odd_lot_prices: dict[str, dict] = field(default_factory=dict)
 
 
 def make_universe(seed: int = 42, n_random: int = 30, n_planted: int = 3) -> MockUniverse:
@@ -193,9 +195,11 @@ def make_backtest_universe(n: int = 160, seed: int = 7) -> MockUniverse:
         # Stagnant 8 days (<3%) -> TIME_STOP
         ("3105", "華信金控", "金融", 125, [0.002] * 9, 85.0),
         # Current-day fresh candidate on last bar (n - 1)
-        ("3000", "晶創光電", "半導體", n - 1, [], 100.0),
-        ("3001", "宇軒科技", "電子零組件", n - 1, [], 120.0),
-        ("3002", "宏達電控", "半導體", n - 1, [], 140.0),
+        ("3000", "晶創光電", "半導體業", n - 1, [], 100.0),
+        ("3001", "宇軒科技", "電子零組件業", n - 1, [], 120.0),
+        ("3002", "宏達電控", "半導體業", n - 1, [], 140.0),
+        ("6690", "安碁資訊", "資訊服務業", n - 1, [], 185.0),
+        ("6446", "藥華藥", "生技醫療業", 118, [0.03, 0.04, 0.03, -0.02], 520.0),
     ]
     for code, name, sec, sig_i, post, base in waves:
         u.prices[code], u.inst[code] = make_wave_stock(n, sig_i, post, base=base)
@@ -204,4 +208,20 @@ def make_backtest_universe(n: int = 160, seed: int = 7) -> MockUniverse:
         u.names[code] = name
     u.news_scenarios["3001"] = "one_off_gain"
     u.dispositions.add("3002")
+
+    # Deterministic synthetic weekly whale holdings (>=400 & >=1000 lots) & EOD odd-lot prices
+    from .whale_backtest import make_synthetic_whale_frame
+
+    for idx_w, (code, df_c) in enumerate(u.prices.items()):
+        u.whale_holdings[code] = make_synthetic_whale_frame(df_c, u.inst.get(code), seed=seed * 100 + idx_w)
+        last_close = float(df_c["close"].iloc[-1])
+        odd_px = round(last_close + (0.5 if last_close >= 100 else 0.1), 2)
+        u.odd_lot_prices[code] = {
+            "price": odd_px,
+            "bid": round(max(0.01, odd_px - 0.5), 2),
+            "ask": odd_px,
+            "volume": 12500,
+            "time": str(df_c.index[-1].date()),
+            "source": "FINMIND_ODD_EOD",
+        }
     return u

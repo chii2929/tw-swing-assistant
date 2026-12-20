@@ -24,7 +24,9 @@ from .montecarlo import run_monte_carlo
 from .news import make_mock_news, summarize_stock_news
 from .pipeline import DailyJobOutput, run_daily_job
 from .screener import scan_surge_radar
+from .sector_taxonomy import build_sector_explorer
 from .stats import compute_curve_stats, compute_trade_stats
+from .whale_backtest import build_whale_radar, run_whale_ab_backtest
 
 DISCLAIMER = "本系統僅供個人量化研究與決策輔助，不構成任何投資建議，亦不自動執行券商下單。"
 
@@ -452,6 +454,29 @@ def build_snapshot(
             mock_items = make_mock_news(c, nm, daily.trade_date, scenario=sc)
             final_news_digests[c] = summarize_stock_news(c, nm, mock_items)
 
+    whale_radar = build_whale_radar(u, top_n=25)
+    whale_ab_report = (
+        run_whale_ab_backtest(
+            u,
+            cfg,
+            data_source="TDCC 集保股權分散表 (≥400張 & ≥1,000張)" if getattr(u, "whale_holdings", None) else "模擬資料",
+        )
+        if getattr(u, "whale_holdings", None)
+        else None
+    )
+    sector_explorer = build_sector_explorer(u, cfg)
+    odd_lot_prices = getattr(u, "odd_lot_prices", None) or {}
+
+    # Ensure charts include whale_radar & top sector_explorer stocks for instant K-line expansion
+    for item in whale_radar[:15]:
+        c_code = item["code"]
+        if c_code not in charts and c_code in u.prices:
+            charts[c_code] = _df_chart_bars(u.prices[c_code], tail=60)
+    for item in sector_explorer["stocks"][:40]:
+        c_code = item["code"]
+        if c_code not in charts and c_code in u.prices:
+            charts[c_code] = _df_chart_bars(u.prices[c_code], tail=60)
+
     return {
         "meta": {
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -493,6 +518,10 @@ def build_snapshot(
         },
         "paper_journal": build_paper_journal_payload(conn, cfg),
         "stock_directory": directory,
+        "odd_lot_prices": odd_lot_prices,
+        "whale_radar": whale_radar,
+        "whale_ab_report": whale_ab_report,
+        "sector_explorer": sector_explorer,
         "charts": charts,
         "intraday_charts": intraday_charts,
     }

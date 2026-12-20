@@ -114,6 +114,59 @@ async function fetchYahoo5m(code) {
   return null;
 }
 
+function parseTwseFirstPrice(raw) {
+  if (!raw || typeof raw !== "string") return 0;
+  const first = raw.split("_").find((p) => p && p !== "-" && Number(p) > 0);
+  return first ? Number(Number(first).toFixed(2)) : 0;
+}
+
+async function fetchTwseOddLots(codes) {
+  const out = {};
+  if (!codes.length) return out;
+  const channels = [];
+  for (const c of codes) {
+    channels.push(`tse_${c}.tw`);
+    channels.push(`otc_${c}.tw`);
+  }
+  const url = `https://mis.twse.com.tw/stock/api/getOddInfo.jsp?ex_ch=${encodeURIComponent(channels.join("|"))}&json=1&delay=0`;
+  try {
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0",
+        Referer: "https://mis.twse.com.tw/stock/odd.jsp",
+      },
+      cf: { cacheTtl: 10 },
+    });
+    if (!res.ok) return out;
+    const json = await res.json();
+    const list = Array.isArray(json?.msgArray) ? json.msgArray : [];
+    for (const row of list) {
+      const code = String(row?.c || "").trim().toUpperCase();
+      if (!code) continue;
+      const lastPx = row?.z && row.z !== "-" ? Number(row.z) : 0;
+      const bestBid = parseTwseFirstPrice(row?.b);
+      const bestAsk = parseTwseFirstPrice(row?.a);
+      const refPx = row?.y && row.y !== "-" ? Number(row.y) : 0;
+      const vol = row?.v && row.v !== "-" ? Math.round(Number(row.v)) : 0;
+      const price = lastPx > 0 ? lastPx : bestBid > 0 && bestAsk > 0 ? Number(((bestBid + bestAsk) / 2).toFixed(2)) : bestBid || bestAsk;
+      if (price > 0) {
+        out[code] = {
+          price: Number(price.toFixed(2)),
+          bid: bestBid > 0 ? bestBid : Number(price.toFixed(2)),
+          ask: bestAsk > 0 ? bestAsk : Number(price.toFixed(2)),
+          prev_close: refPx > 0 ? Number(refPx.toFixed(2)) : 0,
+          volume: vol,
+          time: String(row?.t || ""),
+          source: "TWSE_ODD_LIVE",
+        };
+      }
+    }
+  } catch {
+    // Gracefully ignore if TWSE MIS is unreachable or outside session
+  }
+  return out;
+}
+
 export default {
   async fetch(request) {
     if (request.method === "OPTIONS") {
@@ -132,17 +185,25 @@ export default {
 
     if (!codes.length) {
       return new Response(
-        JSON.stringify({ ok: true, hint: "Pass ?codes=2330,00631L to fetch live 5m Taiwan quotes" }),
+        JSON.stringify({ ok: true, hint: "Pass ?codes=2330,00631L to fetch live 5m Taiwan quotes + odd-lot prices" }),
         { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
       );
     }
 
-    const settled = await Promise.all(codes.map((c) => fetchYahoo5m(c)));
+    const [settled, oddLotMap] = await Promise.all([
+      Promise.all(codes.map((c) => fetchYahoo5m(c))),
+      fetchTwseOddLots(codes),
+    ]);
     const items = {};
     for (const it of settled) {
-      if (it) items[it.code] = it;
+      if (it) {
+        if (oddLotMap[it.code]) {
+          it.odd_lot = oddLotMap[it.code];
+        }
+        items[it.code] = it;
+      }
     }
-    return new Response(JSON.stringify({ items }), {
+    return new Response(JSON.stringify({ items, odd_lots: oddLotMap }), {
       headers: { ...CORS_HEADERS, "Content-Type": "application/json", "Cache-Control": "no-store" },
     });
   },

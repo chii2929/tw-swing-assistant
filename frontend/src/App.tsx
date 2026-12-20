@@ -10,6 +10,7 @@ import {
   Cloud,
   Download,
   Eye,
+  Layers,
   PieChart,
   PlusCircle,
   Radio,
@@ -39,6 +40,7 @@ import { KLineChart } from "./components/KLineChart";
 import { LedgerPanel } from "./components/LedgerPanel";
 import { LiveRadarPanel } from "./components/LiveRadarPanel";
 import { NewsDigestBox } from "./components/NewsDigestBox";
+import { SectorExplorerPanel } from "./components/SectorExplorerPanel";
 import { StockDoctorPanel } from "./components/StockDoctorPanel";
 import { fetchLatestBarsForCode, WatchStockItem } from "./aiDoctor";
 import {
@@ -96,6 +98,7 @@ import {
   savePaperPortfolio,
   suggestShares,
 } from "./paperStore";
+import { reconcileAllPendingOrders } from "./simEngine";
 import {
   AiDayTradeSimState,
   AppSimPortfolio,
@@ -114,7 +117,7 @@ import {
   Verdict,
 } from "./types";
 
-type TabKey = "decision" | "live" | "forward" | "journal" | "eval";
+type TabKey = "decision" | "live" | "sectors" | "forward" | "journal" | "eval";
 
 const STAGE_LABELS: Record<string, string> = {
   universe: "全市場標的",
@@ -180,6 +183,7 @@ export default function App() {
   const scrollPositionsRef = useRef<Record<TabKey, number>>({
     decision: 0,
     live: 0,
+    sectors: 0,
     forward: 0,
     journal: 0,
     eval: 0,
@@ -409,7 +413,15 @@ export default function App() {
     if (!curSim || !(curSim.pendingOrders ?? []).some((o) => o.status === "PENDING")) return;
     const mergedDaily = { ...snap.charts, ...liveCharts };
     const mergedIntra = { ...(snap.intraday_charts ?? {}), ...liveIntraCharts };
-    const { nextSim, filledEvents } = reconcilePendingOrders(curSim, mergedDaily, mergedIntra);
+    const sessNow = getTaiwanMarketSession();
+    const { nextSim, filledEvents } = reconcileAllPendingOrders(
+      curSim,
+      mergedDaily,
+      mergedIntra,
+      snap?.odd_lot_prices ?? {},
+      sessNow.todayTw,
+      sessNow.isIntraday
+    );
     if (nextSim !== curSim) {
       void updatePaper({ ...paperRef.current, appSim: nextSim }).then(() => {
         if (filledEvents.length > 0) {
@@ -1104,7 +1116,15 @@ export default function App() {
       // 1. Reconcile any user PENDING next-day orders if target trading day has arrived
       const latestSim = paperRef.current.appSim;
       if (latestSim) {
-        const { nextSim, filledEvents } = reconcilePendingOrders(latestSim, nextDaily, nextIntra);
+        const sessRec = getTaiwanMarketSession();
+        const { nextSim, filledEvents } = reconcileAllPendingOrders(
+          latestSim,
+          nextDaily,
+          nextIntra,
+          snap?.odd_lot_prices ?? {},
+          sessRec.todayTw,
+          sessRec.isIntraday
+        );
         if (nextSim !== latestSim) {
           await updatePaper({ ...paperRef.current, appSim: nextSim });
           if (filledEvents.length > 0) {
@@ -3159,6 +3179,7 @@ export default function App() {
             stockDirectory={snap.stock_directory}
             newsDigests={snap.news_digests}
             regulatoryAlerts={snap.regulatory_alerts}
+            oddLotPrices={snap.odd_lot_prices}
             onToggleAutoRefresh={() => setAutoRefreshEnabled((v) => !v)}
             onManualRefreshNow={() => {
               setSecondsUntilRefresh(300);
@@ -3216,6 +3237,20 @@ export default function App() {
           />
         )}
 
+        {/* ================= TAB SECTORS: 產業／主題分類篩選 ＆ 大戶籌碼回測 ================= */}
+        {tab === "sectors" && (
+          <SectorExplorerPanel
+            sectorExplorer={snap.sector_explorer}
+            whaleRadar={snap.whale_radar}
+            whaleAbReport={snap.whale_ab_report}
+            charts={{ ...snap.charts, ...liveCharts }}
+            onAddToWatchlist={handleAddToWatchlistOnly}
+            onQuickSimOrder={(od) => {
+              void placeUnifiedSimOrder(od);
+            }}
+          />
+        )}
+
         {/* ================= TAB 3: 雙軌模擬操盤艙（AI 全自動模擬 vs 我的手動模擬） ================= */}
         {tab === "forward" && (
           <AppSimPanel
@@ -3237,7 +3272,73 @@ export default function App() {
             finmindToken={paper.finmindToken}
             allocationMode={settings.allocationMode ?? "AI_AUTO"}
             appSim={paper.appSim}
-            onChangeSim={(nextSim) => updatePaper({ ...paper, appSim: nextSim })}
+            onChangeSim={(nextSim) => {
+              const accId = nextSim.accountId ?? paper.activeSimAccountId ?? "default";
+              const curList = paper.simAccounts && paper.simAccounts.length > 0
+                ? paper.simAccounts
+                : [{ ...nextSim, accountId: accId, accountName: nextSim.accountName ?? "主模擬倉" }];
+              const updatedList = curList.some((a) => (a.accountId ?? "default") === accId)
+                ? curList.map((a) => ((a.accountId ?? "default") === accId ? { ...nextSim, accountId: accId } : a))
+                : [...curList, { ...nextSim, accountId: accId }];
+              void updatePaper({
+                ...paper,
+                appSim: { ...nextSim, accountId: accId },
+                simAccounts: updatedList,
+                activeSimAccountId: accId,
+              });
+            }}
+            oddLotPrices={snap.odd_lot_prices}
+            regulatoryAlerts={snap.regulatory_alerts}
+            hiddenWatchlistIds={paper.hiddenWatchlistIds ?? []}
+            onChangeHiddenWatchlistIds={(ids) =>
+              void updatePaper({ ...paper, hiddenWatchlistIds: ids })
+            }
+            simAccounts={
+              paper.simAccounts && paper.simAccounts.length > 0
+                ? paper.simAccounts
+                : paper.appSim
+                ? [{ ...paper.appSim, accountId: paper.appSim.accountId ?? "default", accountName: paper.appSim.accountName ?? "主模擬倉" }]
+                : []
+            }
+            activeSimAccountId={paper.activeSimAccountId ?? paper.appSim?.accountId ?? "default"}
+            onSelectSimAccount={(accId) => {
+              const target = (paper.simAccounts ?? []).find((a) => (a.accountId ?? "default") === accId);
+              if (target) {
+                void updatePaper({ ...paper, appSim: target, activeSimAccountId: accId });
+                notify(`已切換模擬帳本：${target.accountName ?? "主模擬倉"}`);
+              }
+            }}
+            onCreateSimAccount={(name, capital) => {
+              const newId = `acc-${Date.now()}`;
+              const newAcc: AppSimPortfolio = {
+                accountId: newId,
+                accountName: name,
+                inceptionDate: snap.meta.trade_date,
+                initialCapital: capital,
+                cash: capital,
+                shares006208: 0,
+                avg006208: 0,
+                shares00631L: 0,
+                avg00631L: 0,
+                stockPositions: [],
+                pendingOrders: [],
+                closedTrades: [],
+                logs: [`${snap.meta.trade_date} 建立獨立模擬帳本「${name}」（初始本金 NT$${capital.toLocaleString()}）`],
+              };
+              const baseList =
+                paper.simAccounts && paper.simAccounts.length > 0
+                  ? paper.simAccounts
+                  : paper.appSim
+                  ? [{ ...paper.appSim, accountId: "default", accountName: "主模擬倉" }]
+                  : [];
+              void updatePaper({
+                ...paper,
+                appSim: newAcc,
+                simAccounts: [...baseList, newAcc],
+                activeSimAccountId: newId,
+              });
+              notify(`已建立並切換至新模擬帳本「${name}」`);
+            }}
             aiCapitalTopUp={paper.aiCapitalTopUp ?? 0}
             onChangeAiCapitalTopUp={(nextTopUp) =>
               updatePaper({ ...paper, aiCapitalTopUp: nextTopUp })
@@ -3988,9 +4089,9 @@ export default function App() {
         </button>
       )}
 
-      {/* 5-Tab Clean Bottom Navigation (ETF & Real Ledger merged, zero overlap with Simulation!) */}
+      {/* 6-Tab Clean Bottom Navigation */}
       <nav className="fixed bottom-0 left-0 right-0 z-40 border-t border-slate-800 bg-bgDeep/95 backdrop-blur nav-safe">
-        <div className="mx-auto grid max-w-2xl grid-cols-5 px-1 py-1.5">
+        <div className="mx-auto grid max-w-2xl grid-cols-6 px-1 py-1.5">
           {[
             { key: "decision", label: "今日決策", icon: CheckCircle2 },
             {
@@ -3998,6 +4099,11 @@ export default function App() {
               label: stopAlerts.length > 0 ? `盯盤(${stopAlerts.length}!)` : "盤中盯盤",
               icon: Radio,
               alert: stopAlerts.length > 0,
+            },
+            {
+              key: "sectors",
+              label: "分類＆大戶",
+              icon: Layers,
             },
             {
               key: "forward",

@@ -120,6 +120,9 @@ export interface TradeRecord {
   note?: string;
   trade_mode?: TradeMode;
   side?: TradeSide;
+  is_odd_lot?: boolean;
+  strategy_tag?: string;
+  mistake_tag?: string;
 }
 
 export interface TradeStats {
@@ -381,6 +384,151 @@ export interface Snapshot {
   charts: Record<string, ChartBar[]>;
   intraday_charts?: Record<string, IntradayBar[]>;
   stock_directory?: Record<string, string[]>;
+  odd_lot_prices?: Record<string, OddLotQuote>;
+  whale_radar?: WhaleRadarItem[];
+  whale_ab_report?: WhaleABReport;
+  sector_explorer?: SectorExplorerPayload;
+}
+
+export interface OddLotQuote {
+  price: number;
+  bid: number;
+  ask: number;
+  volume: number;
+  time?: string;
+  source: "TWSE_ODD_LIVE" | "FINMIND_ODD_EOD" | "ESTIMATED_SPREAD";
+}
+
+export interface BrokerFeeConfig {
+  discount: number; // e.g. 0.28 for Cathay 2.8折
+  minFeeBoard: number; // e.g. 1 or 20 for whole lots
+  minFeeOdd: number; // e.g. 1 for odd lots
+  enableSlippage: boolean;
+  slippageTicks: number; // 0..2 ticks
+}
+
+export interface BestActionRecommendation {
+  bias: "BULLISH" | "BEARISH" | "NEUTRAL";
+  biasLabel: string;
+  bestAction: "SWING_LONG" | "DAY_LONG" | "DAY_SHORT" | "INVERSE_HEDGE" | "WAIT";
+  actionLabel: string;
+  score: number; // 0..100
+  tone: "buy" | "warn" | "sell" | "neutral";
+  recommendedMode: TradeMode;
+  recommendedSide: TradeSide;
+  reason: string;
+  scores: {
+    swingLong: number;
+    dayLong: number;
+    dayShort: number;
+  };
+}
+
+export interface SettlementEntry {
+  id: string;
+  tradeDate: string;
+  settleDate: string; // T+2 trading day
+  code: string;
+  name: string;
+  direction: "PAY" | "RECEIVE";
+  amount: number;
+  detail: string;
+  settled?: boolean;
+}
+
+export interface SimEquityPoint {
+  date: string;
+  equity: number;
+  cash: number;
+  marketValue: number;
+  drawdown: number;
+  benchmarkClose?: number;
+}
+
+export interface DividendCreditRecord {
+  id: string;
+  exDate: string;
+  code: string;
+  name: string;
+  shares: number;
+  cashPerShare: number;
+  totalCash: number;
+}
+
+export interface WhaleRadarItem {
+  code: string;
+  name: string;
+  industry: string;
+  close: number;
+  day_ret: number;
+  whale_pct_400: number;
+  whale_delta_1w: number;
+  whale_delta_4w: number;
+  whale_pct_1000?: number;
+  whale_delta_1w_1000?: number;
+  consec_up_weeks: number;
+  latest_date: string;
+  ma20: number | null;
+  volume: number;
+  vol_ratio?: number;
+}
+
+export interface WhaleABVariantStats {
+  label: string;
+  total_return: number;
+  cagr: number;
+  max_drawdown: number;
+  sharpe: number;
+  win_rate: number;
+  profit_factor: number;
+  total_trades: number;
+  avg_r: number;
+  final_equity: number;
+}
+
+export interface WhaleABReport {
+  as_of: string;
+  tier_label: string;
+  baseline: WhaleABVariantStats;
+  hard_filter: WhaleABVariantStats;
+  weighted_rank: WhaleABVariantStats;
+  verdict: "IMPROVED" | "MIXED" | "NO_GAIN";
+  summary: string;
+  data_source: string;
+}
+
+export interface SectorStockItem {
+  code: string;
+  name: string;
+  industry: string;
+  themes: string[];
+  close: number;
+  day_ret: number;
+  volume: number;
+  vol_ratio: number;
+  inst_net_5d: number;
+  whale_delta_1w: number | null;
+  ma20: number | null;
+  ma60: number | null;
+  atr14: number;
+  bias: "BULLISH" | "BEARISH" | "NEUTRAL";
+  best_action: string;
+  reason: string;
+}
+
+export interface SectorSummary {
+  id: string;
+  label: string;
+  kind: "THEME" | "INDUSTRY";
+  count: number;
+  avg_ret: number;
+  bullish_count: number;
+  bearish_count: number;
+}
+
+export interface SectorExplorerPayload {
+  sectors: SectorSummary[];
+  stocks: SectorStockItem[];
 }
 
 export interface PositionLot {
@@ -416,6 +564,10 @@ export interface LocalPaperPosition {
   lots?: PositionLot[];
 }
 
+export type PendingOrderIntent = "OPEN" | "REDUCE" | "CLOSE" | "STOP_LOSS" | "TAKE_PROFIT";
+export type PendingOrderPriceType = "LIMIT" | "MARKET" | "STOP_TRIGGER";
+export type PendingOrderTif = "ROD" | "GTC";
+
 export interface SimPendingOrder {
   id: string;
   createdAt: string;
@@ -425,6 +577,12 @@ export interface SimPendingOrder {
   industry: string;
   tradeMode: TradeMode;
   side: TradeSide;
+  orderIntent?: PendingOrderIntent; // default "OPEN"
+  positionId?: string; // linked position for REDUCE / CLOSE / STOP_LOSS / TAKE_PROFIT
+  ocoGroupId?: string; // linked OCO pair (STOP_LOSS + TAKE_PROFIT)
+  priceType?: PendingOrderPriceType; // default "LIMIT"
+  tif?: PendingOrderTif; // default "ROD"
+  isOddLot?: boolean;
   limitPrice: number;
   stopPrice: number;
   takeProfitPrice?: number;
@@ -454,6 +612,8 @@ export interface StopLossAlertEvent {
 export type AllocationMode = "AI_AUTO" | "CUSTOM";
 
 export interface AppSimPortfolio {
+  accountId?: string;
+  accountName?: string;
   inceptionDate: string;
   initialCapital: number;
   cash: number;
@@ -465,6 +625,10 @@ export interface AppSimPortfolio {
   pendingOrders?: SimPendingOrder[];
   closedTrades: TradeRecord[];
   logs: string[];
+  feeConfig?: BrokerFeeConfig;
+  equityHistory?: SimEquityPoint[];
+  settlementQueue?: SettlementEntry[];
+  dividendCredits?: DividendCreditRecord[];
 }
 
 export interface AiDayTradeSimState {

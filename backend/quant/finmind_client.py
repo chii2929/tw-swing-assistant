@@ -40,6 +40,7 @@ PRIORITY_SWING_CODES = [
     "4938", "4958", "6239", "6285", "3044", "2368", "2383", "6274", "8046", "3189",
     "2449", "3702", "2347", "2324", "2353", "2409", "3481", "6176", "8069", "3529",
     "6446", "6472", "1795", "4743", "6505", "2886", "2884", "2885", "2892", "5880",
+    "6690", "3029", "6214", "2453",
 ]
 
 
@@ -59,6 +60,8 @@ class LiveUniverse:
     ex_div_soon: set[str] = field(default_factory=set)
     news_scenarios: dict[str, str] = field(default_factory=dict)
     global_market: GlobalMarketInput = field(default_factory=GlobalMarketInput)
+    whale_holdings: dict[str, pd.DataFrame] = field(default_factory=dict)
+    odd_lot_prices: dict[str, dict] = field(default_factory=dict)
 
 
 def finmind_get(
@@ -539,6 +542,47 @@ def fetch_live_universe(
         dispositions=disp_codes,
         global_market=fetch_yahoo_global_market(),
     )
+    # Fetch weekly TDCC big-shareholder holdings (>=400 & >=1000 lots) & EOD odd-lot prices
+    # for top liquid stocks (capped to respect FinMind free-tier rate limits).
+    try:
+        from .whale_backtest import build_whale_holding_frame
+
+        whale_start = (date.today() - timedelta(days=400)).isoformat()
+        odd_start = (date.today() - timedelta(days=10)).isoformat()
+        top_codes = list(u.prices.keys())[:35]
+        with httpx.Client(timeout=20.0) as extra_http:
+            for c in top_codes:
+                df_c = u.prices[c]
+                raw_w = finmind_get(
+                    "TaiwanStockHoldingSharesPer",
+                    start_date=whale_start,
+                    data_id=c,
+                    token=token,
+                    client=extra_http,
+                )
+                if not raw_w.empty:
+                    u.whale_holdings[c] = build_whale_holding_frame(raw_w, df_c.index)
+                raw_odd = finmind_get(
+                    "TaiwanStockPriceOdd",
+                    start_date=odd_start,
+                    data_id=c,
+                    token=token,
+                    client=extra_http,
+                )
+                if not raw_odd.empty and "close" in raw_odd.columns:
+                    last_odd = raw_odd.sort_values("date").iloc[-1]
+                    odd_px = float(last_odd.get("close") or 0)
+                    if odd_px > 0:
+                        u.odd_lot_prices[c] = {
+                            "price": round(odd_px, 2),
+                            "bid": round(odd_px, 2),
+                            "ask": round(odd_px, 2),
+                            "volume": int(last_odd.get("Trading_Volume") or 0),
+                            "time": str(last_odd.get("date") or ""),
+                            "source": "FINMIND_ODD_EOD",
+                        }
+    except Exception:
+        pass
     if include_intraday:
         overlay_intraday_yahoo_bars(u)
     return u

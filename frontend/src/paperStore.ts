@@ -48,7 +48,10 @@ export interface PaperPortfolioData {
   settings?: UserBudgetSettings;
   ledger?: import("./ledger").LedgerEntry[];
   watchlist?: import("./aiDoctor").WatchStockItem[];
+  hiddenWatchlistIds?: string[];
   appSim?: AppSimPortfolio;
+  simAccounts?: AppSimPortfolio[];
+  activeSimAccountId?: string;
   aiDayTradeSim?: AiDayTradeSimState;
   aiCapitalTopUp?: number;
   radarOrder?: string[];

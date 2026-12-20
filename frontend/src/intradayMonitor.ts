@@ -24,6 +24,7 @@ export interface IntradayQuoteSnapshot {
   volume: number;
   vwap: number;
   bars5m: IntradayBar[];
+  oddLot?: import("./types").OddLotQuote;
 }
 
 export interface AiIntradaySimItem {
@@ -166,6 +167,15 @@ export async function fetchSilentIntradayBatch(
             volume: number;
             vwap: number;
             bars_5m: IntradayBar[];
+            odd_lot?: {
+              price: number;
+              bid: number;
+              ask: number;
+              prev_close?: number;
+              volume?: number;
+              time?: string;
+              source?: "TWSE_ODD_LIVE" | "FINMIND_ODD_EOD" | "ESTIMATED_SPREAD";
+            };
           };
           const bars5m =
             it.bars_5m && it.bars_5m.length > 0
@@ -185,6 +195,16 @@ export async function fetchSilentIntradayBatch(
             volume: it.volume,
             vwap: it.vwap,
             bars5m,
+            oddLot: it.odd_lot
+              ? {
+                  price: it.odd_lot.price,
+                  bid: it.odd_lot.bid,
+                  ask: it.odd_lot.ask,
+                  volume: it.odd_lot.volume ?? 0,
+                  time: it.odd_lot.time,
+                  source: it.odd_lot.source ?? "TWSE_ODD_LIVE",
+                }
+              : undefined,
           };
         });
       }

@@ -34,6 +34,17 @@ import {
   mergeIntoSimPositions,
   suggestShares,
 } from "../paperStore";
+import {
+  buildExitPendingOrder,
+  buildOcoExitOrders,
+  calcBrokerFee,
+  checkPreTradeRisk,
+  DEFAULT_FEE_CONFIG,
+  getLockedSharesForPosition,
+  isOddLotShares,
+  recordDailyEquityPoint,
+  resolveExecutionQuote,
+} from "../simEngine";
 import { isEtfCode, isInverseEtf, lookupStockAsync, lookupStockSync } from "../stockLookup";
 import {
   AiDayTradeSimState,
@@ -44,12 +55,17 @@ import {
   ForwardLive,
   IntradayBar,
   LocalPaperPosition,
+  OddLotQuote,
+  RegulatoryAlert,
   SimPendingOrder,
   SurgeRadarItem,
   TradeMode,
   TradeSide,
 } from "../types";
 import { KLineChart } from "./KLineChart";
+import { ReplayGymPanel } from "./ReplayGymPanel";
+import { SimAnalyticsPanel } from "./SimAnalyticsPanel";
+import { SimWatchlistDrawer } from "./SimWatchlistDrawer";
 
 interface Props {
   tradeDate: string;
@@ -77,6 +93,14 @@ interface Props {
   onChangeAiDayTradeSim?: (next: AiDayTradeSimState) => void;
   onRunAiDayTradeScan?: () => void;
   runningAiDayTrade?: boolean;
+  oddLotPrices?: Record<string, OddLotQuote>;
+  regulatoryAlerts?: Record<string, RegulatoryAlert>;
+  hiddenWatchlistIds?: string[];
+  onChangeHiddenWatchlistIds?: (ids: string[]) => void;
+  simAccounts?: AppSimPortfolio[];
+  activeSimAccountId?: string;
+  onSelectSimAccount?: (accountId: string) => void;
+  onCreateSimAccount?: (name: string, capital: number) => void;
   onGoETF: () => void;
   notify: (msg: string) => void;
 }
@@ -148,10 +172,18 @@ export function AppSimPanel({
   onChangeAiDayTradeSim,
   onRunAiDayTradeScan,
   runningAiDayTrade,
+  oddLotPrices,
+  regulatoryAlerts,
+  hiddenWatchlistIds = [],
+  onChangeHiddenWatchlistIds,
+  simAccounts,
+  activeSimAccountId,
+  onSelectSimAccount,
+  onCreateSimAccount,
   onGoETF,
   notify,
 }: Props) {
-  const [simTrack, setSimTrack] = useState<"USER_MANUAL" | "AI_BOT">("USER_MANUAL");
+  const [simTrack, setSimTrack] = useState<"USER_MANUAL" | "AI_BOT" | "ANALYTICS" | "REPLAY">("USER_MANUAL");
   const aiDt = aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM;
   const aiDtStats = useMemo(
     () => computeLocalTradeStats(aiDt.closedTrades),
@@ -261,6 +293,18 @@ export function AppSimPanel({
   }, 0);
   const totalEquity = sim.cash + reservedPendingCash + val6208 + val631l + valStocks;
   const totalRet = sim.initialCapital > 0 ? totalEquity / sim.initialCapital - 1 : 0;
+
+  // Automatically record today's personal equity point for the Equity Curve chart
+  useEffect(() => {
+    const dt = marketSession.todayTw || tradeDate;
+    if (!dt || totalEquity <= 0) return;
+    const mv = val6208 + val631l + valStocks;
+    const updated = recordDailyEquityPoint(sim, dt, totalEquity, mv, etfPlan.taiex_close);
+    if (updated !== sim) {
+      onChangeSim(updated);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tradeDate, Math.round(totalEquity)]);
   const swingTargetBudget = Math.max(20000, totalEquity * wSwing);
   const simStats = useMemo(
     () => computeLocalTradeStats(sim.closedTrades),
@@ -886,38 +930,153 @@ export function AppSimPanel({
     }
   };
 
-  const handleSimCloseStock = (pos: LocalPaperPosition, exitPx: number) => {
+  const handleSimCloseStock = (
+    pos: LocalPaperPosition,
+    boardPx: number,
+    opts?: { limitPrice?: number; strategyTag?: string; mistakeTag?: string }
+  ) => {
+    const locked = getLockedSharesForPosition(pendingOrders, pos.id);
+    const availShares = pos.shares - locked;
+    if (availShares <= 0) {
+      notify(`⚠️ ${pos.code} 全部 ${pos.shares} 股皆已掛在預約賣單中，請先取消原委託單或等待開盤撮合`);
+      return;
+    }
+
     const isShort = pos.side === "SHORT";
     const isDayTrade = pos.trade_mode === "DAY_TRADE";
+    const exitAction: "BUY" | "SELL" = isShort ? "BUY" : "SELL";
+    const resolved = resolveExecutionQuote({
+      code: pos.code,
+      shares: availShares,
+      action: exitAction,
+      boardPrice: boardPx,
+      snapshotOddQuote: oddLotPrices?.[pos.code.trim().toUpperCase()],
+      feeConfig: sim.feeConfig ?? DEFAULT_FEE_CONFIG,
+    });
+
+    // Strict rule: outside intraday trading hours (09:00-13:30), NEVER settle immediately!
+    // Always queue a pending exit order for the next Taiwan trading day.
+    if (!marketSession.isIntraday) {
+      const hasLimit = opts?.limitPrice !== undefined && opts.limitPrice > 0;
+      const targetDt = marketSession.nextTradingDate;
+      const exitOd = buildExitPendingOrder({
+        pos,
+        intent: "CLOSE",
+        shares: availShares,
+        priceType: hasLimit ? "LIMIT" : "MARKET",
+        limitPrice: hasLimit ? opts!.limitPrice! : resolved.price,
+        targetTradeDate: targetDt,
+        tif: "ROD",
+        note: `${isDayTrade ? "預約沖銷" : "預約平倉"}（${hasLimit ? `限價 ${opts!.limitPrice!.toFixed(2)}` : "下一營業日開盤市價"} · ${resolved.sourceLabel}）`,
+      });
+      onChangeSim({
+        ...sim,
+        pendingOrders: [exitOd, ...pendingOrders],
+        logs: [
+          `${marketSession.todayTw} [休市預約平倉→${targetDt}] ${pos.code} ${pos.name} ${availShares}股 (${hasLimit ? `限價 ${opts!.limitPrice!.toFixed(2)}` : "開盤市價"})`,
+          ...sim.logs,
+        ].slice(0, 80),
+      });
+      notify(
+        `🌙 非盤中時段禁止立即平倉！已為 ${pos.code} 掛上 ${targetDt} 預約平倉單（${availShares} 股 · ${
+          hasLimit ? `限價 ${opts!.limitPrice!.toFixed(2)}` : "開盤真實市價撮合"
+        }）`
+      );
+      return;
+    }
+
+    // Intraday: if user specified a limit price worse/better than live market, queue intraday limit exit
+    if (
+      opts?.limitPrice &&
+      opts.limitPrice > 0 &&
+      ((!isShort && opts.limitPrice > resolved.price) || (isShort && opts.limitPrice < resolved.price))
+    ) {
+      const exitOd = buildExitPendingOrder({
+        pos,
+        intent: "CLOSE",
+        shares: availShares,
+        priceType: "LIMIT",
+        limitPrice: opts.limitPrice,
+        targetTradeDate: marketSession.todayTw,
+        tif: "ROD",
+        note: `盤中限價平倉單 @ ${opts.limitPrice.toFixed(2)}`,
+      });
+      onChangeSim({
+        ...sim,
+        pendingOrders: [exitOd, ...pendingOrders],
+        logs: [
+          `${marketSession.todayTw} [盤中掛限價平倉] ${pos.code} ${pos.name} ${availShares}股 @ ${opts.limitPrice.toFixed(2)}`,
+          ...sim.logs,
+        ].slice(0, 80),
+      });
+      notify(`已掛盤中限價平倉單：${pos.code} ${availShares} 股 @ ${opts.limitPrice.toFixed(2)}，觸價將自動成交`);
+      return;
+    }
+
+    // Intraday market execution at real market / odd-lot price
+    const exitPx = resolved.price;
     const isStop = isShort ? exitPx >= pos.current_stop : exitPx <= pos.current_stop;
     const tr = buildClosedTrade(
       pos,
       marketSession.todayTw || tradeDate,
       exitPx,
-      pos.shares,
+      availShares,
       isDayTrade ? 0 : 1,
       isStop ? "STOP_LOSS" : isDayTrade ? "DAYTRADE_OFFSET" : "SIM_EXIT",
-      true,
+      availShares >= pos.shares,
       pos.note
     );
-    // Cash credit: initial margin/cost (`pos.entry_price * pos.shares + entryFee`) was deducted on open.
-    // Returning `pos.entry_price * pos.shares + tr.net_pnl + entryFee` = exact cash restoration!
-    const entryFeePaid = brokerFee(pos.entry_price * pos.shares);
-    const returnedCash = pos.entry_price * pos.shares + entryFeePaid + tr.net_pnl;
-    const modeTag = isDayTrade ? "當沖沖銷" : "波段平倉";
+    tr.is_odd_lot = resolved.isOddLot;
+    if (opts?.strategyTag) tr.strategy_tag = opts.strategyTag;
+    if (opts?.mistakeTag) tr.mistake_tag = opts.mistakeTag;
+
+    const feeCfg = sim.feeConfig ?? DEFAULT_FEE_CONFIG;
+    const entryFeePaid = calcBrokerFee(pos.entry_price * availShares, availShares, feeCfg);
+    const returnedCash = pos.entry_price * availShares + entryFeePaid + tr.net_pnl;
+    const modeTag = isDayTrade ? "盤中當沖沖銷" : resolved.isOddLot ? "盤中零股平倉" : "盤中波段平倉";
     onChangeSim({
       ...sim,
       cash: Math.round(sim.cash + returnedCash),
-      stockPositions: sim.stockPositions.filter((x) => x.id !== pos.id),
+      stockPositions:
+        availShares >= pos.shares
+          ? sim.stockPositions.filter((x) => x.id !== pos.id)
+          : sim.stockPositions.map((x) =>
+              x.id === pos.id ? { ...x, shares: x.shares - availShares } : x
+            ),
       closedTrades: [tr, ...sim.closedTrades],
       logs: [
-        `${marketSession.todayTw || tradeDate} [${modeTag}] ${pos.code} ${pos.name} ${pos.shares}股 @ ${exitPx} (${fmtNtd(
+        `${marketSession.todayTw || tradeDate} [${modeTag}] ${pos.code} ${pos.name} ${availShares}股 @ ${exitPx} (${resolved.sourceLabel} · ${fmtNtd(
           tr.net_pnl
         )}${isDayTrade ? " · 稅0.15%" : ""})`,
         ...sim.logs,
-      ].slice(0, 40),
+      ].slice(0, 80),
     });
-    notify(`${modeTag} ${pos.code} 完成，扣稅費後淨損益 ${fmtNtd(tr.net_pnl)}`);
+    notify(`${modeTag} ${pos.code} 完成（${resolved.sourceLabel} ${exitPx}），淨損益 ${fmtNtd(tr.net_pnl)}`);
+  };
+
+  const handleArmOcoOrders = (pos: LocalPaperPosition) => {
+    const tp = pos.take_profit && pos.take_profit > 0
+      ? pos.take_profit
+      : floorTwTick(pos.entry_price * (pos.side === "SHORT" ? 0.94 : 1.2), isEtfCode(pos.code));
+    const orders = buildOcoExitOrders({
+      pos,
+      stopPrice: pos.current_stop,
+      takeProfitPrice: tp,
+      targetTradeDate: marketSession.isIntraday ? marketSession.todayTw : marketSession.nextTradingDate,
+    });
+    // Replace any old pending OCO orders for this position
+    const kept = pendingOrders.filter(
+      (o) => !(o.status === "PENDING" && o.positionId === pos.id && (o.orderIntent === "STOP_LOSS" || o.orderIntent === "TAKE_PROFIT"))
+    );
+    onChangeSim({
+      ...sim,
+      pendingOrders: [...orders, ...kept],
+      logs: [
+        `${marketSession.todayTw} [掛OCO條件單] ${pos.code} 停損 ${pos.current_stop} / 停利 ${tp} (${pos.shares}股 GTC)`,
+        ...sim.logs,
+      ].slice(0, 80),
+    });
+    notify(`🛡️ 已為 ${pos.code} 掛上 OCO 自動停損(${pos.current_stop})＋停利(${tp}) 條件單！`);
   };
 
   const handleConvertDayTradeToSwing = (posId: string) => {
@@ -999,14 +1158,59 @@ export function AppSimPanel({
   const handleSimReduceStock = (
     pos: LocalPaperPosition,
     sellQty: number,
-    exitPx: number,
-    reasonLabel: string
+    boardPx: number,
+    reasonLabel: string,
+    limitPrice?: number
   ) => {
-    const qty = Math.min(pos.shares, Math.max(1, Math.floor(sellQty)));
-    if (qty >= pos.shares) {
-      handleSimCloseStock(pos, exitPx);
+    const locked = getLockedSharesForPosition(pendingOrders, pos.id);
+    const availShares = pos.shares - locked;
+    if (availShares <= 0) {
+      notify(`⚠️ ${pos.code} 可減碼股數不足（已有 ${locked} 股掛在預約賣單中）`);
       return;
     }
+    const qty = Math.min(availShares, Math.max(1, Math.floor(sellQty)));
+    if (qty >= availShares && locked === 0) {
+      handleSimCloseStock(pos, boardPx, { limitPrice });
+      return;
+    }
+
+    const isShort = pos.side === "SHORT";
+    const resolved = resolveExecutionQuote({
+      code: pos.code,
+      shares: qty,
+      action: isShort ? "BUY" : "SELL",
+      boardPrice: boardPx,
+      snapshotOddQuote: oddLotPrices?.[pos.code.trim().toUpperCase()],
+      feeConfig: sim.feeConfig ?? DEFAULT_FEE_CONFIG,
+    });
+
+    // Strict rule: outside intraday trading hours, queue pending REDUCE order for next trading day!
+    if (!marketSession.isIntraday) {
+      const hasLimit = limitPrice !== undefined && limitPrice > 0;
+      const targetDt = marketSession.nextTradingDate;
+      const reduceOd = buildExitPendingOrder({
+        pos,
+        intent: "REDUCE",
+        shares: qty,
+        priceType: hasLimit ? "LIMIT" : "MARKET",
+        limitPrice: hasLimit ? limitPrice! : resolved.price,
+        targetTradeDate: targetDt,
+        tif: "ROD",
+        note: `${reasonLabel}（${hasLimit ? `限價 ${limitPrice!.toFixed(2)}` : "下一營業日開盤市價"} · ${resolved.sourceLabel}）`,
+      });
+      onChangeSim({
+        ...sim,
+        pendingOrders: [reduceOd, ...pendingOrders],
+        logs: [
+          `${marketSession.todayTw} [休市預約減碼→${targetDt}] ${pos.code} ${pos.name} ${qty}股 (${hasLimit ? `限價 ${limitPrice!.toFixed(2)}` : "開盤市價"})`,
+          ...sim.logs,
+        ].slice(0, 80),
+      });
+      notify(`🌙 非盤中時段已掛 ${targetDt} 預約減碼單：${pos.code} ${qty} 股（待真實開盤撮合）`);
+      return;
+    }
+
+    const exitPx = resolved.price;
     const isDayTrade = pos.trade_mode === "DAY_TRADE";
     const tr = buildClosedTrade(
       pos,
@@ -1018,8 +1222,11 @@ export function AppSimPanel({
       false,
       reasonLabel
     );
+    tr.is_odd_lot = resolved.isOddLot;
+    const feeCfg = sim.feeConfig ?? DEFAULT_FEE_CONFIG;
     const entryPortionFee = Math.round(
-      (brokerFee(pos.entry_price * pos.initial_shares) * qty) / pos.initial_shares
+      (calcBrokerFee(pos.entry_price * pos.initial_shares, pos.initial_shares, feeCfg) * qty) /
+        Math.max(1, pos.initial_shares)
     );
     const returnedCash = pos.entry_price * qty + entryPortionFee + tr.net_pnl;
     const sellLot = {
@@ -1028,8 +1235,8 @@ export function AppSimPanel({
       action: (pos.side === "SHORT" ? "COVER" : "SELL") as "SELL" | "COVER",
       price: Number(exitPx.toFixed(2)),
       shares: qty,
-      fee: brokerFee(exitPx * qty),
-      note: `${reasonLabel} (${fmtNtd(tr.net_pnl)})`,
+      fee: calcBrokerFee(exitPx * qty, qty, feeCfg),
+      note: `${reasonLabel} (${resolved.sourceLabel} · ${fmtNtd(tr.net_pnl)})`,
     };
     onChangeSim({
       ...sim,
@@ -1046,13 +1253,13 @@ export function AppSimPanel({
       ),
       closedTrades: [tr, ...sim.closedTrades],
       logs: [
-        `${marketSession.todayTw || tradeDate} ${reasonLabel} ${pos.code} ${pos.name} 減碼 ${qty}股 @ ${exitPx} (${fmtNtd(
+        `${marketSession.todayTw || tradeDate} ${reasonLabel} ${pos.code} ${pos.name} 減碼 ${qty}股 @ ${exitPx} (${resolved.sourceLabel} · ${fmtNtd(
           tr.net_pnl
         )})`,
         ...sim.logs,
-      ].slice(0, 60),
+      ].slice(0, 80),
     });
-    notify(`已減碼 ${pos.code} ${qty} 股（剩 ${pos.shares - qty} 股），淨損益 ${fmtNtd(tr.net_pnl)}`);
+    notify(`已盤中減碼 ${pos.code} ${qty} 股 @ ${exitPx}（${resolved.sourceLabel}），淨損益 ${fmtNtd(tr.net_pnl)}`);
   };
 
   const handleSimAddStock = (pos: LocalPaperPosition, addQty: number, buyPx: number) => {
@@ -1219,6 +1426,64 @@ export function AppSimPanel({
           </button>
         </div>
 
+        {/* Extra Feature Sub-Tabs (Analytics / T+2 / Dividends / Review & Historical Replay Gym) + Multi-Account Switcher */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setSimTrack("ANALYTICS")}
+              className={`rounded-xl px-3 py-1.5 font-semibold transition ${
+                simTrack === "ANALYTICS"
+                  ? "bg-sky-500 text-slate-950"
+                  : "border border-slate-700 bg-panelSoft text-slate-200 hover:border-sky-500/40"
+              }`}
+            >
+              📈 淨值曲線／T+2／除息／覆盤
+            </button>
+            <button
+              type="button"
+              onClick={() => setSimTrack("REPLAY")}
+              className={`rounded-xl px-3 py-1.5 font-semibold transition ${
+                simTrack === "REPLAY"
+                  ? "bg-indigo-500 text-white"
+                  : "border border-slate-700 bg-panelSoft text-slate-200 hover:border-indigo-500/40"
+              }`}
+            >
+              🎮 歷史K線盲測訓練場
+            </button>
+          </div>
+
+          {simAccounts && onSelectSimAccount && onCreateSimAccount && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-slate-400">帳本：</span>
+              <select
+                value={activeSimAccountId ?? sim.accountId ?? "default"}
+                onChange={(e) => onSelectSimAccount(e.target.value)}
+                className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
+              >
+                {simAccounts.map((acc) => (
+                  <option key={acc.accountId ?? "default"} value={acc.accountId ?? "default"}>
+                    {acc.accountName ?? "主模擬倉"} (NT${Math.round(acc.initialCapital).toLocaleString()})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  const nm = window.prompt("新增獨立模擬帳本名稱（例如：50萬當沖練習倉）：", "新模擬練習倉");
+                  if (!nm || !nm.trim()) return;
+                  const capRaw = window.prompt("初始模擬本金 (NT$)：", "100000");
+                  const cap = Math.max(10000, Math.round(Number(capRaw) || 100000));
+                  onCreateSimAccount(nm.trim(), cap);
+                }}
+                className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20"
+              >
+                +開新帳本
+              </button>
+            </div>
+          )}
+        </div>
+
         {/* Anytime Ad-hoc Capital Top-Up Bar for BOTH User & AI (Not limited to monthly!) */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3 py-2 text-xs">
           <span className="font-semibold text-emerald-300">
@@ -1261,6 +1526,24 @@ export function AppSimPanel({
           </div>
         </div>
       </div>
+
+      {/* TRACK C: 📈 ANALYTICS / T+2 / DIVIDENDS / JOURNAL */}
+      {simTrack === "ANALYTICS" && (
+        <SimAnalyticsPanel
+          sim={sim}
+          forwardLive={forwardLive}
+          onChangeSim={onChangeSim}
+          notify={notify}
+        />
+      )}
+
+      {/* TRACK D: 🎮 BLIND HISTORICAL K-LINE REPLAY GYM */}
+      {simTrack === "REPLAY" && (
+        <ReplayGymPanel
+          charts={{ ...charts, ...(liveCharts ?? {}) }}
+          stockDirectory={stockDirectory}
+        />
+      )}
 
       {/* ===================================================================== */}
       {/* TRACK A: 🤖 AI 100% AUTONOMOUS CLOUD BOT (READ-ONLY)                  */}
@@ -2362,174 +2645,35 @@ export function AppSimPanel({
             )}
 
             {/* Section 3: Quick Order from My Watchlist (with Custom Shares & Day-Trade option!) */}
-            {watchlist.length > 0 && (
-              <div className="space-y-1.5 border-t border-slate-800 pt-2.5">
-                <div className="flex items-center gap-1 text-[11px] font-semibold text-amber-300">
-                  <Eye className="h-3.5 w-3.5" />
-                  從我的自選觀察清單模擬下單（可輸入自訂股數，不輸入則套用預設股數）：
-                </div>
-                {watchlist.map((w) => {
-                  const rep = w.lastReport;
-                  const sel = wlMode[w.id] ?? "SWING";
-                  const mode: TradeMode = sel === "SWING" ? "SWING" : "DAY_TRADE";
-                  const side: TradeSide = sel === "DAY_SHORT" ? "SHORT" : "LONG";
-                  const bars = liveCharts?.[w.code] ?? charts[w.code] ?? rep?.bars;
-                  const adv = computeOrderSuggestion({
-                    code: w.code,
-                    name: rep?.name || w.name,
-                    tradeMode: mode,
-                    side,
-                    budget: swingTargetBudget * forwardLive.defense.risk_scale,
-                    availableCash: sim.cash,
-                    bars,
-                    intradayBars: intradayCharts[w.code],
-                    fallbackPrice: rep?.close || w.avgPrice,
-                    marketBear: marketContext.bear,
-                  });
-                  const defPx = adv?.suggestedEntry ?? rep?.limitBuyPrice ?? 0;
-                  const hasCustomPx =
-                    (wlCustomPrice[w.id] ?? "").trim() !== "" && Number(wlCustomPrice[w.id]) > 0;
-                  const effPx = hasCustomPx ? Number(wlCustomPrice[w.id]) : defPx;
-                  const { stop: effStop, tp: effTp } =
-                    hasCustomPx && adv
-                      ? recalcLevelsForCustomEntry(
-                          effPx,
-                          mode,
-                          side,
-                          w.code,
-                          rep?.name || w.name,
-                          adv.suggestedEntry,
-                          adv.suggestedStop,
-                          adv.suggestedTakeProfit,
-                          adv.atr14
-                        )
-                      : {
-                          stop: adv?.suggestedStop ?? rep?.stopPrice ?? 0,
-                          tp: adv?.suggestedTakeProfit ?? 0,
-                        };
-                  const riskGap = Math.abs(effPx - effStop);
-                  const defSh =
-                    effPx > 0 && effStop > 0 && riskGap > 0
-                      ? suggestShares(
-                          swingTargetBudget * forwardLive.defense.risk_scale,
-                          effPx,
-                          Math.max(0.01, effPx - riskGap),
-                          mode === "DAY_TRADE"
-                        )
-                      : adv?.suggestedShares ?? (mode === "DAY_TRADE" ? 0 : rep?.suggestedShares ?? 1);
-                  const effSh =
-                    (wlCustomQty[w.id] ?? "").trim() !== "" && Number(wlCustomQty[w.id]) > 0
-                      ? Math.floor(Number(wlCustomQty[w.id]))
-                      : defSh;
-                  const estWithFee = effPx > 0 ? estimateOrderCost(effPx, effSh) : 0;
-                  const isDt = mode === "DAY_TRADE";
-                  const stopNetPnl =
-                    effPx > 0 && effStop > 0
-                      ? estimateNetPnl(effPx, effStop, effSh, isDt, side, w.code)
-                      : 0;
-                  const tpNetPnl =
-                    effPx > 0 && effTp > 0
-                      ? estimateNetPnl(effPx, effTp, effSh, isDt, side, w.code)
-                      : 0;
-                  return (
-                    <div
-                      key={w.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panelSoft px-3 py-2 text-xs"
-                    >
-                      <div>
-                        <strong>
-                          {w.code} {rep?.name || w.name}
-                        </strong>{" "}
-                        {adv ? (
-                          <span className="text-[11px] text-slate-400">
-                            · {side === "SHORT" ? "先賣價" : "買價"}{" "}
-                            <strong className="text-slate-100">{effPx}</strong> · 停損{" "}
-                            <strong className="text-twDown">
-                              {effStop} ({fmtSignedReturnPct(effPx, effStop, side)} / {fmtNtd(stopNetPnl)})
-                            </strong>{" "}
-                            · 目標{" "}
-                            <strong className="text-twUp">
-                              {effTp} ({fmtSignedReturnPct(effPx, effTp, side)} / {fmtNtd(tpNetPnl)})
-                            </strong>{" "}
-                            · {effSh}股 ·{" "}
-                            <strong className="text-amber-300">
-                              含手續費 NT${estWithFee.toLocaleString()}
-                            </strong>
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">
-                            · 尚無報價（點擊買進前請先診斷）
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <select
-                          value={sel}
-                          onChange={(e) =>
-                            setWlMode((prev) => ({
-                              ...prev,
-                              [w.id]: e.target.value as "SWING" | "DAY_LONG" | "DAY_SHORT",
-                            }))
-                          }
-                          className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-200"
-                        >
-                          <option value="SWING">📈 波段留倉</option>
-                          <option value="DAY_LONG">⚡ 當沖做多 (先買後賣)</option>
-                          <option value="DAY_SHORT">⚡ 當沖放空 (先賣後買)</option>
-                        </select>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min={0.01}
-                          value={wlCustomPrice[w.id] ?? ""}
-                          onChange={(e) =>
-                            setWlCustomPrice((prev) => ({
-                              ...prev,
-                              [w.id]: e.target.value,
-                            }))
-                          }
-                          placeholder={
-                            defPx > 0
-                              ? `${side === "SHORT" ? "先賣" : "買價"}預設 ${defPx}`
-                              : "自訂委託價"
-                          }
-                          className="w-28 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
-                        />
-                        <input
-                          type="number"
-                          min={isDt ? DAY_TRADE_LOT_SIZE : 1}
-                          step={isDt ? DAY_TRADE_LOT_SIZE : 1}
-                          value={wlCustomQty[w.id] ?? ""}
-                          onChange={(e) =>
-                            setWlCustomQty((prev) => ({
-                              ...prev,
-                              [w.id]: e.target.value,
-                            }))
-                          }
-                          placeholder={
-                            isDt
-                              ? defSh >= DAY_TRADE_LOT_SIZE
-                                ? `預設 ${defSh / 1000}張`
-                                : "限整張(1000)"
-                              : `預設 ${defSh} 股`
-                          }
-                          className="w-24 rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSimBuyWatchlist(w)}
-                          className="rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400"
-                        >
-                          {!marketSession.isIntraday && !forceImmediateFill
-                            ? "預約下營業日單"
-                            : "自選模擬下單"}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <SimWatchlistDrawer
+              watchlist={watchlist}
+              hiddenIds={hiddenWatchlistIds}
+              onToggleHide={(id) => {
+                if (!onChangeHiddenWatchlistIds) return;
+                const next = hiddenWatchlistIds.includes(id)
+                  ? hiddenWatchlistIds.filter((x) => x !== id)
+                  : [...hiddenWatchlistIds, id];
+                onChangeHiddenWatchlistIds(next);
+              }}
+              onRestoreAllHidden={() => onChangeHiddenWatchlistIds?.([])}
+              charts={charts}
+              liveCharts={liveCharts}
+              intradayCharts={intradayCharts}
+              oddLotPrices={oddLotPrices}
+              regulatoryAlerts={regulatoryAlerts}
+              marketContext={marketContext}
+              swingBudget={swingTargetBudget * forwardLive.defense.risk_scale}
+              availableCash={sim.cash}
+              isIntraday={marketSession.isIntraday}
+              wlMode={wlMode}
+              onChangeWlMode={(id, next) => setWlMode((prev) => ({ ...prev, [id]: next }))}
+              wlCustomQty={wlCustomQty}
+              onChangeWlQty={(id, val) => setWlCustomQty((prev) => ({ ...prev, [id]: val }))}
+              wlCustomPrice={wlCustomPrice}
+              onChangeWlPrice={(id, val) => setWlCustomPrice((prev) => ({ ...prev, [id]: val }))}
+              recalcLevels={recalcLevelsForCustomEntry}
+              onBuyWatchlist={handleSimBuyWatchlist}
+            />
 
             {/* Section 4: Next-Business-Day Pending Orders Queue */}
             {activePending.length > 0 && (
@@ -2880,6 +3024,14 @@ export function AppSimPanel({
                         </button>
                         <button
                           type="button"
+                          onClick={() => handleArmOcoOrders(ev.pos)}
+                          title="掛上 GTC 自動停損＋停利二擇一條件單，盤中/開盤觸價自動平倉"
+                          className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25"
+                        >
+                          🛡️ 掛OCO停損/利
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleDeletePosition(ev.pos)}
                           title="誤觸下單？刪除此持倉並原額退還現金（不計入勝率）"
                           className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/10 px-2 py-1 text-[11px] text-red-300 hover:bg-red-500/20"
@@ -2889,21 +3041,49 @@ export function AppSimPanel({
                         <button
                           type="button"
                           onClick={() => {
-                            const raw = window.prompt(
-                              `輸入 ${ev.pos.code} ${isDayTrade ? "當沖沖銷" : "平倉"}成交價：`,
-                              String(ev.currentPrice)
-                            );
-                            if (raw && Number(raw) > 0) {
-                              handleSimCloseStock(ev.pos, Number(raw));
+                            if (!marketSession.isIntraday) {
+                              const rawLimit = window.prompt(
+                                `🌙 目前為休市/盤後時段，禁止立即平倉！\n將為 ${ev.pos.code} 掛上「${marketSession.nextTradingDate}」預約平倉單。\n\n留空或按確定 = 依下一營業日開盤真實市價撮合；\n或輸入「限價賣出目標價」（例如 ${ev.currentPrice}）：`,
+                                ""
+                              );
+                              if (rawLimit === null) return;
+                              const lim = rawLimit.trim() !== "" && Number(rawLimit) > 0 ? Number(rawLimit) : undefined;
+                              handleSimCloseStock(ev.pos, ev.currentPrice, { limitPrice: lim });
+                              return;
+                            }
+                            const resolved = resolveExecutionQuote({
+                              code: ev.pos.code,
+                              shares: ev.pos.shares,
+                              action: ev.pos.side === "SHORT" ? "BUY" : "SELL",
+                              boardPrice: ev.currentPrice,
+                              snapshotOddQuote: oddLotPrices?.[ev.pos.code.trim().toUpperCase()],
+                              feeConfig: sim.feeConfig ?? DEFAULT_FEE_CONFIG,
+                            });
+                            if (
+                              window.confirm(
+                                `確認以盤中真實${resolved.sourceLabel} ${resolved.price.toFixed(2)} ${
+                                  isDayTrade ? "當沖沖銷" : "平倉"
+                                } ${ev.pos.code} ${ev.pos.shares} 股？`
+                              )
+                            ) {
+                              handleSimCloseStock(ev.pos, ev.currentPrice);
                             }
                           }}
                           className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
-                            isDayTrade
+                            !marketSession.isIntraday
+                              ? "bg-indigo-600 text-white hover:bg-indigo-500"
+                              : isDayTrade
                               ? "bg-amber-500 text-slate-950 hover:bg-amber-400"
                               : "bg-emerald-600 text-white"
                           }`}
                         >
-                          {isDayTrade ? "⚡ 當沖沖銷" : "平倉結算"}
+                          {!marketSession.isIntraday
+                            ? `📅 預約${marketSession.nextTradingDate.slice(5)}平倉`
+                            : isDayTrade
+                            ? "⚡ 盤中市價沖銷"
+                            : isOddLotShares(ev.pos.shares)
+                            ? "盤中零股平倉"
+                            : "盤中市價平倉"}
                         </button>
                       </div>
 
