@@ -252,6 +252,13 @@ export function AppSimPanel({
   const [candMode, setCandMode] = useState<Record<string, TradeMode>>({});
   const [openPosChartId, setOpenPosChartId] = useState<string | null>(null);
   const [openPosLotsId, setOpenPosLotsId] = useState<string | null>(null);
+  const [exitPanel, setExitPanel] = useState<{
+    posId: string;
+    intent: "CLOSE" | "REDUCE";
+    priceMode: "AI_LIMIT" | "MARKET";
+    limitPrice: string;
+    reducePct: number;
+  } | null>(null);
 
   const [etfManualCode, setEtfManualCode] = useState<"006208" | "00631L">("006208");
   const [etfManualSide, setEtfManualSide] = useState<"BUY" | "SELL">("BUY");
@@ -2985,28 +2992,22 @@ export function AppSimPanel({
                           <button
                             type="button"
                             onClick={() => {
-                              const raw = window.prompt(
-                                `輸入 ${ev.pos.code} 減碼比例 %（目前持有 ${ev.pos.shares} 股）：`,
-                                String(
-                                  ev.advice.reducePct > 0 && ev.advice.reducePct < 100
-                                    ? ev.advice.reducePct
-                                    : 30
-                                )
-                              );
-                              const pct = Number(raw);
-                              if (pct > 0 && pct < 100) {
-                                const qty = Math.max(1, Math.round((ev.pos.shares * pct) / 100));
-                                handleSimReduceStock(
-                                  ev.pos,
-                                  qty,
-                                  ev.currentPrice,
-                                  `自訂減碼 ${pct}%`
-                                );
-                              }
+                              const defPct =
+                                ev.advice.reducePct > 0 && ev.advice.reducePct < 100
+                                  ? ev.advice.reducePct
+                                  : 50;
+                              const aiDefExit = floorTwTick(ev.currentPrice, isEtfCode(ev.pos.code));
+                              setExitPanel({
+                                posId: ev.pos.id,
+                                intent: "REDUCE",
+                                priceMode: "AI_LIMIT",
+                                limitPrice: String(aiDefExit),
+                                reducePct: defPct,
+                              });
                             }}
                             className="rounded-lg border border-slate-700 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
                           >
-                            自訂減碼%
+                            {marketSession.isIntraday ? "盤中減碼" : "📅 預約減碼"}
                           </button>
                         )}
                         {!inWatchlist && onAddToWatchlist && (
@@ -3044,33 +3045,14 @@ export function AppSimPanel({
                         <button
                           type="button"
                           onClick={() => {
-                            if (!marketSession.isIntraday) {
-                              const rawLimit = window.prompt(
-                                `🌙 目前為休市/盤後時段，禁止立即平倉！\n將為 ${ev.pos.code} 掛上「${marketSession.nextTradingDate}」預約平倉單。\n\n留空或按確定 = 依下一營業日開盤真實市價撮合；\n或輸入「限價賣出目標價」（例如 ${ev.currentPrice}）：`,
-                                ""
-                              );
-                              if (rawLimit === null) return;
-                              const lim = rawLimit.trim() !== "" && Number(rawLimit) > 0 ? Number(rawLimit) : undefined;
-                              handleSimCloseStock(ev.pos, ev.currentPrice, { limitPrice: lim });
-                              return;
-                            }
-                            const resolved = resolveExecutionQuote({
-                              code: ev.pos.code,
-                              shares: ev.pos.shares,
-                              action: ev.pos.side === "SHORT" ? "BUY" : "SELL",
-                              boardPrice: ev.currentPrice,
-                              snapshotOddQuote: oddLotPrices?.[ev.pos.code.trim().toUpperCase()],
-                              feeConfig: sim.feeConfig ?? DEFAULT_FEE_CONFIG,
+                            const aiDefExit = floorTwTick(ev.currentPrice, isEtfCode(ev.pos.code));
+                            setExitPanel({
+                              posId: ev.pos.id,
+                              intent: "CLOSE",
+                              priceMode: "AI_LIMIT",
+                              limitPrice: String(aiDefExit),
+                              reducePct: 100,
                             });
-                            if (
-                              window.confirm(
-                                `確認以盤中真實${resolved.sourceLabel} ${resolved.price.toFixed(2)} ${
-                                  isDayTrade ? "當沖沖銷" : "平倉"
-                                } ${ev.pos.code} ${ev.pos.shares} 股？`
-                              )
-                            ) {
-                              handleSimCloseStock(ev.pos, ev.currentPrice);
-                            }
                           }}
                           className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
                             !marketSession.isIntraday
@@ -3083,12 +3065,187 @@ export function AppSimPanel({
                           {!marketSession.isIntraday
                             ? `📅 預約${marketSession.nextTradingDate.slice(5)}平倉`
                             : isDayTrade
-                            ? "⚡ 盤中市價沖銷"
+                            ? "⚡ 盤中沖銷"
                             : isOddLotShares(ev.pos.shares)
                             ? "盤中零股平倉"
-                            : "盤中市價平倉"}
+                            : "盤中平倉"}
                         </button>
                       </div>
+
+                      {/* Inline Exit / Reduce Order Selector: AI Suggested Limit Price vs Market Price */}
+                      {exitPanel && exitPanel.posId === ev.pos.id && (() => {
+                        const isReduce = exitPanel.intent === "REDUCE";
+                        const targetShares = isReduce
+                          ? Math.min(
+                              ev.pos.shares,
+                              Math.max(1, Math.round((ev.pos.shares * exitPanel.reducePct) / 100))
+                            )
+                          : ev.pos.shares;
+                        const aiExitRef = floorTwTick(ev.currentPrice, isEtfCode(ev.pos.code));
+                        const chosenLimitPx =
+                          Number(exitPanel.limitPrice) > 0 ? Number(exitPanel.limitPrice) : aiExitRef;
+                        return (
+                          <div className="rounded-xl border border-indigo-500/40 bg-bgDeep/90 p-3 space-y-2.5 text-xs">
+                            <div className="flex items-center justify-between">
+                              <span className="font-bold text-indigo-300">
+                                {isReduce
+                                  ? `📉 ${marketSession.isIntraday ? "盤中減碼" : `預約 ${marketSession.nextTradingDate} 減碼`}：${ev.pos.code} ${ev.pos.name}`
+                                  : `💰 ${marketSession.isIntraday ? "盤中平倉" : `預約 ${marketSession.nextTradingDate} 平倉`}：${ev.pos.code} ${ev.pos.name}`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setExitPanel(null)}
+                                className="text-[11px] text-slate-400 hover:text-slate-200"
+                              >
+                                取消
+                              </button>
+                            </div>
+
+                            {isReduce && (
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <span className="text-slate-400">減碼比例：</span>
+                                {[25, 35, 50, 70].map((pctOpt) => (
+                                  <button
+                                    key={pctOpt}
+                                    type="button"
+                                    onClick={() =>
+                                      setExitPanel((cur) => (cur ? { ...cur, reducePct: pctOpt } : cur))
+                                    }
+                                    className={`rounded-lg px-2 py-0.5 font-semibold ${
+                                      exitPanel.reducePct === pctOpt
+                                        ? "bg-amber-500 text-slate-950"
+                                        : "border border-slate-700 bg-panelSoft text-slate-300"
+                                    }`}
+                                  >
+                                    {pctOpt}%
+                                  </button>
+                                ))}
+                                <span className="text-amber-300 font-semibold">
+                                  ({targetShares} / {ev.pos.shares} 股)
+                                </span>
+                              </div>
+                            )}
+
+                            {/* Price Mode Toggle: AI Suggested Limit vs Market Price */}
+                            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExitPanel((cur) =>
+                                    cur
+                                      ? {
+                                          ...cur,
+                                          priceMode: "AI_LIMIT",
+                                          limitPrice: cur.limitPrice || String(aiExitRef),
+                                        }
+                                      : cur
+                                  )
+                                }
+                                className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                                  exitPanel.priceMode === "AI_LIMIT"
+                                    ? "border-amber-400 bg-amber-500/15 text-amber-200 font-bold"
+                                    : "border-slate-700 bg-panelSoft text-slate-300"
+                                }`}
+                              >
+                                <div>🤖 AI 預設股價（限價）</div>
+                                <div className="text-[10px] opacity-80 font-normal">
+                                  預設 {aiExitRef.toFixed(2)}（可微調目標價）
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExitPanel((cur) => (cur ? { ...cur, priceMode: "MARKET" } : cur))
+                                }
+                                className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                                  exitPanel.priceMode === "MARKET"
+                                    ? "border-emerald-400 bg-emerald-500/15 text-emerald-200 font-bold"
+                                    : "border-slate-700 bg-panelSoft text-slate-300"
+                                }`}
+                              >
+                                <div>⚡ 市價成交</div>
+                                <div className="text-[10px] opacity-80 font-normal">
+                                  {marketSession.isIntraday ? "依盤中即時市價/零股價" : "依下營業日真實開盤市價"}
+                                </div>
+                              </button>
+                            </div>
+
+                            {exitPanel.priceMode === "AI_LIMIT" && (
+                              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                <label className="text-slate-300">委託限價：</label>
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  step="0.05"
+                                  value={exitPanel.limitPrice}
+                                  onChange={(e) =>
+                                    setExitPanel((cur) =>
+                                      cur ? { ...cur, limitPrice: e.target.value } : cur
+                                    )
+                                  }
+                                  onBlur={() => {
+                                    const v = Number(exitPanel.limitPrice);
+                                    if (v > 0) {
+                                      const aligned = floorTwTick(v, isEtfCode(ev.pos.code));
+                                      setExitPanel((cur) =>
+                                        cur ? { ...cur, limitPrice: String(aligned) } : cur
+                                      );
+                                    }
+                                  }}
+                                  className="w-28 rounded-lg border border-slate-700 bg-panelSoft px-2 py-1 text-slate-100"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExitPanel((cur) =>
+                                      cur ? { ...cur, limitPrice: String(aiExitRef) } : cur
+                                    )
+                                  }
+                                  className="rounded-lg border border-slate-700 px-2 py-1 text-[10.5px] text-amber-300 hover:bg-slate-800"
+                                >
+                                  重設 AI 價 ({aiExitRef.toFixed(2)})
+                                </button>
+                              </div>
+                            )}
+
+                            <div className="flex justify-end gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => setExitPanel(null)}
+                                className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300 hover:bg-slate-800"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const limArg =
+                                    exitPanel.priceMode === "AI_LIMIT" ? chosenLimitPx : undefined;
+                                  if (isReduce) {
+                                    handleSimReduceStock(
+                                      ev.pos,
+                                      targetShares,
+                                      ev.currentPrice,
+                                      `自訂減碼 ${exitPanel.reducePct}%`,
+                                      limArg
+                                    );
+                                  } else {
+                                    handleSimCloseStock(ev.pos, ev.currentPrice, {
+                                      limitPrice: limArg,
+                                    });
+                                  }
+                                  setExitPanel(null);
+                                }}
+                                className="rounded-lg bg-indigo-500 px-4 py-1.5 font-bold text-white hover:bg-indigo-400"
+                              >
+                                {exitPanel.priceMode === "AI_LIMIT"
+                                  ? `確認掛限價 ${chosenLimitPx.toFixed(2)} (${targetShares}股)`
+                                  : `確認市價${isReduce ? "減碼" : "平倉"} (${targetShares}股)`}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       {openPosLotsId === ev.pos.id && (
                         <div className="rounded-xl border border-slate-700/80 bg-bgDeep/80 p-2.5 space-y-1.5 text-[11px]">

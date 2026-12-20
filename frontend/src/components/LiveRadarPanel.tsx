@@ -6,6 +6,8 @@ import {
   ArrowUp,
   Bell,
   Bot,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Eye,
   EyeOff,
@@ -28,12 +30,15 @@ import {
   sendTestTelegramStopLoss,
 } from "../intradayMonitor";
 import {
+  ceilTwTick,
   computeOrderSuggestion,
   estimateNetPnl,
   estimateOrderCost,
   floorTwTick,
   fmtSignedReturnPct,
+  suggestShares,
   TaiwanMarketSession,
+  twTickSize,
 } from "../paperStore";
 import { isOddLotShares, resolveExecutionQuote } from "../simEngine";
 import { recommendBestAction } from "../strategyRecommender";
@@ -205,6 +210,7 @@ export function LiveRadarPanel({
   const [cardPrice, setCardPrice] = useState<Record<string, string>>({});
   const [cardStop, setCardStop] = useState<Record<string, string>>({});
   const [cardTp, setCardTp] = useState<Record<string, string>>({});
+  const [openCustomOrder, setOpenCustomOrder] = useState<Record<string, boolean>>({});
   const [pinnedFlashCode, setPinnedFlashCode] = useState<string | null>(null);
   const [dragCode, setDragCode] = useState<string | null>(null);
   const [dragOverCode, setDragOverCode] = useState<string | null>(null);
@@ -1015,58 +1021,83 @@ export function LiveRadarPanel({
             const dayLow = q?.low ?? (dBars.length ? dBars[dBars.length - 1].low : livePx);
             const vwap = q?.vwap ?? advice?.vwap ?? livePx;
 
-            const defaultShares = advice?.suggestedShares ?? (sel.mode === "DAY_TRADE" ? 0 : 1);
+            const aiSuggestedEntry = advice?.suggestedEntry ?? livePx;
+            const aiSuggestedStop = advice?.suggestedStop ?? t.activeStopPrice;
+            const aiSuggestedTp = advice?.suggestedTakeProfit ?? 0;
+
+            const customPxRaw = (cardPrice[t.code] ?? "").trim();
+            const customStopRaw = (cardStop[t.code] ?? "").trim();
+            const customTpRaw = (cardTp[t.code] ?? "").trim();
+            const hasCustomPx = customPxRaw !== "" && Number(customPxRaw) > 0;
+
+            // Default is strictly AI suggested price; when user changes entry price,
+            // dynamically recalculate stop-loss, take-profit & suggested shares!
+            const effEntry = hasCustomPx ? Number(customPxRaw) : aiSuggestedEntry;
+
+            let dynamicStop = aiSuggestedStop;
+            let dynamicTp = aiSuggestedTp;
+            if (hasCustomPx && aiSuggestedEntry > 0) {
+              const tick = twTickSize(effEntry, t.isEtf);
+              const baseRiskDist = Math.max(
+                tick,
+                advice?.atr14 ? Math.abs(aiSuggestedEntry - aiSuggestedStop) : effEntry * 0.05
+              );
+              if (sel.side === "SHORT") {
+                dynamicStop = ceilTwTick(effEntry + baseRiskDist, t.isEtf);
+                const tpRatio = aiSuggestedTp > 0 ? aiSuggestedTp / aiSuggestedEntry : 0.965;
+                dynamicTp = floorTwTick(Math.max(tick, effEntry * tpRatio), t.isEtf);
+              } else {
+                dynamicStop = floorTwTick(Math.max(tick, effEntry - baseRiskDist), t.isEtf);
+                const tpRatio = aiSuggestedTp > 0 ? aiSuggestedTp / aiSuggestedEntry : 1.2;
+                dynamicTp = floorTwTick(Math.max(effEntry + tick, effEntry * tpRatio), t.isEtf);
+              }
+            }
+
+            const effStop =
+              customStopRaw !== "" && Number(customStopRaw) > 0
+                ? Number(customStopRaw)
+                : dynamicStop;
+            const effTp =
+              customTpRaw !== "" && Number(customTpRaw) > 0
+                ? Number(customTpRaw)
+                : dynamicTp;
+
+            const defaultShares =
+              effEntry > 0 && effStop > 0 && Math.abs(effEntry - effStop) > 1e-6
+                ? suggestShares(budget, effEntry, effStop, sel.mode === "DAY_TRADE")
+                : advice?.suggestedShares ?? (sel.mode === "DAY_TRADE" ? 0 : 1);
             const customRaw = cardShares[t.code] ?? "";
             const chosenShares =
               customRaw.trim() !== "" && Number(customRaw) > 0
                 ? Math.floor(Number(customRaw))
                 : defaultShares;
 
-            const rawBoardEntry = advice?.suggestedEntry ?? livePx;
             const oddExec =
-              rawBoardEntry > 0 && isOddLotShares(chosenShares)
+              aiSuggestedEntry > 0 && isOddLotShares(chosenShares)
                 ? resolveExecutionQuote({
                     code: t.code,
                     shares: chosenShares,
                     action: sel.side === "SHORT" ? "SELL" : "BUY",
-                    boardPrice: rawBoardEntry,
+                    boardPrice: aiSuggestedEntry,
                     liveOddQuote: q?.oddLot,
                     snapshotOddQuote: oddLotPrices?.[t.code.trim().toUpperCase()],
                   })
                 : null;
 
-            const customPxRaw = (cardPrice[t.code] ?? "").trim();
-            const customStopRaw = (cardStop[t.code] ?? "").trim();
-            const customTpRaw = (cardTp[t.code] ?? "").trim();
-
-            const effEntry =
-              customPxRaw !== "" && Number(customPxRaw) > 0
-                ? Number(customPxRaw)
-                : oddExec?.price ?? rawBoardEntry;
-            const defaultStop =
-              t.heldShares > 0 && t.activeStopPrice > 0
-                ? t.activeStopPrice
-                : advice?.suggestedStop ?? t.activeStopPrice;
-            const effStop =
-              customStopRaw !== "" && Number(customStopRaw) > 0
-                ? Number(customStopRaw)
-                : defaultStop;
-            const effTp =
-              customTpRaw !== "" && Number(customTpRaw) > 0
-                ? Number(customTpRaw)
-                : advice?.suggestedTakeProfit ?? 0;
-
+            const monitorStop =
+              t.heldShares > 0 && t.activeStopPrice > 0 ? t.activeStopPrice : effStop;
             const distPct =
-              livePx > 0 && effStop > 0
+              livePx > 0 && monitorStop > 0
                 ? sel.side === "SHORT"
-                  ? (effStop - livePx) / livePx
-                  : (livePx - effStop) / livePx
+                  ? (monitorStop - livePx) / livePx
+                  : (livePx - monitorStop) / livePx
                 : 0.05;
             const isBreached = distPct <= 0;
             const meterPct = Math.max(0, Math.min(100, Math.round((distPct / 0.1) * 100)));
 
             const aiLive = aiMap.get(t.code);
             const isChartOpen = openCharts[t.code] ?? defaultChartOpen;
+            const isCustomOrderOpen = openCustomOrder[t.code] ?? false;
 
             const cardDragging = cardTouchDrag.touchDragCode === t.code;
             const cardDragOver =
@@ -1301,6 +1332,35 @@ export function LiveRadarPanel({
                   </div>
                 </div>
 
+                {/* PRIMARY: K-Line Chart ON TOP (with quick collapse toggle) */}
+                {(dBars.length > 0 || rawIntra.length > 0) && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-semibold text-slate-300">📊 即時 5 分 K / 日 K 走勢</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenCharts((prev) => ({ ...prev, [t.code]: !isChartOpen }))
+                        }
+                        className="rounded-lg border border-slate-700 bg-panelSoft px-2 py-0.5 text-[10.5px] text-slate-300 hover:bg-slate-800"
+                      >
+                        {isChartOpen ? "收合 K 線" : "展開 K 線"}
+                      </button>
+                    </div>
+                    {isChartOpen && (
+                      <KLineChart
+                        bars={dBars}
+                        intradayBars={rawIntra}
+                        defaultView={rawIntra.length > 0 ? "intraday" : "daily"}
+                        stopPrice={effStop}
+                        entryPrice={t.heldEntryPrice > 0 ? t.heldEntryPrice : effEntry}
+                        targetPrice={effTp > 0 ? effTp : undefined}
+                        height={205}
+                      />
+                    )}
+                  </div>
+                )}
+
                 {/* Mode Switcher (波段 vs 當沖做多 vs 當沖放空) + Auto Order Advice Grid */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -1383,179 +1443,235 @@ export function LiveRadarPanel({
                   })()}
                 </div>
 
-                {/* Custom Price / Stop / TP / Shares Inputs + Odd-Lot Price Indicator + One-Click Simulated Order */}
+                {/* Collapsible Custom Price / Stop / TP / Shares Simulated Order (Default Collapsed) */}
                 <div className="rounded-xl border border-slate-800 bg-bgDeep/60 p-2.5 space-y-2 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
-                    <span className="font-semibold text-amber-300">
-                      ⚡ 直接自訂價格／股數模擬下單（留空則套用系統建議）
-                    </span>
-                    {oddExec && (
-                      <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
-                        {oddExec.sourceLabel} {oddExec.price.toFixed(2)}（整張 {oddExec.boardPrice.toFixed(2)}）
-                      </span>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">委託價</label>
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        step="0.05"
-                        value={cardPrice[t.code] ?? ""}
-                        onChange={(e) =>
-                          setCardPrice((prev) => ({ ...prev, [t.code]: e.target.value }))
-                        }
-                        onBlur={() => {
-                          const v = Number(cardPrice[t.code]);
-                          if (v > 0) {
-                            const aligned = floorTwTick(v, t.isEtf);
-                            if (Math.abs(aligned - v) > 1e-6) {
-                              setCardPrice((prev) => ({ ...prev, [t.code]: String(aligned) }));
-                              notify(`已自動對齊台股合法檔位：${v} → ${aligned}`);
-                            }
-                          }
-                        }}
-                        placeholder={effEntry > 0 ? effEntry.toFixed(2) : "市價"}
-                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">停損價</label>
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        step="0.05"
-                        value={cardStop[t.code] ?? ""}
-                        onChange={(e) =>
-                          setCardStop((prev) => ({ ...prev, [t.code]: e.target.value }))
-                        }
-                        onBlur={() => {
-                          const v = Number(cardStop[t.code]);
-                          if (v > 0) {
-                            const aligned = floorTwTick(v, t.isEtf);
-                            if (Math.abs(aligned - v) > 1e-6) {
-                              setCardStop((prev) => ({ ...prev, [t.code]: String(aligned) }));
-                            }
-                          }
-                        }}
-                        placeholder={effStop > 0 ? effStop.toFixed(2) : "停損"}
-                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">停利價</label>
-                      <input
-                        type="number"
-                        inputMode="decimal"
-                        step="0.05"
-                        value={cardTp[t.code] ?? ""}
-                        onChange={(e) =>
-                          setCardTp((prev) => ({ ...prev, [t.code]: e.target.value }))
-                        }
-                        onBlur={() => {
-                          const v = Number(cardTp[t.code]);
-                          if (v > 0) {
-                            const aligned = floorTwTick(v, t.isEtf);
-                            if (Math.abs(aligned - v) > 1e-6) {
-                              setCardTp((prev) => ({ ...prev, [t.code]: String(aligned) }));
-                            }
-                          }
-                        }}
-                        placeholder={effTp > 0 ? effTp.toFixed(2) : "選填"}
-                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-slate-400 mb-0.5">
-                        股數 {isOddLotShares(chosenShares) ? "(零股)" : "(整張)"}
-                      </label>
-                      <input
-                        type="number"
-                        inputMode="numeric"
-                        min={sel.mode === "DAY_TRADE" ? 1000 : 1}
-                        step={sel.mode === "DAY_TRADE" ? 1000 : 1}
-                        value={customRaw}
-                        onChange={(e) =>
-                          setCardShares((prev) => ({ ...prev, [t.code]: e.target.value }))
-                        }
-                        placeholder={
-                          sel.mode === "DAY_TRADE"
-                            ? defaultShares >= 1000
-                              ? `${defaultShares}股`
-                              : "限1000倍數"
-                            : `${defaultShares}股`
-                        }
-                        className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {sel.mode === "SWING" && (
-                      <div className="flex items-center gap-1 text-[10px]">
-                        {[100, 500, 1000].map((qPreset) => (
-                          <button
-                            key={qPreset}
-                            type="button"
-                            onClick={() =>
-                              setCardShares((prev) => ({ ...prev, [t.code]: String(qPreset) }))
-                            }
-                            className="rounded-md border border-slate-700 bg-panelSoft px-1.5 py-1 text-slate-300 hover:border-amber-400 hover:text-amber-300"
-                          >
-                            {qPreset === 1000 ? "1張" : `${qPreset}股`}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      disabled={effEntry <= 0 || effStop <= 0 || chosenShares <= 0}
-                      onClick={() => {
-                        onPlaceSimOrder({
-                          code: t.code,
-                          name: t.name,
-                          industry: t.industry,
-                          tradeMode: sel.mode,
-                          side: sel.side,
-                          entryPrice: effEntry,
-                          stopPrice: effStop,
-                          takeProfitPrice: effTp > 0 ? effTp : undefined,
-                          customShares: chosenShares,
-                          note: `${
-                            sel.mode === "DAY_TRADE"
-                              ? `盤中戰情當沖${sel.side === "SHORT" ? "放空" : "做多"}`
-                              : isOddLotShares(chosenShares)
-                              ? "盤中戰情零股下單"
-                              : "盤中戰情波段下單"
-                          }${customPxRaw ? ` (自訂價${effEntry})` : ""}`,
-                        });
-                        setCardShares((prev) => ({ ...prev, [t.code]: "" }));
-                        setCardPrice((prev) => ({ ...prev, [t.code]: "" }));
-                        setCardStop((prev) => ({ ...prev, [t.code]: "" }));
-                        setCardTp((prev) => ({ ...prev, [t.code]: "" }));
-                        setFilterTab("ALL");
-                        setPinnedFlashCode(t.code);
-                        window.scrollTo({ top: 0, behavior: "smooth" });
-                        window.setTimeout(() => {
-                          setPinnedFlashCode((cur) => (cur === t.code ? null : cur));
-                        }, 3500);
-                      }}
-                      className="flex-1 rounded-xl bg-red-500 px-3 py-1.5 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
-                    >
-                      {marketSession.isIntraday
-                        ? `⚡ 模擬${sel.mode === "DAY_TRADE" ? "當沖" : isOddLotShares(chosenShares) ? "零股買進" : "買進"} ${chosenShares}股 @ ${effEntry.toFixed(2)}`
-                        : `📅 預約下營業日單 ${chosenShares}股 @ ${effEntry.toFixed(2)}`}
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <button
                       type="button"
                       onClick={() =>
-                        setOpenCharts((prev) => ({ ...prev, [t.code]: !isChartOpen }))
+                        setOpenCustomOrder((prev) => ({
+                          ...prev,
+                          [t.code]: !isCustomOrderOpen,
+                        }))
                       }
-                      className="rounded-xl border border-slate-700 px-2.5 py-1.5 text-slate-300 hover:bg-slate-800"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 hover:text-amber-200"
                     >
-                      {isChartOpen ? "收合K棒" : "5分K/日K"}
+                      <span>⚡ 自訂價格／股數模擬下單</span>
+                      {isCustomOrderOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
                     </button>
+                    {!isCustomOrderOpen && (
+                      <button
+                        type="button"
+                        disabled={effEntry <= 0 || effStop <= 0 || chosenShares <= 0}
+                        onClick={() => {
+                          onPlaceSimOrder({
+                            code: t.code,
+                            name: t.name,
+                            industry: t.industry,
+                            tradeMode: sel.mode,
+                            side: sel.side,
+                            entryPrice: effEntry,
+                            stopPrice: effStop,
+                            takeProfitPrice: effTp > 0 ? effTp : undefined,
+                            customShares: chosenShares,
+                            note: `${
+                              sel.mode === "DAY_TRADE"
+                                ? `盤中戰情當沖${sel.side === "SHORT" ? "放空" : "做多"}`
+                                : isOddLotShares(chosenShares)
+                                ? "盤中戰情零股下單"
+                                : "盤中戰情波段下單"
+                            }`,
+                          });
+                        }}
+                        className="rounded-lg bg-red-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-600 disabled:opacity-50"
+                      >
+                        {marketSession.isIntraday
+                          ? `⚡ 依AI建議下單 (${chosenShares}股 @ ${effEntry.toFixed(2)})`
+                          : `📅 預約AI價 (${chosenShares}股 @ ${effEntry.toFixed(2)})`}
+                      </button>
+                    )}
                   </div>
+
+                  {isCustomOrderOpen && (
+                    <div className="space-y-2 border-t border-slate-800/80 pt-2">
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px]">
+                        <span className="text-slate-400">
+                          預設為 AI 建議價（{aiSuggestedEntry.toFixed(2)}）；修改委託價時停損／停利會自動重算
+                        </span>
+                        {oddExec && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCardPrice((prev) => ({
+                                ...prev,
+                                [t.code]: String(oddExec.price),
+                              }))
+                            }
+                            className="rounded bg-sky-500/15 border border-sky-500/35 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300 hover:bg-sky-500/25"
+                          >
+                            {oddExec.sourceLabel} {oddExec.price.toFixed(2)}（點此帶入）
+                          </button>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">委託價 (預設AI價)</label>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="0.05"
+                            value={cardPrice[t.code] ?? ""}
+                            onChange={(e) =>
+                              setCardPrice((prev) => ({ ...prev, [t.code]: e.target.value }))
+                            }
+                            onBlur={() => {
+                              const v = Number(cardPrice[t.code]);
+                              if (v > 0) {
+                                const aligned = floorTwTick(v, t.isEtf);
+                                if (Math.abs(aligned - v) > 1e-6) {
+                                  setCardPrice((prev) => ({ ...prev, [t.code]: String(aligned) }));
+                                  notify(`已自動對齊台股合法檔位：${v} → ${aligned}`);
+                                }
+                              }
+                            }}
+                            placeholder={aiSuggestedEntry > 0 ? aiSuggestedEntry.toFixed(2) : "AI建議價"}
+                            className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">停損價 (隨價連動)</label>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="0.05"
+                            value={cardStop[t.code] ?? ""}
+                            onChange={(e) =>
+                              setCardStop((prev) => ({ ...prev, [t.code]: e.target.value }))
+                            }
+                            onBlur={() => {
+                              const v = Number(cardStop[t.code]);
+                              if (v > 0) {
+                                const aligned = floorTwTick(v, t.isEtf);
+                                if (Math.abs(aligned - v) > 1e-6) {
+                                  setCardStop((prev) => ({ ...prev, [t.code]: String(aligned) }));
+                                }
+                              }
+                            }}
+                            placeholder={dynamicStop > 0 ? dynamicStop.toFixed(2) : "停損"}
+                            className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">停利價 (隨價連動)</label>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="0.05"
+                            value={cardTp[t.code] ?? ""}
+                            onChange={(e) =>
+                              setCardTp((prev) => ({ ...prev, [t.code]: e.target.value }))
+                            }
+                            onBlur={() => {
+                              const v = Number(cardTp[t.code]);
+                              if (v > 0) {
+                                const aligned = floorTwTick(v, t.isEtf);
+                                if (Math.abs(aligned - v) > 1e-6) {
+                                  setCardTp((prev) => ({ ...prev, [t.code]: String(aligned) }));
+                                }
+                              }
+                            }}
+                            placeholder={dynamicTp > 0 ? dynamicTp.toFixed(2) : "選填"}
+                            className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-0.5">
+                            股數 {isOddLotShares(chosenShares) ? "(零股)" : "(整張)"}
+                          </label>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={sel.mode === "DAY_TRADE" ? 1000 : 1}
+                            step={sel.mode === "DAY_TRADE" ? 1000 : 1}
+                            value={customRaw}
+                            onChange={(e) =>
+                              setCardShares((prev) => ({ ...prev, [t.code]: e.target.value }))
+                            }
+                            placeholder={
+                              sel.mode === "DAY_TRADE"
+                                ? defaultShares >= 1000
+                                  ? `${defaultShares}股`
+                                  : "限1000倍數"
+                                : `${defaultShares}股`
+                            }
+                            className="w-full rounded-lg border border-slate-700 bg-panelSoft px-2 py-1.5 text-slate-100"
+                          />
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        {sel.mode === "SWING" && (
+                          <div className="flex items-center gap-1 text-[10px]">
+                            {[100, 500, 1000].map((qPreset) => (
+                              <button
+                                key={qPreset}
+                                type="button"
+                                onClick={() =>
+                                  setCardShares((prev) => ({ ...prev, [t.code]: String(qPreset) }))
+                                }
+                                className="rounded-md border border-slate-700 bg-panelSoft px-1.5 py-1 text-slate-300 hover:border-amber-400 hover:text-amber-300"
+                              >
+                                {qPreset === 1000 ? "1張" : `${qPreset}股`}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          disabled={effEntry <= 0 || effStop <= 0 || chosenShares <= 0}
+                          onClick={() => {
+                            onPlaceSimOrder({
+                              code: t.code,
+                              name: t.name,
+                              industry: t.industry,
+                              tradeMode: sel.mode,
+                              side: sel.side,
+                              entryPrice: effEntry,
+                              stopPrice: effStop,
+                              takeProfitPrice: effTp > 0 ? effTp : undefined,
+                              customShares: chosenShares,
+                              note: `${
+                                sel.mode === "DAY_TRADE"
+                                  ? `盤中戰情當沖${sel.side === "SHORT" ? "放空" : "做多"}`
+                                  : isOddLotShares(chosenShares)
+                                  ? "盤中戰情零股下單"
+                                  : "盤中戰情波段下單"
+                              }${customPxRaw ? ` (自訂價${effEntry})` : ""}`,
+                            });
+                            setCardShares((prev) => ({ ...prev, [t.code]: "" }));
+                            setCardPrice((prev) => ({ ...prev, [t.code]: "" }));
+                            setCardStop((prev) => ({ ...prev, [t.code]: "" }));
+                            setCardTp((prev) => ({ ...prev, [t.code]: "" }));
+                            setOpenCustomOrder((prev) => ({ ...prev, [t.code]: false }));
+                            setFilterTab("ALL");
+                            setPinnedFlashCode(t.code);
+                            window.scrollTo({ top: 0, behavior: "smooth" });
+                            window.setTimeout(() => {
+                              setPinnedFlashCode((cur) => (cur === t.code ? null : cur));
+                            }, 3500);
+                          }}
+                          className="flex-1 rounded-xl bg-red-500 px-3 py-1.5 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
+                        >
+                          {marketSession.isIntraday
+                            ? `⚡ 模擬${sel.mode === "DAY_TRADE" ? "當沖" : isOddLotShares(chosenShares) ? "零股買進" : "買進"} ${chosenShares}股 @ ${effEntry.toFixed(2)}`
+                            : `📅 預約下營業日單 ${chosenShares}股 @ ${effEntry.toFixed(2)}`}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Plain-Language News & Official TWSE/TPEX Disposition/Attention Alert */}
@@ -1566,19 +1682,6 @@ export function LiveRadarPanel({
                   regulatoryAlert={regulatoryAlerts?.[t.code.trim().toUpperCase()]}
                   compact
                 />
-
-                {/* Intraday 5-Min K-Bars + Daily K-Line Chart */}
-                {isChartOpen && (dBars.length > 0 || rawIntra.length > 0) && (
-                  <KLineChart
-                    bars={dBars}
-                    intradayBars={rawIntra}
-                    defaultView={rawIntra.length > 0 ? "intraday" : "daily"}
-                    stopPrice={effStop}
-                    entryPrice={t.heldEntryPrice > 0 ? t.heldEntryPrice : effEntry}
-                    targetPrice={effTp > 0 ? effTp : undefined}
-                    height={195}
-                  />
-                )}
               </div>
             );
           })}
