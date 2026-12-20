@@ -62,6 +62,7 @@ class LiveUniverse:
     global_market: GlobalMarketInput = field(default_factory=GlobalMarketInput)
     whale_holdings: dict[str, pd.DataFrame] = field(default_factory=dict)
     odd_lot_prices: dict[str, dict] = field(default_factory=dict)
+    market_daily_quotes: dict[str, dict] = field(default_factory=dict)
 
 
 def finmind_get(
@@ -409,6 +410,97 @@ def fetch_twse_tpex_audition_codes(
     return selected[:limit]
 
 
+def _safe_float(raw) -> float:
+    if raw is None:
+        return 0.0
+    s = str(raw).replace(",", "").replace("+", "").strip()
+    if not s or s in ("-", "--", "---", "N/A", "X0.00"):
+        return 0.0
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def fetch_all_market_daily_quotes(client: Optional[httpx.Client] = None) -> dict[str, dict]:
+    """Fetch ALL TWSE + TPEX 4-digit stocks' latest daily OHLCV in just 2 free official OpenAPI calls."""
+    quotes: dict[str, dict] = {}
+    own = client is None
+    http = client or httpx.Client(timeout=25.0)
+    try:
+        # 1. TWSE listed stocks (STOCK_DAY_ALL)
+        try:
+            r = http.get(TWSE_OPEN_URL)
+            if r.status_code == 200:
+                for row in r.json() or []:
+                    code = str(row.get("Code", "")).strip().upper()
+                    if not EQUITY_CODE_RE.match(code):
+                        continue
+                    c = _safe_float(row.get("ClosingPrice"))
+                    if c <= 0:
+                        continue
+                    chg = _safe_float(row.get("Change"))
+                    prev_c = c - chg if (c - chg) > 0 else c
+                    o = _safe_float(row.get("OpeningPrice")) or c
+                    h = _safe_float(row.get("HighestPrice")) or max(o, c)
+                    lo = _safe_float(row.get("LowestPrice")) or min(o, c)
+                    vol = int(_safe_float(row.get("TradeVolume")))
+                    val = _safe_float(row.get("TradeValue")) or (c * vol)
+                    if vol <= 0:
+                        continue
+                    quotes[code] = {
+                        "name": str(row.get("Name", code)).strip(),
+                        "open": round(o, 2),
+                        "high": round(h, 2),
+                        "low": round(lo, 2),
+                        "close": round(c, 2),
+                        "prev_close": round(prev_c, 2),
+                        "day_ret": round((c / prev_c - 1.0) if prev_c > 0 else 0.0, 4),
+                        "volume": vol,
+                        "turnover": round(val, 0),
+                    }
+        except Exception:
+            pass
+
+        # 2. TPEX OTC stocks (tpex_mainboard_daily_close_quotes)
+        try:
+            r2 = http.get(TPEX_OPEN_URL)
+            if r2.status_code == 200:
+                for row in r2.json() or []:
+                    code = str(row.get("SecuritiesCompanyCode", "")).strip().upper()
+                    if not EQUITY_CODE_RE.match(code) or code in quotes:
+                        continue
+                    c = _safe_float(row.get("Close"))
+                    if c <= 0:
+                        continue
+                    chg = _safe_float(row.get("Change"))
+                    prev_c = c - chg if (c - chg) > 0 else c
+                    o = _safe_float(row.get("Open")) or c
+                    h = _safe_float(row.get("High")) or max(o, c)
+                    lo = _safe_float(row.get("Low")) or min(o, c)
+                    vol = int(_safe_float(row.get("TradingShares")))
+                    val = _safe_float(row.get("TransactionAmount")) or (c * vol)
+                    if vol <= 0:
+                        continue
+                    quotes[code] = {
+                        "name": str(row.get("CompanyName", code)).strip(),
+                        "open": round(o, 2),
+                        "high": round(h, 2),
+                        "low": round(lo, 2),
+                        "close": round(c, 2),
+                        "prev_close": round(prev_c, 2),
+                        "day_ret": round((c / prev_c - 1.0) if prev_c > 0 else 0.0, 4),
+                        "volume": vol,
+                        "turnover": round(val, 0),
+                    }
+        except Exception:
+            pass
+    finally:
+        if own:
+            http.close()
+    return quotes
+
+
 def fetch_live_universe(
     cfg: Config,
     token: str = "",
@@ -541,6 +633,7 @@ def fetch_live_universe(
         etf_prices=etf_px,
         dispositions=disp_codes,
         global_market=fetch_yahoo_global_market(),
+        market_daily_quotes=fetch_all_market_daily_quotes(),
     )
     # Fetch weekly TDCC big-shareholder holdings (>=400 & >=1000 lots) & EOD odd-lot prices
     # for top liquid stocks (capped to respect FinMind free-tier rate limits).

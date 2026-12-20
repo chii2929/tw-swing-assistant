@@ -514,6 +514,8 @@ export interface SectorStockItem {
   bias: "BULLISH" | "BEARISH" | "NEUTRAL";
   best_action: string;
   reason: string;
+  buy_score?: number;
+  has_full_history?: boolean;
 }
 
 export interface SectorSummary {

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
-import { BarChart3, Eye, Filter, Layers, PlusCircle, TrendingDown, TrendingUp } from "lucide-react";
+import { BarChart3, Eye, Filter, Layers, Loader2, PlusCircle, Search, TrendingDown, TrendingUp } from "lucide-react";
+import { fetchLatestBarsForCode } from "../aiDoctor";
 import {
   ChartBar,
   SectorExplorerPayload,
@@ -16,6 +17,7 @@ interface Props {
   whaleRadar?: WhaleRadarItem[];
   whaleAbReport?: WhaleABReport;
   charts: Record<string, ChartBar[]>;
+  finmindToken?: string;
   onAddToWatchlist?: (code: string, name: string) => void;
   onQuickSimOrder?: (order: {
     code: string;
@@ -46,6 +48,7 @@ export function SectorExplorerPanel({
   whaleRadar = [],
   whaleAbReport,
   charts,
+  finmindToken,
   onAddToWatchlist,
   onQuickSimOrder,
 }: Props) {
@@ -55,8 +58,35 @@ export function SectorExplorerPanel({
 
   const [selectedSectorId, setSelectedSectorId] = useState<string>("ALL");
   const [biasFilter, setBiasFilter] = useState<"ALL" | "BULLISH" | "BEARISH" | "NEUTRAL">("ALL");
-  const [sortBy, setSortBy] = useState<"day_ret" | "vol_ratio" | "whale" | "inst">("day_ret");
+  const [sortBy, setSortBy] = useState<"buy_score" | "day_ret" | "vol_ratio" | "whale" | "inst">("buy_score");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [pageLimit, setPageLimit] = useState(30);
   const [openChartCode, setOpenChartCode] = useState<string | null>(null);
+  const [onDemandCharts, setOnDemandCharts] = useState<Record<string, ChartBar[]>>({});
+  const [loadingChartCode, setLoadingChartCode] = useState<string | null>(null);
+
+  const handleToggleChart = async (code: string) => {
+    if (openChartCode === code) {
+      setOpenChartCode(null);
+      return;
+    }
+    setOpenChartCode(code);
+    const clean = code.replace(/^w-/, "");
+    if ((charts[clean]?.length ?? 0) > 0 || (onDemandCharts[clean]?.length ?? 0) > 0) {
+      return;
+    }
+    setLoadingChartCode(clean);
+    try {
+      const fetched = await fetchLatestBarsForCode(clean, finmindToken);
+      if (fetched.length > 0) {
+        setOnDemandCharts((prev) => ({ ...prev, [clean]: fetched }));
+      }
+    } catch {
+      // ignore fetch error
+    } finally {
+      setLoadingChartCode((cur) => (cur === clean ? null : cur));
+    }
+  };
 
   const filteredStocks = useMemo(() => {
     let list: SectorStockItem[] = allStocks;
@@ -71,13 +101,25 @@ export function SectorExplorerPanel({
     if (biasFilter !== "ALL") {
       list = list.filter((s) => s.bias === biasFilter);
     }
+    const q = searchQuery.trim().toUpperCase();
+    if (q) {
+      list = list.filter(
+        (s) => s.code.toUpperCase().includes(q) || s.name.toUpperCase().includes(q)
+      );
+    }
     return [...list].sort((a, b) => {
+      if (sortBy === "buy_score") {
+        const diff = (b.buy_score ?? 50) - (a.buy_score ?? 50);
+        return diff !== 0 ? diff : b.day_ret - a.day_ret;
+      }
       if (sortBy === "vol_ratio") return b.vol_ratio - a.vol_ratio;
       if (sortBy === "whale") return (b.whale_delta_1w ?? -99) - (a.whale_delta_1w ?? -99);
       if (sortBy === "inst") return b.inst_net_5d - a.inst_net_5d;
       return b.day_ret - a.day_ret;
     });
-  }, [allStocks, selectedSectorId, biasFilter, sortBy]);
+  }, [allStocks, selectedSectorId, biasFilter, searchQuery, sortBy]);
+
+  const visibleStocks = filteredStocks.slice(0, pageLimit);
 
   const themeSectors = sectors.filter((s) => s.kind === "THEME");
   const industrySectors = sectors.filter((s) => s.kind === "INDUSTRY");
@@ -199,13 +241,26 @@ export function SectorExplorerPanel({
                   </button>
                 ))}
               </div>
-              <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2 top-1.5 h-3 w-3 text-slate-500" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => {
+                      setSearchQuery(e.target.value);
+                      setPageLimit(30);
+                    }}
+                    placeholder="搜尋代號/股名"
+                    className="w-28 rounded-lg border border-slate-700 bg-bgDeep py-1 pl-6 pr-2 text-slate-100 placeholder:text-slate-500"
+                  />
+                </div>
                 <span>排序：</span>
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
                   className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-slate-100"
                 >
+                  <option value="buy_score">⭐ 購買推薦順序（預設）</option>
                   <option value="day_ret">漲跌幅由高到低</option>
                   <option value="vol_ratio">量比倍數由高到低</option>
                   <option value="whale">大戶持股週增由高到低</option>
@@ -215,139 +270,204 @@ export function SectorExplorerPanel({
             </div>
           </div>
 
-          {/* Filtered Stock Cards */}
+          {/* Filtered Stock Cards (Sorted by Buy Recommendation Priority by default) */}
           {filteredStocks.length === 0 ? (
             <div className="rounded-2xl border border-slate-800 bg-panel p-6 text-center text-xs text-slate-400">
               此分類目前無符合條件的個股（請調整分類或重新執行每日資料更新）。
             </div>
           ) : (
-            <div className="grid gap-3 sm:grid-cols-2">
-              {filteredStocks.map((st) => {
-                const bars = charts[st.code] ?? [];
-                const isOpen = openChartCode === st.code;
-                const stopEst = Number(Math.max(0.01, st.close - 2 * st.atr14).toFixed(2));
-                const tpEst = Number((st.close * 1.2).toFixed(2));
-                return (
-                  <div
-                    key={st.code}
-                    className="rounded-2xl border border-slate-800 bg-panel p-3.5 space-y-2 text-xs"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-sm font-extrabold text-white">{st.code}</span>
-                          <span className="font-bold text-slate-100">{st.name}</span>
-                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                            {st.industry}
-                          </span>
+            <div className="space-y-3">
+              <div className="text-[11px] text-slate-400 flex items-center justify-between px-1">
+                <span>
+                  共篩選出 <strong className="text-slate-100">{filteredStocks.length}</strong> 檔（目前顯示前{" "}
+                  {visibleStocks.length} 檔 · 依{" "}
+                  <strong className="text-amber-300">
+                    {sortBy === "buy_score"
+                      ? "⭐ 購買推薦順序"
+                      : sortBy === "day_ret"
+                      ? "漲跌幅"
+                      : sortBy === "vol_ratio"
+                      ? "量比"
+                      : sortBy === "whale"
+                      ? "大戶週增"
+                      : "法人5日買超"}
+                  </strong>{" "}
+                  排列）
+                </span>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {visibleStocks.map((st, idx) => {
+                  const bars = charts[st.code] ?? onDemandCharts[st.code] ?? [];
+                  const isOpen = openChartCode === st.code;
+                  const isLoadingChart = loadingChartCode === st.code;
+                  const stopEst = Number(Math.max(0.01, st.close - 2 * st.atr14).toFixed(2));
+                  const tpEst = Number((st.close * 1.2).toFixed(2));
+                  const scoreVal = st.buy_score ?? 50;
+                  return (
+                    <div
+                      key={st.code}
+                      className="rounded-2xl border border-slate-800 bg-panel p-3.5 space-y-2 text-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {sortBy === "buy_score" && idx < 3 && (
+                              <span className="rounded-md bg-amber-500 px-1.5 py-0.5 text-[10px] font-extrabold text-slate-950">
+                                #{idx + 1}
+                              </span>
+                            )}
+                            <span className="text-sm font-extrabold text-white">{st.code}</span>
+                            <span className="font-bold text-slate-100">{st.name}</span>
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                              {st.industry}
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                scoreVal >= 70
+                                  ? "bg-red-500/20 text-red-300 border border-red-500/35"
+                                  : scoreVal >= 55
+                                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                                  : "bg-slate-800 text-slate-400"
+                              }`}
+                            >
+                              ⭐ 推薦 {scoreVal}分
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-bold ${
+                                st.bias === "BULLISH"
+                                  ? "bg-red-500/20 text-red-300 border border-red-500/30"
+                                  : st.bias === "BEARISH"
+                                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                                  : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                              }`}
+                            >
+                              {st.bias === "BULLISH" ? (
+                                <TrendingUp className="h-3 w-3" />
+                              ) : st.bias === "BEARISH" ? (
+                                <TrendingDown className="h-3 w-3" />
+                              ) : null}
+                              {st.best_action}
+                            </span>
+                          </div>
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-bold ${
-                              st.bias === "BULLISH"
-                                ? "bg-red-500/20 text-red-300 border border-red-500/30"
-                                : st.bias === "BEARISH"
-                                ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                                : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                            }`}
+                        <div className="text-right">
+                          <div className={`text-base font-extrabold ${twColor(st.day_ret)}`}>
+                            {st.close.toFixed(2)}
+                          </div>
+                          <div className={`text-[11px] font-bold ${twColor(st.day_ret)}`}>
+                            {fmtPct(st.day_ret)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-panelSoft p-2 text-[11px]">
+                        <div>
+                          <div className="text-[10px] text-slate-400">成交量 / 量比</div>
+                          <div className="font-semibold text-slate-100">
+                            {Math.round(st.volume / 1000).toLocaleString()}張
+                            {st.has_full_history !== false ? ` · ${st.vol_ratio.toFixed(1)}x` : ""}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">5日法人淨買賣</div>
+                          <div className={`font-semibold ${twColor(st.inst_net_5d)}`}>
+                            {st.has_full_history !== false
+                              ? `${st.inst_net_5d > 0 ? "+" : ""}${Math.round(st.inst_net_5d / 1000).toLocaleString()}張`
+                              : "按需載入"}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">大戶(≥400張)週變</div>
+                          <div className={`font-semibold ${twColor(st.whale_delta_1w ?? 0)}`}>
+                            {st.whale_delta_1w !== null
+                              ? `${st.whale_delta_1w > 0 ? "+" : ""}${st.whale_delta_1w.toFixed(2)}%`
+                              : "—"}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-[11px] text-slate-400">{st.reason}</div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleChart(st.code)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-panelSoft px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
+                        >
+                          {isLoadingChart && <Loader2 className="h-3 w-3 animate-spin text-amber-400" />}
+                          {isOpen
+                            ? "收合 K 線"
+                            : bars.length > 0
+                            ? `📊 展開 K 線 (${bars.length})`
+                            : "📊 載入 K 線"}
+                        </button>
+                        {onAddToWatchlist && (
+                          <button
+                            type="button"
+                            onClick={() => onAddToWatchlist(st.code, st.name)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-300"
                           >
-                            {st.bias === "BULLISH" ? (
-                              <TrendingUp className="h-3 w-3" />
-                            ) : st.bias === "BEARISH" ? (
-                              <TrendingDown className="h-3 w-3" />
-                            ) : null}
-                            {st.best_action}
-                          </span>
-                        </div>
+                            <Eye className="h-3 w-3" /> +自選
+                          </button>
+                        )}
+                        {onQuickSimOrder && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onQuickSimOrder({
+                                code: st.code,
+                                name: st.name,
+                                industry: st.industry,
+                                tradeMode: "SWING",
+                                side: "LONG",
+                                entryPrice: st.close,
+                                stopPrice: stopEst,
+                                takeProfitPrice: tpEst,
+                                note: `分類探索(${st.industry})模擬下單`,
+                              })
+                            }
+                            className="ml-auto inline-flex items-center gap-1 rounded-lg bg-red-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-600"
+                          >
+                            <PlusCircle className="h-3 w-3" /> 模擬買進
+                          </button>
+                        )}
                       </div>
-                      <div className="text-right">
-                        <div className={`text-base font-extrabold ${twColor(st.day_ret)}`}>
-                          {st.close.toFixed(2)}
-                        </div>
-                        <div className={`text-[11px] font-bold ${twColor(st.day_ret)}`}>
-                          {fmtPct(st.day_ret)}
-                        </div>
-                      </div>
-                    </div>
 
-                    <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-panelSoft p-2 text-[11px]">
-                      <div>
-                        <div className="text-[10px] text-slate-400">成交量 / 量比</div>
-                        <div className="font-semibold text-slate-100">
-                          {Math.round(st.volume / 1000).toLocaleString()}張 · {st.vol_ratio.toFixed(1)}x
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-slate-400">5日法人淨買賣</div>
-                        <div className={`font-semibold ${twColor(st.inst_net_5d)}`}>
-                          {st.inst_net_5d > 0 ? "+" : ""}
-                          {Math.round(st.inst_net_5d / 1000).toLocaleString()}張
-                        </div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-slate-400">大戶(≥400張)週變</div>
-                        <div className={`font-semibold ${twColor(st.whale_delta_1w ?? 0)}`}>
-                          {st.whale_delta_1w !== null
-                            ? `${st.whale_delta_1w > 0 ? "+" : ""}${st.whale_delta_1w.toFixed(2)}%`
-                            : "—"}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="text-[11px] text-slate-400">{st.reason}</div>
-
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setOpenChartCode(isOpen ? null : st.code)}
-                        className="rounded-lg border border-slate-700 bg-panelSoft px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-800"
-                      >
-                        {isOpen ? "收合 K 線" : `📊 展開 K 線 (${bars.length})`}
-                      </button>
-                      {onAddToWatchlist && (
-                        <button
-                          type="button"
-                          onClick={() => onAddToWatchlist(st.code, st.name)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 text-[11px] font-semibold text-sky-300"
-                        >
-                          <Eye className="h-3 w-3" /> +自選
-                        </button>
-                      )}
-                      {onQuickSimOrder && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onQuickSimOrder({
-                              code: st.code,
-                              name: st.name,
-                              industry: st.industry,
-                              tradeMode: "SWING",
-                              side: "LONG",
-                              entryPrice: st.close,
-                              stopPrice: stopEst,
-                              takeProfitPrice: tpEst,
-                              note: `分類探索(${st.industry})模擬下單`,
-                            })
-                          }
-                          className="ml-auto inline-flex items-center gap-1 rounded-lg bg-red-500 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-red-600"
-                        >
-                          <PlusCircle className="h-3 w-3" /> 模擬買進
-                        </button>
+                      {isOpen && (
+                        isLoadingChart ? (
+                          <div className="rounded-xl bg-bgDeep/70 p-4 text-center text-[11px] text-slate-400">
+                            正在即時載入 {st.code} {st.name} 近期 60 日 K 線…
+                          </div>
+                        ) : bars.length > 0 ? (
+                          <KLineChart
+                            bars={bars}
+                            entryPrice={st.close}
+                            stopPrice={stopEst}
+                            targetPrice={tpEst}
+                            height={185}
+                          />
+                        ) : (
+                          <div className="rounded-xl bg-bgDeep/70 p-3 text-center text-[11px] text-slate-400">
+                            暫無歷史 K 線資料（請確認網路或 FinMind Token）。
+                          </div>
+                        )
                       )}
                     </div>
+                  );
+                })}
+              </div>
 
-                    {isOpen && bars.length > 0 && (
-                      <KLineChart
-                        bars={bars}
-                        entryPrice={st.close}
-                        stopPrice={stopEst}
-                        targetPrice={tpEst}
-                        height={185}
-                      />
-                    )}
-                  </div>
-                );
-              })}
+              {visibleStocks.length < filteredStocks.length && (
+                <button
+                  type="button"
+                  onClick={() => setPageLimit((n) => n + 30)}
+                  className="w-full rounded-xl border border-amber-500/35 bg-panel py-2.5 text-center text-xs font-semibold text-amber-300 hover:bg-amber-500/10"
+                >
+                  載入更多個股（還有 {filteredStocks.length - visibleStocks.length} 檔）
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -3282,6 +3282,7 @@ export default function App() {
             whaleRadar={snap.whale_radar}
             whaleAbReport={snap.whale_ab_report}
             charts={{ ...snap.charts, ...liveCharts }}
+            finmindToken={paper.finmindToken}
             onAddToWatchlist={handleAddToWatchlistOnly}
             onQuickSimOrder={(od) => {
               void placeUnifiedSimOrder(od);

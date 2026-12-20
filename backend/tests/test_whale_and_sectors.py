@@ -53,13 +53,24 @@ def test_whale_ab_backtest_and_radar():
 def test_sector_explorer_and_snapshot_export():
     cfg = load_config()
     u = make_backtest_universe(n=160, seed=7)
+    # Simulate extra full-market OpenAPI quotes (zero FinMind quota)
+    u.stock_directory["3029"] = ["零壹", "資訊服務業"]
+    u.market_daily_quotes["3029"] = {
+        "name": "零壹", "open": 120.0, "high": 126.0, "low": 119.5,
+        "close": 125.5, "prev_close": 120.0, "day_ret": 0.0458,
+        "volume": 2_500_000, "turnover": 310_000_000,
+    }
     sec = build_sector_explorer(u, cfg)
     sector_ids = {s["id"] for s in sec["sectors"]}
     assert "theme_cyber" in sector_ids
     assert "theme_biotech" in sector_ids
     codes = {st["code"] for st in sec["stocks"]}
     assert "6690" in codes
+    assert "3029" in codes
     assert "6446" in codes
+    # Verify default sort order is strictly non-increasing buy_score
+    scores = [st["buy_score"] for st in sec["stocks"]]
+    assert scores == sorted(scores, reverse=True)
 
     conn = connect(":memory:")
     migrate(conn)

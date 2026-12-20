@@ -95,6 +95,7 @@ class MockUniverse:
     global_market: GlobalMarketInput = field(default_factory=make_mock_global_market)
     whale_holdings: dict[str, pd.DataFrame] = field(default_factory=dict)
     odd_lot_prices: dict[str, dict] = field(default_factory=dict)
+    market_daily_quotes: dict[str, dict] = field(default_factory=dict)
 
 
 def make_universe(seed: int = 42, n_random: int = 30, n_planted: int = 3) -> MockUniverse:
