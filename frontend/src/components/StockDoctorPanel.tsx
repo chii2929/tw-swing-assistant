@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Bell,
   CheckCircle2,
   GripVertical,
@@ -44,7 +46,9 @@ interface Props {
   newsDigests?: Record<string, StockNewsDigest>;
   regulatoryAlerts?: Record<string, RegulatoryAlert>;
   radarOrder?: string[];
+  radarHiddenCodes?: string[];
   onChangeRadarOrder?: (next: string[]) => void;
+  onRemoveCloudCode?: (code: string) => void;
   onChangeWatchlist: (next: WatchStockItem[]) => void;
   onSaveKeys: (finmind: string, gemini: string) => void;
   onSimBuy?: (
@@ -71,7 +75,9 @@ export function StockDoctorPanel({
   newsDigests,
   regulatoryAlerts,
   radarOrder = [],
+  radarHiddenCodes = [],
   onChangeRadarOrder,
+  onRemoveCloudCode,
   onChangeWatchlist,
   onSaveKeys,
   onSimBuy,
@@ -94,7 +100,28 @@ export function StockDoctorPanel({
   >({});
   const autoRefreshedDateRef = useRef<string>("");
 
-  // Sync display order with LiveRadarPanel (`radarOrder`)
+  const [cloudDragCode, setCloudDragCode] = useState<string | null>(null);
+  const [cloudOverCode, setCloudOverCode] = useState<string | null>(null);
+
+  // Sync display order of BOTH Cloud Schedule (`watchlistUpdates`) and Local Watchlist with LiveRadarPanel (`radarOrder`)
+  const hiddenSet = useMemo(
+    () => new Set(radarHiddenCodes.map((c) => c.trim().toUpperCase())),
+    [radarHiddenCodes]
+  );
+
+  const orderedCloudUpdates = useMemo(() => {
+    const base = (watchlistUpdates ?? []).filter(
+      (wu) => !hiddenSet.has(wu.code.trim().toUpperCase())
+    );
+    if (!radarOrder.length) return base;
+    const rankMap = new Map(radarOrder.map((c, idx) => [c.trim().toUpperCase(), idx]));
+    return [...base].sort((a, b) => {
+      const ra = rankMap.get(a.code.trim().toUpperCase()) ?? 9999;
+      const rb = rankMap.get(b.code.trim().toUpperCase()) ?? 9999;
+      return ra - rb;
+    });
+  }, [watchlistUpdates, radarOrder, hiddenSet]);
+
   const orderedWatchlist = useMemo(() => {
     if (!radarOrder.length) return watchlist;
     const rankMap = new Map(radarOrder.map((c, idx) => [c.trim().toUpperCase(), idx]));
@@ -110,6 +137,7 @@ export function StockDoctorPanel({
     const baseCodes = Array.from(
       new Set([
         ...radarOrder.map((c) => c.trim().toUpperCase()),
+        ...orderedCloudUpdates.map((wu) => wu.code.trim().toUpperCase()),
         ...orderedWatchlist.map((w) => w.code.trim().toUpperCase()),
       ])
     );
@@ -128,6 +156,10 @@ export function StockDoctorPanel({
     onChangeRadarOrder ? reorderDocCodes : undefined,
     260
   );
+  const cloudTouchDrag = useLongPressReorder(
+    onChangeRadarOrder ? reorderDocCodes : undefined,
+    240
+  );
 
   const runDiagnosis = async (target: WatchStockItem, listSnapshot: WatchStockItem[]) => {
     setRunningId(target.id);
@@ -138,7 +170,8 @@ export function StockDoctorPanel({
         finmindToken,
         geminiApiKey,
         marketBear,
-        intradayProxyUrl
+        intradayProxyUrl,
+        stockDirectory
       );
       const updated = listSnapshot.map((w) =>
         w.id === target.id
@@ -168,7 +201,8 @@ export function StockDoctorPanel({
             finmindToken,
             geminiApiKey,
             marketBear,
-            intradayProxyUrl
+            intradayProxyUrl,
+            stockDirectory
           );
           current = current.map((w) =>
             w.id === item.id ? { ...w, name: report.name, lastReport: report } : w
@@ -437,54 +471,153 @@ export function StockDoctorPanel({
         )}
       </form>
 
-      {/* Cloud Daily Watchlist Updates (from WATCHLIST_CODES / config.yaml) */}
-      {watchlistUpdates && watchlistUpdates.length > 0 && (
+      {/* Cloud Daily Watchlist Updates (2-way synced with LiveRadarPanel order + delete) */}
+      {orderedCloudUpdates.length > 0 && (
         <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 space-y-1.5 text-xs">
-          <div className="flex items-center justify-between text-[11px] font-semibold text-sky-300">
-            <span>🔔 雲端排程每日自動追蹤更新（同步推播 Telegram）</span>
-            <span>{watchlistUpdates[0]?.trade_date}</span>
+          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-sky-300">
+            <span>
+              🔔 雲端排程每日自動追蹤更新（拖曳／長按可調順序，與盤中盯盤雙向同步）
+            </span>
+            <span>{orderedCloudUpdates[0]?.trade_date}</span>
           </div>
           <div className="space-y-1">
-            {watchlistUpdates.map((wu) => (
-              <div
-                key={wu.code}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-bgDeep/70 px-2.5 py-1.5"
-              >
-                <div>
-                  <strong className="text-slate-100">
-                    {wu.code} {wu.name}
-                  </strong>{" "}
-                  <span className={wu.day_ret >= 0 ? "text-twUp" : "text-twDown"}>
-                    {wu.close} ({wu.day_ret >= 0 ? "+" : ""}
-                    {(wu.day_ret * 100).toFixed(1)}%)
-                  </span>{" "}
-                  <span className="text-[11px] text-slate-400">
-                    · 限價 &le;{wu.limit_buy_price} × {wu.suggested_shares}股 · 停損 {wu.stop_trigger_price}
-                  </span>
+            {orderedCloudUpdates.map((wu, idx) => {
+              const cCode = wu.code.trim().toUpperCase();
+              const isDrag =
+                cloudDragCode === cCode || cloudTouchDrag.touchDragCode === cCode;
+              const isOver =
+                (cloudOverCode === cCode && cloudDragCode !== cCode) ||
+                (cloudTouchDrag.touchOverCode === cCode &&
+                  cloudTouchDrag.touchDragCode !== cCode);
+              return (
+                <div
+                  key={wu.code}
+                  data-reorder-cloud={cCode}
+                  draggable={Boolean(onChangeRadarOrder)}
+                  {...cloudTouchDrag.getTouchHandlers(cCode, "data-reorder-cloud")}
+                  onDragStart={() => setCloudDragCode(cCode)}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (cloudOverCode !== cCode) setCloudOverCode(cCode);
+                  }}
+                  onDragLeave={() => {
+                    if (cloudOverCode === cCode) setCloudOverCode(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    if (cloudDragCode) reorderDocCodes(cloudDragCode, cCode);
+                    setCloudDragCode(null);
+                    setCloudOverCode(null);
+                  }}
+                  onDragEnd={() => {
+                    setCloudDragCode(null);
+                    setCloudOverCode(null);
+                  }}
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 transition select-none touch-manipulation ${
+                    isDrag
+                      ? "opacity-60 bg-amber-500/20 ring-2 ring-amber-400"
+                      : isOver
+                      ? "bg-amber-500/15 ring-1 ring-amber-400"
+                      : "bg-bgDeep/70"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <GripVertical
+                      className="h-3.5 w-3.5 text-slate-500 shrink-0 cursor-grab"
+                      aria-label="拖曳調整順序"
+                    />
+                    <strong className="text-slate-100">
+                      {wu.code} {wu.name}
+                    </strong>{" "}
+                    <span className={wu.day_ret >= 0 ? "text-twUp" : "text-twDown"}>
+                      {wu.close} ({wu.day_ret >= 0 ? "+" : ""}
+                      {(wu.day_ret * 100).toFixed(1)}%)
+                    </span>{" "}
+                    <span className="text-[11px] text-slate-400">
+                      · 限價 &le;{wu.limit_buy_price} × {wu.suggested_shares}股 · 停損 {wu.stop_trigger_price}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <span className="text-[11px] text-amber-300 mr-1">{wu.verdict_badge}</span>
+                    {onChangeRadarOrder && idx > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          reorderDocCodes(cCode, orderedCloudUpdates[idx - 1].code)
+                        }
+                        title="上移（同步盤中盯盤）"
+                        className="rounded border border-slate-700 bg-panelSoft p-0.5 text-slate-400 hover:border-amber-400 hover:text-amber-300"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                    )}
+                    {onChangeRadarOrder && idx < orderedCloudUpdates.length - 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          reorderDocCodes(cCode, orderedCloudUpdates[idx + 1].code)
+                        }
+                        title="下移（同步盤中盯盤）"
+                        className="rounded border border-slate-700 bg-panelSoft p-0.5 text-slate-400 hover:border-amber-400 hover:text-amber-300"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
+                    )}
+                    {onRemoveCloudCode && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveCloudCode(cCode)}
+                        title="從雲端排程顯示與盤中盯盤同步移除"
+                        className="rounded border border-slate-700 bg-panelSoft p-0.5 text-slate-500 hover:border-red-500/50 hover:text-red-400"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <span className="text-[11px] text-amber-300">{wu.verdict_badge}</span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Evaluated Watchlist / Holdings Cards (synced with LiveRadar order + mobile long-press drag) */}
+      {/* Evaluated Watchlist / Holdings Cards (synced with Cloud Schedule & LiveRadar order + mobile long-press drag) */}
       {orderedWatchlist.length > 0 && (
         <div className="space-y-2.5 pt-1">
-          {orderedWatchlist.map((w) => {
+          {orderedWatchlist.map((w, wIdx) => {
             const rep = w.lastReport;
             const isBusy = runningId === w.id;
             const showChart = openChartId === w.id;
             const cleanCode = w.code.trim().toUpperCase();
-            const isDragging = docTouchDrag.touchDragCode === cleanCode;
+            const isDragging =
+              docTouchDrag.touchDragCode === cleanCode || cloudDragCode === cleanCode;
             const isDragOver =
-              docTouchDrag.touchOverCode === cleanCode &&
-              docTouchDrag.touchDragCode !== cleanCode;
+              (docTouchDrag.touchOverCode === cleanCode &&
+                docTouchDrag.touchDragCode !== cleanCode) ||
+              (cloudOverCode === cleanCode && cloudDragCode !== cleanCode);
             return (
               <div
                 key={w.id}
                 data-reorder-doc={cleanCode}
+                draggable={Boolean(onChangeRadarOrder)}
+                onDragStart={() => setCloudDragCode(cleanCode)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (cloudOverCode !== cleanCode) setCloudOverCode(cleanCode);
+                }}
+                onDragLeave={() => {
+                  if (cloudOverCode === cleanCode) setCloudOverCode(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (cloudDragCode) reorderDocCodes(cloudDragCode, cleanCode);
+                  setCloudDragCode(null);
+                  setCloudOverCode(null);
+                }}
+                onDragEnd={() => {
+                  setCloudDragCode(null);
+                  setCloudOverCode(null);
+                }}
                 className={`rounded-xl border p-3.5 space-y-2.5 text-xs transition ${
                   isDragging
                     ? "opacity-60 border-amber-400 bg-amber-500/20 ring-2 ring-amber-400"
@@ -508,7 +641,18 @@ export function StockDoctorPanel({
                         : "自選觀察"}
                     </span>
                     <strong className="text-sm text-slate-100">
-                      {w.code} {rep?.name || w.name}
+                      {w.code}{" "}
+                      {(() => {
+                        const cands = [
+                          lookupStockSync(w.code, stockDirectory)?.name,
+                          watchlistUpdates?.find(
+                            (u) => u.code.trim().toUpperCase() === cleanCode
+                          )?.name,
+                          rep?.name,
+                          w.name,
+                        ].filter((s): s is string => Boolean(s && s.trim() && s.trim() !== cleanCode));
+                        return cands.find((s) => /[\u4e00-\u9fff]/.test(s)) || cands[0] || cleanCode;
+                      })()}
                     </strong>
                     {rep && (
                       <span className="ml-1.5 text-[11px] text-slate-400">
@@ -540,6 +684,26 @@ export function StockDoctorPanel({
                       >
                         {rep.verdictBadge}
                       </span>
+                    )}
+                    {onChangeRadarOrder && wIdx > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => reorderDocCodes(cleanCode, orderedWatchlist[wIdx - 1].code)}
+                        title="上移（同步雲端排程＆盤中盯盤）"
+                        className="rounded-lg border border-slate-700 p-1 text-slate-400 hover:border-amber-400 hover:text-amber-300"
+                      >
+                        <ArrowUp className="h-3 w-3" />
+                      </button>
+                    )}
+                    {onChangeRadarOrder && wIdx < orderedWatchlist.length - 1 && (
+                      <button
+                        type="button"
+                        onClick={() => reorderDocCodes(cleanCode, orderedWatchlist[wIdx + 1].code)}
+                        title="下移（同步雲端排程＆盤中盯盤）"
+                        className="rounded-lg border border-slate-700 p-1 text-slate-400 hover:border-amber-400 hover:text-amber-300"
+                      >
+                        <ArrowDown className="h-3 w-3" />
+                      </button>
                     )}
                     <button
                       type="button"

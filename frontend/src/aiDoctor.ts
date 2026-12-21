@@ -1,6 +1,14 @@
 import { floorTwTick, suggestShares } from "./paperStore";
-import { isEtfCode, isInverseEtf } from "./stockLookup";
+import { isEtfCode, isInverseEtf, lookupStockSync } from "./stockLookup";
 import { ChartBar } from "./types";
+
+function preferChineseName(code: string, ...candidates: (string | undefined | null)[]): string {
+  const cleanList = candidates
+    .map((s) => String(s || "").trim())
+    .filter((s) => s.length > 0 && s.toUpperCase() !== code.toUpperCase());
+  const cjk = cleanList.find((s) => /[\u4e00-\u9fff]/.test(s));
+  return cjk || cleanList[0] || code;
+}
 
 export interface WatchStockItem {
   id: string;
@@ -108,7 +116,8 @@ export async function diagnoseStockOnDemand(
   finmindToken?: string,
   geminiApiKey?: string,
   marketBear?: boolean,
-  intradayProxyUrl?: string
+  intradayProxyUrl?: string,
+  stockDirectory?: Record<string, string[]>
 ): Promise<StockDiagnosisReport> {
   const code = item.code.trim().toUpperCase();
   const isEtf = isEtfCode(code);
@@ -169,11 +178,12 @@ export async function diagnoseStockOnDemand(
 
   const info = infoRows[0] || {};
   const isEmerging = String(info.type || "").toLowerCase() === "emerging";
+  const dirMeta = lookupStockSync(code, stockDirectory);
 
   if (!pxRows.length) {
-    if (isEmerging || info.stock_name || item.avgPrice > 0) {
+    if (isEmerging || info.stock_name || dirMeta?.name || item.avgPrice > 0) {
       // Allow Emerging (興櫃) stock to be added & tracked even when proxy isn't configured yet
-      const stockName = String(info.stock_name || workerName || item.name || code);
+      const stockName = preferChineseName(code, String(info.stock_name || ""), dirMeta?.name, item.name, workerName);
       const refPx = item.avgPrice > 0 ? item.avgPrice : 0;
       return {
         evaluatedAt: new Date().toISOString().slice(0, 10),
@@ -223,7 +233,7 @@ export async function diagnoseStockOnDemand(
   }
   const isDisposition = dispRows.length > 0;
 
-  const stockName = String(info.stock_name || workerName || item.name || code);
+  const stockName = preferChineseName(code, String(info.stock_name || ""), dirMeta?.name, item.name, workerName);
   const isInverse = isInverseEtf(code, stockName);
   const industry = isInverse
     ? "反向型 ETF"

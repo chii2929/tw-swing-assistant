@@ -2552,9 +2552,30 @@ export default function App() {
               newsDigests={snap.news_digests}
               regulatoryAlerts={snap.regulatory_alerts}
               radarOrder={paper.radarOrder ?? []}
+              radarHiddenCodes={paper.radarHiddenCodes ?? []}
               onChangeRadarOrder={(nextOrder) =>
                 void updatePaper({ ...paperRef.current, radarOrder: nextOrder })
               }
+              onRemoveCloudCode={(codeToDel) => {
+                const clean = codeToDel.trim().toUpperCase();
+                const nextWl = (paperRef.current.watchlist ?? []).filter(
+                  (w) => w.code.trim().toUpperCase() !== clean
+                );
+                const nextOrder = (paperRef.current.radarOrder ?? []).filter(
+                  (c) => c.trim().toUpperCase() !== clean
+                );
+                const hiddenSet = new Set(
+                  (paperRef.current.radarHiddenCodes ?? []).map((c) => c.trim().toUpperCase())
+                );
+                hiddenSet.add(clean);
+                void updatePaper({
+                  ...paperRef.current,
+                  watchlist: nextWl,
+                  radarOrder: nextOrder,
+                  radarHiddenCodes: Array.from(hiddenSet),
+                });
+                notify(`已從雲端排程顯示、自選與盤中盯盤同步移除 ${clean}！（點「同步推播」可複製更新後的代號清單）`);
+              }}
               onChangeWatchlist={(next: WatchStockItem[]) => {
                 const prevCodes = new Set(
                   (paperRef.current.watchlist ?? []).map((w) => w.code.trim().toUpperCase())
