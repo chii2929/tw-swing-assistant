@@ -72,6 +72,7 @@ export interface UnifiedRadarTarget {
   heldShares: number;
   heldEntryPrice: number;
   activeStopPrice: number;
+  activeTakeProfit: number;
   tradeMode: TradeMode;
   side: TradeSide;
   candidate?: Candidate;
@@ -241,6 +242,7 @@ export function LiveRadarPanel({
           heldShares: 0,
           heldEntryPrice: 0,
           activeStopPrice: 0,
+          activeTakeProfit: 0,
           tradeMode: "SWING",
           side: "LONG",
         };
@@ -255,7 +257,15 @@ export function LiveRadarPanel({
       it.isUserTracked = true;
       it.isHeldOrSim = true;
       it.heldShares += h.shares;
-      if (it.heldEntryPrice === 0) it.heldEntryPrice = h.avgPrice;
+      if (it.heldEntryPrice === 0 && h.avgPrice > 0) {
+        it.heldEntryPrice = h.avgPrice;
+      }
+      if (it.activeStopPrice === 0 && h.avgPrice > 0) {
+        it.activeStopPrice = floorTwTick(h.avgPrice * 0.94, it.isEtf);
+      }
+      if (it.activeTakeProfit === 0 && h.avgPrice > 0) {
+        it.activeTakeProfit = floorTwTick(h.avgPrice * 1.2, it.isEtf);
+      }
       const tag = `真實持股(${h.shares}股)`;
       if (!it.sources.includes(tag)) it.sources.push(tag);
     });
@@ -268,6 +278,13 @@ export function LiveRadarPanel({
       it.heldShares += p.shares;
       it.heldEntryPrice = p.entry_price;
       it.activeStopPrice = p.current_stop;
+      it.activeTakeProfit =
+        p.take_profit && p.take_profit > 0
+          ? p.take_profit
+          : floorTwTick(
+              p.entry_price * (p.side === "SHORT" ? 0.965 : p.trade_mode === "DAY_TRADE" ? 1.035 : 1.2),
+              it.isEtf
+            );
       it.tradeMode = p.trade_mode ?? "SWING";
       it.side = p.side ?? "LONG";
       const tag = p.trade_mode === "DAY_TRADE" ? `模擬當沖(${p.shares}股)` : `模擬持倉(${p.shares}股)`;
@@ -1084,8 +1101,24 @@ export function LiveRadarPanel({
                   })
                 : null;
 
-            const monitorStop =
-              t.heldShares > 0 && t.activeStopPrice > 0 ? t.activeStopPrice : effStop;
+            const isHeldAnchor = t.heldShares > 0 && t.heldEntryPrice > 0;
+            const heldStop =
+              isHeldAnchor && t.activeStopPrice > 0
+                ? t.activeStopPrice
+                : isHeldAnchor
+                ? floorTwTick(t.heldEntryPrice * 0.94, t.isEtf)
+                : effStop;
+            const heldTp =
+              isHeldAnchor && t.activeTakeProfit > 0
+                ? t.activeTakeProfit
+                : isHeldAnchor
+                ? floorTwTick(t.heldEntryPrice * 1.2, t.isEtf)
+                : effTp;
+
+            const monitorStop = isHeldAnchor ? heldStop : effStop;
+            const chartEntry = isHeldAnchor && !hasCustomPx ? t.heldEntryPrice : effEntry;
+            const chartStop = isHeldAnchor && !hasCustomPx ? heldStop : effStop;
+            const chartTp = isHeldAnchor && !hasCustomPx ? heldTp : effTp;
             const distPct =
               livePx > 0 && monitorStop > 0
                 ? sel.side === "SHORT"
@@ -1352,9 +1385,9 @@ export function LiveRadarPanel({
                         bars={dBars}
                         intradayBars={rawIntra}
                         defaultView={rawIntra.length > 0 ? "intraday" : "daily"}
-                        stopPrice={effStop}
-                        entryPrice={t.heldEntryPrice > 0 ? t.heldEntryPrice : effEntry}
-                        targetPrice={effTp > 0 ? effTp : undefined}
+                        stopPrice={chartStop}
+                        entryPrice={chartEntry}
+                        targetPrice={chartTp > 0 ? chartTp : undefined}
                         height={205}
                       />
                     )}
@@ -1399,40 +1432,67 @@ export function LiveRadarPanel({
 
                   {advice && (() => {
                     const isDtCard = sel.mode === "DAY_TRADE";
-                    const cardCost = estimateOrderCost(effEntry, chosenShares);
+                    const showHeldBasis = isHeldAnchor && !hasCustomPx && !isCustomOrderOpen;
+                    const dispEntry = showHeldBasis ? t.heldEntryPrice : effEntry;
+                    const dispStop = showHeldBasis ? heldStop : effStop;
+                    const dispTp = showHeldBasis ? heldTp : effTp;
+                    const dispShares = showHeldBasis ? t.heldShares : chosenShares;
+                    const cardCost = estimateOrderCost(dispEntry, dispShares);
+                    const cardLivePnl =
+                      showHeldBasis && dispEntry > 0 && livePx > 0
+                        ? estimateNetPnl(dispEntry, livePx, dispShares, isDtCard, sel.side, t.code)
+                        : 0;
                     const cardStopPnl =
-                      effEntry > 0 && effStop > 0
-                        ? estimateNetPnl(effEntry, effStop, chosenShares, isDtCard, sel.side, t.code)
+                      dispEntry > 0 && dispStop > 0
+                        ? estimateNetPnl(dispEntry, dispStop, dispShares, isDtCard, sel.side, t.code)
                         : 0;
                     const cardTpPnl =
-                      effEntry > 0 && effTp > 0
-                        ? estimateNetPnl(effEntry, effTp, chosenShares, isDtCard, sel.side, t.code)
+                      dispEntry > 0 && dispTp > 0
+                        ? estimateNetPnl(dispEntry, dispTp, dispShares, isDtCard, sel.side, t.code)
                         : 0;
                     return (
                       <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-800 bg-bgDeep/70 p-2.5 text-xs">
+                        {showHeldBasis && (
+                          <div className="col-span-3 flex flex-wrap items-center justify-between gap-1 border-b border-amber-500/25 pb-1.5 text-[10.5px]">
+                            <span className="font-bold text-amber-300">
+                              📌 依你的購入均價基準計算（停損與目標價皆鎖定你的成本）
+                            </span>
+                            <span className={`font-bold ${twColor(cardLivePnl)}`}>
+                              目前淨損益 {fmtNtd(cardLivePnl)} (
+                              {fmtSignedReturnPct(dispEntry, livePx, sel.side)})
+                            </span>
+                          </div>
+                        )}
                         <div>
                           <div className="text-[10px] text-slate-400">
-                            {sel.side === "SHORT" ? "建議先賣價" : "建議買進價"} ({chosenShares}股)
+                            {showHeldBasis
+                              ? `你的購入均價 (${dispShares}股)`
+                              : `${sel.side === "SHORT" ? "建議先賣價" : "建議買進價"} (${dispShares}股)`}
                           </div>
                           <div className="font-bold text-slate-100">
-                            {sel.side === "SHORT" ? "≥" : "≤"} {effEntry.toFixed(2)}
+                            {showHeldBasis ? "" : sel.side === "SHORT" ? "≥ " : "≤ "}
+                            {dispEntry.toFixed(2)}
                           </div>
                           <div className="text-[10px] text-amber-300">
                             含費 NT${cardCost.toLocaleString()}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[10px] text-slate-400">防守停損 (觸價實損)</div>
-                          <div className="font-bold text-twDown">{effStop.toFixed(2)}</div>
+                          <div className="text-[10px] text-slate-400">
+                            {showHeldBasis ? "持倉停損 (觸價實損)" : "防守停損 (觸價實損)"}
+                          </div>
+                          <div className="font-bold text-twDown">{dispStop.toFixed(2)}</div>
                           <div className="text-[10px] font-semibold text-twDown">
-                            {fmtSignedReturnPct(effEntry, effStop, sel.side)} / {fmtNtd(cardStopPnl)}
+                            {fmtSignedReturnPct(dispEntry, dispStop, sel.side)} / {fmtNtd(cardStopPnl)}
                           </div>
                         </div>
                         <div>
-                          <div className="text-[10px] text-slate-400">目標停利 (達標實賺)</div>
-                          <div className="font-bold text-twUp">{effTp.toFixed(2)}</div>
+                          <div className="text-[10px] text-slate-400">
+                            {showHeldBasis ? "持倉目標 (達標實賺)" : "目標停利 (達標實賺)"}
+                          </div>
+                          <div className="font-bold text-twUp">{dispTp.toFixed(2)}</div>
                           <div className="text-[10px] font-semibold text-twUp">
-                            {fmtSignedReturnPct(effEntry, effTp, sel.side)} / {fmtNtd(cardTpPnl)}
+                            {fmtSignedReturnPct(dispEntry, dispTp, sel.side)} / {fmtNtd(cardTpPnl)}
                           </div>
                         </div>
                         <div className="col-span-3 border-t border-slate-800/80 pt-1.5 text-[11px] text-slate-300">

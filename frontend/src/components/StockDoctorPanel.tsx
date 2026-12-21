@@ -37,6 +37,7 @@ interface Props {
   marketBear?: boolean;
   finmindToken: string;
   geminiApiKey: string;
+  intradayProxyUrl?: string;
   stockDirectory?: Record<string, string[]>;
   tradeDate?: string;
   watchlistUpdates?: WatchlistDailyUpdate[];
@@ -63,6 +64,7 @@ export function StockDoctorPanel({
   marketBear,
   finmindToken,
   geminiApiKey,
+  intradayProxyUrl,
   stockDirectory,
   tradeDate,
   watchlistUpdates,
@@ -135,7 +137,8 @@ export function StockDoctorPanel({
         swingBudget,
         finmindToken,
         geminiApiKey,
-        marketBear
+        marketBear,
+        intradayProxyUrl
       );
       const updated = listSnapshot.map((w) =>
         w.id === target.id
@@ -164,7 +167,8 @@ export function StockDoctorPanel({
             swingBudget,
             finmindToken,
             geminiApiKey,
-            marketBear
+            marketBear,
+            intradayProxyUrl
           );
           current = current.map((w) =>
             w.id === item.id ? { ...w, name: report.name, lastReport: report } : w

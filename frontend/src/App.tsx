@@ -1074,6 +1074,8 @@ export default function App() {
 
     const allCodes = Array.from(
       new Set([
+        ...stockReplay.holdings.map((h) => h.code),
+        ...etfReplay.holdings.map((h) => h.code),
         ...simPos.map((p) => p.code),
         ...simPend.map((o) => o.code),
         ...aiDtPos.map((p) => p.code),
@@ -1117,11 +1119,17 @@ export default function App() {
       const latestSim = paperRef.current.appSim;
       if (latestSim) {
         const sessRec = getTaiwanMarketSession();
+        const liveOddMap: Record<string, import("./types").OddLotQuote> = {
+          ...(activeSnap.odd_lot_prices ?? {}),
+        };
+        Object.entries(quotes).forEach(([c, q]) => {
+          if (q.oddLot && q.oddLot.price > 0) liveOddMap[c.trim().toUpperCase()] = q.oddLot;
+        });
         const { nextSim, filledEvents } = reconcileAllPendingOrders(
           latestSim,
           nextDaily,
           nextIntra,
-          snap?.odd_lot_prices ?? {},
+          liveOddMap,
           sessRec.todayTw,
           sessRec.isIntraday
         );
@@ -2537,6 +2545,7 @@ export default function App() {
               marketBear={market.bear}
               finmindToken={paper.finmindToken ?? ""}
               geminiApiKey={paper.geminiApiKey ?? ""}
+              intradayProxyUrl={paper.intradayProxyUrl ?? ""}
               stockDirectory={snap.stock_directory}
               tradeDate={snap.meta.trade_date}
               watchlistUpdates={snap.watchlist_updates}
@@ -3326,7 +3335,14 @@ export default function App() {
                 activeSimAccountId: accId,
               });
             }}
-            oddLotPrices={snap.odd_lot_prices}
+            oddLotPrices={{
+              ...(snap.odd_lot_prices ?? {}),
+              ...Object.fromEntries(
+                Object.entries(liveQuotes)
+                  .filter(([, q]) => q.oddLot && q.oddLot.price > 0)
+                  .map(([c, q]) => [c.trim().toUpperCase(), q.oddLot!])
+              ),
+            }}
             regulatoryAlerts={snap.regulatory_alerts}
             radarOrder={paper.radarOrder ?? []}
             hiddenWatchlistIds={paper.hiddenWatchlistIds ?? []}

@@ -139,18 +139,24 @@ export async function fetchSilentIntradayBatch(
   const updatedIntra: Record<string, IntradayBar[]> = {};
   if (!unique.length) return { quotes, updatedDaily, updatedIntra };
 
-  // 1. Try user's Cloudflare Worker live proxy (if configured) OR local FastAPI `/api/intraday`
+  // 1. Try user's Cloudflare Worker live proxy (chunked by 25 codes so >30 stocks NEVER get dropped)
+  //    OR local FastAPI `/api/intraday`
   const baseProxy = intradayProxyUrl?.trim().replace(/\/+$/, "");
-  const intradayEndpoint = baseProxy
-    ? `${baseProxy}?codes=${encodeURIComponent(unique.join(","))}`
-    : `/api/intraday?codes=${encodeURIComponent(unique.join(","))}`;
-  try {
-    const res = await fetch(intradayEndpoint, {
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const contentType = res.headers.get("content-type") || "";
-      if (contentType.includes("application/json")) {
+  const codeChunks: string[][] = [];
+  for (let i = 0; i < unique.length; i += 25) {
+    codeChunks.push(unique.slice(i, i + 25));
+  }
+  const cacheBust = Date.now();
+  await Promise.all(
+    codeChunks.map(async (chunk) => {
+      const intradayEndpoint = baseProxy
+        ? `${baseProxy}?codes=${encodeURIComponent(chunk.join(","))}&t=${cacheBust}`
+        : `/api/intraday?codes=${encodeURIComponent(chunk.join(","))}&t=${cacheBust}`;
+      try {
+        const res = await fetch(intradayEndpoint, { cache: "no-store" });
+        if (!res.ok) return;
+        const contentType = res.headers.get("content-type") || "";
+        if (!contentType.includes("application/json")) return;
         const payload = await res.json();
         const items = payload?.items || {};
         Object.entries(items).forEach(([code, raw]) => {
@@ -206,12 +212,44 @@ export async function fetchSilentIntradayBatch(
                 }
               : undefined,
           };
+
+          // Immediately sync latest official/intraday close into daily bars so AppSimPanel & charts update on first click!
+          const prevBars = existingDaily[code] ?? [];
+          if (it.close > 0 && it.date) {
+            const lastB = prevBars[prevBars.length - 1];
+            if (lastB && lastB.time === it.date) {
+              const nextBars = [...prevBars];
+              nextBars[nextBars.length - 1] = {
+                ...lastB,
+                open: it.open > 0 ? it.open : lastB.open,
+                high: Math.max(lastB.high, it.high, it.close),
+                low: it.low > 0 ? Math.min(lastB.low, it.low, it.close) : lastB.low,
+                close: it.close,
+                volume: it.volume > 0 ? it.volume : lastB.volume,
+              };
+              updatedDaily[code] = nextBars;
+            } else if (!lastB || it.date > lastB.time) {
+              const appended: ChartBar = {
+                time: it.date,
+                open: it.open > 0 ? it.open : it.close,
+                high: it.high > 0 ? it.high : it.close,
+                low: it.low > 0 ? it.low : it.close,
+                close: it.close,
+                volume: it.volume,
+                ma5: lastB?.ma5 ?? null,
+                ma10: lastB?.ma10 ?? null,
+                ma20: lastB?.ma20 ?? null,
+                ma60: lastB?.ma60 ?? null,
+              };
+              updatedDaily[code] = [...prevBars, appended].slice(-80);
+            }
+          }
         });
+      } catch {
+        // Static GitHub Pages mode -> continue to FinMind fallback silently
       }
-    }
-  } catch {
-    // Static GitHub Pages mode -> continue to FinMind fallback silently
-  }
+    })
+  );
 
   // 2. Fetch daily bars via FinMind for any codes missing intraday quotes OR missing daily K-line history!
   const needDaily = unique.filter(

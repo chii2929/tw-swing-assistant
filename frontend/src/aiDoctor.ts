@@ -107,7 +107,8 @@ export async function diagnoseStockOnDemand(
   swingBudget: number,
   finmindToken?: string,
   geminiApiKey?: string,
-  marketBear?: boolean
+  marketBear?: boolean,
+  intradayProxyUrl?: string
 ): Promise<StockDiagnosisReport> {
   const code = item.code.trim().toUpperCase();
   const isEtf = isEtfCode(code);
@@ -115,9 +116,9 @@ export async function diagnoseStockOnDemand(
   const startRev = isoDaysAgo(430);
   const startInst = isoDaysAgo(25);
 
-  const [infoRows, pxRows, instRows, revRows] = await Promise.all([
+  const [infoRows, rawPxRows, instRows, revRows] = await Promise.all([
     finmindFetch("TaiwanStockInfo", { data_id: code }, finmindToken).catch(() => []),
-    finmindFetch("TaiwanStockPrice", { data_id: code, start_date: startPx }, finmindToken),
+    finmindFetch("TaiwanStockPrice", { data_id: code, start_date: startPx }, finmindToken).catch(() => []),
     isEtf
       ? Promise.resolve([])
       : finmindFetch(
@@ -134,7 +135,77 @@ export async function diagnoseStockOnDemand(
         ).catch(() => []),
   ]);
 
+  let pxRows = rawPxRows;
+  let workerName = "";
+
+  // Emerging Stock Board (興櫃) fallback: FinMind TaiwanStockPrice does not cover 興櫃 stocks!
+  // Fetch 6-month daily bars via Cloudflare Worker (?daily=CODE -> Yahoo .TWO/.TW).
+  if (!pxRows.length && intradayProxyUrl && intradayProxyUrl.trim()) {
+    try {
+      const base = intradayProxyUrl.trim().replace(/\/+$/, "");
+      const wRes = await fetch(`${base}?daily=${encodeURIComponent(code)}&t=${Date.now()}`, {
+        cache: "no-store",
+      });
+      if (wRes.ok) {
+        const wJson = await wRes.json();
+        const wData = wJson?.data;
+        if (wData && Array.isArray(wData.bars) && wData.bars.length > 0) {
+          workerName = String(wData.name || "");
+          pxRows = wData.bars.map((b: Record<string, unknown>) => ({
+            date: b.date,
+            open: b.open,
+            max: b.high,
+            min: b.low,
+            close: b.close,
+            Trading_Volume: b.volume ?? 0,
+            Trading_money: Number(b.close ?? 0) * Number(b.volume ?? 0),
+          }));
+        }
+      }
+    } catch {
+      // continue to graceful fallback
+    }
+  }
+
+  const info = infoRows[0] || {};
+  const isEmerging = String(info.type || "").toLowerCase() === "emerging";
+
   if (!pxRows.length) {
+    if (isEmerging || info.stock_name || item.avgPrice > 0) {
+      // Allow Emerging (興櫃) stock to be added & tracked even when proxy isn't configured yet
+      const stockName = String(info.stock_name || workerName || item.name || code);
+      const refPx = item.avgPrice > 0 ? item.avgPrice : 0;
+      return {
+        evaluatedAt: new Date().toISOString().slice(0, 10),
+        code,
+        name: stockName,
+        industry: isEmerging ? "興櫃股票" : String(info.industry_category || "興櫃/台股"),
+        close: refPx,
+        dayChangePct: 0,
+        ma10: refPx,
+        ma20: refPx,
+        ma60: refPx,
+        atr14: refPx > 0 ? Number((refPx * 0.04).toFixed(2)) : 0,
+        ret20: 0,
+        volRatio5: 1,
+        chipBuyDays5: 0,
+        chipRatio5: 0,
+        revenueYoY: null,
+        isDisposition: false,
+        limitBuyPrice: refPx,
+        stopPrice: refPx > 0 ? floorTwTick(refPx * 0.92, false) : 0,
+        suggestedShares: refPx > 0 ? suggestShares(swingBudget, refPx, refPx * 0.92, false) : 0,
+        suggestedAction: "WAIT",
+        verdictBadge: "🟡 興櫃自選追蹤中",
+        verdictTone: "warn",
+        aiSource: "興櫃追蹤模式",
+        summary:
+          "已將此興櫃標的加入自選追蹤！請於「盤中盯盤 → 停損通知設定」貼上最新版 Cloudflare Worker Proxy URL，即可自動載入興櫃 6 個月日 K 與盤中即時報價。",
+        actionPlan: "興櫃無漲跌幅限制且流動性較低，建議分批限價操作並設定停損。",
+        checks: [{ label: "興櫃股票辨識", pass: true, detail: `${stockName}（已納入自選追蹤）` }],
+        bars: [],
+      };
+    }
     throw new Error(`查無代號 ${code} 的台股價格資料，請確認股票或 ETF 代號是否正確`);
   }
 
@@ -152,13 +223,14 @@ export async function diagnoseStockOnDemand(
   }
   const isDisposition = dispRows.length > 0;
 
-  const info = infoRows[0] || {};
-  const stockName = String(info.stock_name || item.name || code);
+  const stockName = String(info.stock_name || workerName || item.name || code);
   const isInverse = isInverseEtf(code, stockName);
   const industry = isInverse
     ? "反向型 ETF"
     : isEtf
     ? "台股 ETF"
+    : isEmerging
+    ? `興櫃·${String(info.industry_category || "興櫃股票")}`
     : String(info.industry_category || "台股個股");
 
   const sortedPx = [...pxRows].sort((a, b) =>
