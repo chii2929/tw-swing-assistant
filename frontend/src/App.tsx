@@ -2584,9 +2584,17 @@ export default function App() {
                 const removedCodes = Array.from(prevCodes).filter((c) => !nextCodes.has(c));
                 const addedCodes = Array.from(nextCodes).filter((c) => !prevCodes.has(c));
 
-                const nextOrder = (paperRef.current.radarOrder ?? []).filter(
+                const baseOrder = (paperRef.current.radarOrder ?? []).filter(
                   (c) => !removedCodes.includes(c.trim().toUpperCase())
                 );
+                // Prepend newly added codes to radarOrder if user has custom order so they appear at top immediately!
+                const nextOrder =
+                  baseOrder.length > 0 && addedCodes.length > 0
+                    ? [
+                        ...addedCodes.filter((c) => !baseOrder.includes(c)),
+                        ...baseOrder,
+                      ]
+                    : baseOrder;
                 const hiddenSet = new Set(
                   (paperRef.current.radarHiddenCodes ?? []).map((c) => c.trim().toUpperCase())
                 );

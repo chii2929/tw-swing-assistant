@@ -44,6 +44,26 @@ interface Props {
   onPullCloud: () => void;
 }
 
+function formatTwDateTime(raw?: string): string {
+  if (!raw) return "";
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) {
+    return raw.slice(0, 19).replace("T", " ");
+  }
+  const parts = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Taipei",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(d);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
+  return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
+}
+
 export function CloudSyncModal({
   open,
   onClose,
@@ -243,16 +263,16 @@ export function CloudSyncModal({
 
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
                   <div className="rounded-xl bg-panelSoft p-2.5">
-                    <div className="text-slate-400">本機最後更新</div>
+                    <div className="text-slate-400">本機最後更新（台灣時間）</div>
                     <div className="mt-0.5 font-semibold text-slate-200">
-                      {localUpdatedAt ? localUpdatedAt.slice(0, 19).replace("T", " ") : "尚無紀錄"}
+                      {localUpdatedAt ? formatTwDateTime(localUpdatedAt) : "尚無紀錄"}
                     </div>
                   </div>
                   <div className="rounded-xl bg-panelSoft p-2.5">
-                    <div className="text-slate-400">雲端最後同步</div>
+                    <div className="text-slate-400">雲端最後同步（台灣時間）</div>
                     <div className="mt-0.5 font-semibold text-emerald-300">
                       {cloudModifiedAt
-                        ? cloudModifiedAt.slice(0, 19).replace("T", " ")
+                        ? formatTwDateTime(cloudModifiedAt)
                         : lastSyncedAt || "已連線"}
                     </div>
                   </div>

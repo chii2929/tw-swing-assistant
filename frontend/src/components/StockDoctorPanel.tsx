@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import {
   diagnoseStockOnDemand,
+  StockDiagnosisReport,
   WatchStockItem,
 } from "../aiDoctor";
 import { useLongPressReorder } from "../hooks/useLongPressReorder";
@@ -99,6 +100,8 @@ export function StockDoctorPanel({
     Record<string, "SWING" | "DAY_LONG" | "DAY_SHORT">
   >({});
   const autoRefreshedDateRef = useRef<string>("");
+  const watchlistRef = useRef<WatchStockItem[]>(watchlist);
+  watchlistRef.current = watchlist;
 
   const [cloudDragCode, setCloudDragCode] = useState<string | null>(null);
   const [cloudOverCode, setCloudOverCode] = useState<string | null>(null);
@@ -109,18 +112,50 @@ export function StockDoctorPanel({
     [radarHiddenCodes]
   );
 
+  // Merge cloud `watchlistUpdates` + any newly added local `watchlist` items so adding a stock
+  // IMMEDIATELY appears in the top summary list, lower cards, AND 盤中盯盤!
   const orderedCloudUpdates = useMemo(() => {
-    const base = (watchlistUpdates ?? []).filter(
+    const cloudList = (watchlistUpdates ?? []).filter(
       (wu) => !hiddenSet.has(wu.code.trim().toUpperCase())
     );
-    if (!radarOrder.length) return base;
+    const seen = new Set(cloudList.map((wu) => wu.code.trim().toUpperCase()));
+    const merged: WatchlistDailyUpdate[] = [...cloudList];
+
+    for (const w of watchlist) {
+      const clean = w.code.trim().toUpperCase();
+      if (!clean || seen.has(clean) || hiddenSet.has(clean)) continue;
+      seen.add(clean);
+      const rep = w.lastReport;
+      const dir = lookupStockSync(clean, stockDirectory);
+      merged.unshift({
+        code: clean,
+        name: rep?.name || (w.name && w.name !== clean ? w.name : dir?.name || clean),
+        industry: rep?.industry || dir?.industry || "自選觀察",
+        trade_date: rep?.evaluatedAt || tradeDate || "",
+        close: rep?.close ?? 0,
+        day_ret: rep?.dayChangePct ?? 0,
+        ma10: rep?.ma10 ?? null,
+        ma20: rep?.ma20 ?? null,
+        ma60: rep?.ma60 ?? null,
+        atr14: rep?.atr14 ?? 0,
+        limit_buy_price: rep?.limitBuyPrice ?? 0,
+        stop_trigger_price: rep?.stopPrice ?? 0,
+        suggested_shares: rep?.suggestedShares ?? 0,
+        est_cost: rep ? Math.round(rep.limitBuyPrice * rep.suggestedShares) : 0,
+        verdict_badge: rep?.verdictBadge || (runningId === w.id ? "⏳ AI 即時評估中…" : "🆕 已同步追蹤（待評估）"),
+        verdict_tone: rep?.verdictTone || "warn",
+        action_plan: rep?.actionPlan || "已同步至自選診斷與盤中盯盤",
+      });
+    }
+
+    if (!radarOrder.length) return merged;
     const rankMap = new Map(radarOrder.map((c, idx) => [c.trim().toUpperCase(), idx]));
-    return [...base].sort((a, b) => {
+    return [...merged].sort((a, b) => {
       const ra = rankMap.get(a.code.trim().toUpperCase()) ?? 9999;
       const rb = rankMap.get(b.code.trim().toUpperCase()) ?? 9999;
       return ra - rb;
     });
-  }, [watchlistUpdates, radarOrder, hiddenSet]);
+  }, [watchlistUpdates, watchlist, radarOrder, hiddenSet, stockDirectory, tradeDate, runningId]);
 
   const orderedWatchlist = useMemo(() => {
     if (!radarOrder.length) return watchlist;
@@ -161,7 +196,7 @@ export function StockDoctorPanel({
     240
   );
 
-  const runDiagnosis = async (target: WatchStockItem, listSnapshot: WatchStockItem[]) => {
+  const runDiagnosis = async (target: WatchStockItem, listSnapshot?: WatchStockItem[]) => {
     setRunningId(target.id);
     try {
       const report = await diagnoseStockOnDemand(
@@ -173,11 +208,16 @@ export function StockDoctorPanel({
         intradayProxyUrl,
         stockDirectory
       );
-      const updated = listSnapshot.map((w) =>
+      // Merge into LATEST watchlistRef.current (never overwrite concurrent user additions!)
+      const base = watchlistRef.current.some((w) => w.id === target.id)
+        ? watchlistRef.current
+        : listSnapshot ?? [target, ...watchlistRef.current];
+      const updated = base.map((w) =>
         w.id === target.id
           ? { ...w, name: report.name, lastReport: report }
           : w
       );
+      watchlistRef.current = updated;
       onChangeWatchlist(updated);
       notify(`${report.code} ${report.name} 評估完成！`);
     } catch (e) {
@@ -188,12 +228,13 @@ export function StockDoctorPanel({
   };
 
   const runRefreshAll = async (silent = false) => {
-    if (!watchlist.length || refreshingAll) return;
+    if (!watchlistRef.current.length || refreshingAll) return;
     setRefreshingAll(true);
     try {
-      let current = [...watchlist];
+      const snapshotToScan = [...watchlistRef.current];
+      const reportById = new Map<string, StockDiagnosisReport>();
       let okCount = 0;
-      for (const item of watchlist) {
+      for (const item of snapshotToScan) {
         try {
           const report = await diagnoseStockOnDemand(
             item,
@@ -204,17 +245,23 @@ export function StockDoctorPanel({
             intradayProxyUrl,
             stockDirectory
           );
-          current = current.map((w) =>
-            w.id === item.id ? { ...w, name: report.name, lastReport: report } : w
-          );
+          reportById.set(item.id, report);
           okCount += 1;
         } catch {
           // Continue updating remaining items
         }
       }
-      onChangeWatchlist(current);
+      if (reportById.size > 0) {
+        // Merge updated reports into LATEST watchlistRef.current so newly-added stocks are NEVER wiped!
+        const merged = watchlistRef.current.map((w) => {
+          const rep = reportById.get(w.id);
+          return rep ? { ...w, name: rep.name, lastReport: rep } : w;
+        });
+        watchlistRef.current = merged;
+        onChangeWatchlist(merged);
+      }
       if (!silent) {
-        notify(`已自動更新 ${okCount}/${watchlist.length} 檔自選觀察與建議股數！`);
+        notify(`已自動更新 ${okCount}/${snapshotToScan.length} 檔自選觀察與建議股數！`);
       }
     } finally {
       setRefreshingAll(false);
@@ -251,7 +298,7 @@ export function StockDoctorPanel({
 
   const handleAddAndDiagnose = async (e: React.FormEvent) => {
     e.preventDefault();
-    const c = code.trim();
+    const c = code.trim().toUpperCase();
     if (!c) {
       notify("請輸入台股代號（例如 2330 或 2603）");
       return;
@@ -262,19 +309,27 @@ export function StockDoctorPanel({
       notify("已持有模式請填寫買進均價，以便計算保本與停損建議");
       return;
     }
+    const dir = lookupStockSync(c, stockDirectory);
     const item: WatchStockItem = {
       id: `${Date.now()}-${c}`,
       code: c,
-      name: c,
+      name: dir?.name || c,
       mode,
       shares: qty,
       avgPrice: avg,
     };
-    const next = [item, ...watchlist.filter((w) => !(w.code === c && w.mode === mode))];
+    const next = [
+      item,
+      ...watchlistRef.current.filter(
+        (w) => !(w.code.trim().toUpperCase() === c && w.mode === mode)
+      ),
+    ];
+    watchlistRef.current = next;
     onChangeWatchlist(next);
     setCode("");
     setShares("");
     setAvgPrice("");
+    notify(`已加入 ${c} ${item.name}（同步至盯盤清單），正在即時評估…`);
     await runDiagnosis(item, next);
   };
 
