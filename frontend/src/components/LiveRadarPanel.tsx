@@ -41,6 +41,7 @@ import {
   twTickSize,
 } from "../paperStore";
 import { isOddLotShares, resolveExecutionQuote } from "../simEngine";
+import { normalizeCode, reorderCodesList, sortItemsByRadarOrder } from "../orderSync";
 import { recommendBestAction } from "../strategyRecommender";
 import { isEtfCode, lookupStockSync } from "../stockLookup";
 import {
@@ -56,6 +57,7 @@ import {
   SurgeRadarItem,
   TradeMode,
   TradeSide,
+  WatchlistDailyUpdate,
 } from "../types";
 import { KLineChart } from "./KLineChart";
 import { NewsDigestBox } from "./NewsDigestBox";
@@ -95,6 +97,7 @@ interface Props {
   }[];
   surgeRadar: SurgeRadarItem[];
   watchlist: WatchStockItem[];
+  watchlistUpdates?: WatchlistDailyUpdate[];
   ledgerHoldings?: HoldingSummary[];
   simPositions: LocalPaperPosition[];
   pendingOrders: SimPendingOrder[];
@@ -162,6 +165,7 @@ export function LiveRadarPanel({
   resilientCandidates,
   surgeRadar,
   watchlist,
+  watchlistUpdates = [],
   ledgerHoldings = [],
   simPositions,
   pendingOrders,
@@ -327,6 +331,18 @@ export function LiveRadarPanel({
       if (!it.sources.includes(tag)) it.sources.push(tag);
     });
 
+    // 4b. Cloud scheduled daily watchlist updates (synced with StockDoctorPanel!)
+    watchlistUpdates.forEach((wu) => {
+      const it = ensure(wu.code, wu.name, wu.industry || "雲端自選");
+      it.isUserTracked = true;
+      if (it.activeStopPrice === 0 && wu.stop_trigger_price > 0) {
+        it.activeStopPrice = wu.stop_trigger_price;
+      }
+      if (!it.sources.includes("🔔 雲端排程追蹤")) {
+        it.sources.push("🔔 雲端排程追蹤");
+      }
+    });
+
     // 5. AI Wave Candidates (BUY / WATCH)
     candidates.forEach((c) => {
       const it = ensure(c.code, c.name, c.industry);
@@ -355,32 +371,33 @@ export function LiveRadarPanel({
       if (!it.sources.includes(tag)) it.sources.push(tag);
     });
 
-    const hiddenSet = new Set(radarHiddenCodes.map((c) => c.trim().toUpperCase()));
-    const orderIdx = new Map(radarOrder.map((c, idx) => [c.trim().toUpperCase(), idx]));
+    const hiddenSet = new Set(radarHiddenCodes.map((c) => normalizeCode(c)));
     const defaultTier = (t: UnifiedRadarTarget): number => {
       if (t.isHeldOrSim) return 0; // 實際帳本或模擬操盤持倉／預約單在最上面
       if (t.isEtf) return 1;       // ETF 其次
       return 2;                    // 純追蹤＆AI推薦在下
     };
 
-    return Array.from(map.values())
-      .filter((t) => !hiddenSet.has(t.code))
-      .sort((a, b) => {
-        const ia = orderIdx.has(a.code) ? orderIdx.get(a.code)! : Number.MAX_SAFE_INTEGER;
-        const ib = orderIdx.has(b.code) ? orderIdx.get(b.code)! : Number.MAX_SAFE_INTEGER;
-        if (ia !== ib) return ia - ib;
+    const visible = Array.from(map.values()).filter((t) => !hiddenSet.has(t.code));
+    return sortItemsByRadarOrder(
+      visible,
+      (t) => t.code,
+      radarOrder,
+      (a, b) => {
         const ta = defaultTier(a);
         const tb = defaultTier(b);
         if (ta !== tb) return ta - tb;
         if (a.isUserTracked !== b.isUserTracked) return a.isUserTracked ? -1 : 1;
-        return a.code.localeCompare(b.code);
-      });
+        return 0;
+      }
+    );
   }, [
     ledgerHoldings,
     simPositions,
     manualPositions,
     pendingOrders,
     watchlist,
+    watchlistUpdates,
     candidates,
     resilientCandidates,
     surgeRadar,
@@ -392,11 +409,10 @@ export function LiveRadarPanel({
   const moveRadarItem = (code: string, dir: -1 | 1) => {
     if (!onChangeRadarOrder) return;
     const list = unifiedTargets.map((t) => t.code);
-    const idx = list.indexOf(code);
+    const idx = list.indexOf(normalizeCode(code));
     const targetIdx = idx + dir;
     if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return;
-    const next = [...list];
-    [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
+    const next = reorderCodesList(radarOrder, list, list[idx], list[targetIdx]);
     onChangeRadarOrder(next);
   };
 
@@ -425,14 +441,9 @@ export function LiveRadarPanel({
   const ss = String(secondsUntilRefresh % 60).padStart(2, "0");
 
   const reorderRadarCodes = (fromCode: string, toCode: string) => {
-    if (!onChangeRadarOrder || fromCode === toCode) return;
+    if (!onChangeRadarOrder || normalizeCode(fromCode) === normalizeCode(toCode)) return;
     const list = unifiedTargets.map((x) => x.code);
-    const fromIdx = list.indexOf(fromCode);
-    const toIdx = list.indexOf(toCode);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const next = [...list];
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
+    const next = reorderCodesList(radarOrder, list, fromCode, toCode);
     onChangeRadarOrder(next);
   };
 

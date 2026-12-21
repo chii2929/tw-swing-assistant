@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ColorType, createChart, LineStyle, UTCTimestamp } from "lightweight-charts";
+import { formatShiftedTwTimestamp } from "../timeUtils";
 import { ChartBar, IntradayBar } from "../types";
 
 interface Props {
@@ -107,6 +108,19 @@ export function KLineChart({
       localization: {
         locale: "zh-TW",
         dateFormat: "yyyy-MM-dd",
+        timeFormatter: (time: unknown) => {
+          if (typeof time === "number") {
+            return formatShiftedTwTimestamp(time).full;
+          }
+          if (typeof time === "string") {
+            return time;
+          }
+          if (time && typeof time === "object" && "year" in time && "month" in time && "day" in time) {
+            const t = time as { year: number; month: number; day: number };
+            return `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
+          }
+          return "";
+        },
       },
       layout: {
         background: { type: ColorType.Solid, color: "#0b1120" },
@@ -126,10 +140,7 @@ export function KLineChart({
         secondsVisible: false,
         tickMarkFormatter: (time: unknown) => {
           if (isIntra && typeof time === "number") {
-            const dt = new Date(time * 1000);
-            const hh = String(dt.getUTCHours()).padStart(2, "0");
-            const mm = String(dt.getUTCMinutes()).padStart(2, "0");
-            return `${hh}:${mm}`;
+            return formatShiftedTwTimestamp(time).time;
           }
           if (typeof time === "string") {
             const parts = time.split("-");

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { GithubSyncUser } from "../githubSync";
 import { GoogleUserSession } from "../googleSync";
+import { formatTaiwanDateTime } from "../timeUtils";
 
 interface Props {
   open: boolean;
@@ -45,23 +46,7 @@ interface Props {
 }
 
 function formatTwDateTime(raw?: string): string {
-  if (!raw) return "";
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) {
-    return raw.slice(0, 19).replace("T", " ");
-  }
-  const parts = new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Taipei",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).formatToParts(d);
-  const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00";
-  return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}:${get("second")}`;
+  return formatTaiwanDateTime(raw);
 }
 
 export function CloudSyncModal({
@@ -394,6 +379,23 @@ export function CloudSyncModal({
                   >
                     <LogOut className="h-3 w-3" /> 登出
                   </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <div className="rounded-xl bg-panelSoft p-2.5">
+                    <div className="text-slate-400">本機最後更新（台灣時間）</div>
+                    <div className="mt-0.5 font-semibold text-slate-200">
+                      {localUpdatedAt ? formatTwDateTime(localUpdatedAt) : "尚無紀錄"}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-panelSoft p-2.5">
+                    <div className="text-slate-400">雲端最後同步（台灣時間）</div>
+                    <div className="mt-0.5 font-semibold text-sky-300">
+                      {cloudModifiedAt
+                        ? formatTwDateTime(cloudModifiedAt)
+                        : lastSyncedAt || "已連線"}
+                    </div>
+                  </div>
                 </div>
 
                 {!tokenValid && (

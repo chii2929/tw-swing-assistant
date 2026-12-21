@@ -1,6 +1,7 @@
 import { fetchLatestBarsForCode } from "./aiDoctor";
 import { floorTwTick } from "./paperStore";
 import { isEtfCode, isInverseEtf } from "./stockLookup";
+import { getTaiwanTimeString } from "./timeUtils";
 import {
   Candidate,
   ChartBar,
@@ -441,8 +442,7 @@ export async function dispatchStopLossAlertIfNeeded(params: {
   alerted.add(dedupId);
   saveAlertedSet(alerted);
 
-  const now = new Date();
-  const hhmmss = now.toTimeString().slice(0, 8);
+  const hhmmss = getTaiwanTimeString(new Date(), true);
   return {
     id: `${Date.now()}-${code}`,
     triggeredAt: hhmmss,

@@ -257,12 +257,15 @@ async function fetchYahoo5m(code) {
       }
 
       if (!bars5m.length) continue;
-      const last = bars5m[bars5m.length - 1];
-      const prevClose = Number(meta.chartPreviousClose || meta.previousClose || bars5m[0].open);
-      const dayOpen = bars5m[0].open;
-      const dayHigh = Math.max(...bars5m.map((b) => b.high));
-      const dayLow = Math.min(...bars5m.map((b) => b.low));
-      const totalVol = bars5m.reduce((s, b) => s + b.volume, 0);
+      // Keep only the latest Taiwan trading day's 5m bars to prevent cross-day axis glitches
+      const latestDay = bars5m[bars5m.length - 1].date;
+      const dayBars = bars5m.filter((b) => b.date === latestDay);
+      const last = dayBars[dayBars.length - 1];
+      const prevClose = Number(meta.chartPreviousClose || meta.previousClose || dayBars[0].open);
+      const dayOpen = dayBars[0].open;
+      const dayHigh = Math.max(...dayBars.map((b) => b.high));
+      const dayLow = Math.min(...dayBars.map((b) => b.low));
+      const totalVol = dayBars.reduce((s, b) => s + b.volume, 0);
       const liveMetaPx = Number(meta.regularMarketPrice || 0);
       const finalClose = liveMetaPx > 0 ? Number(liveMetaPx.toFixed(2)) : last.close;
 
@@ -278,7 +281,7 @@ async function fetchYahoo5m(code) {
         day_ret: prevClose > 0 ? Number((finalClose / prevClose - 1).toFixed(4)) : 0,
         volume: totalVol,
         vwap: last.vwap,
-        bars_5m: bars5m,
+        bars_5m: dayBars,
       };
     } catch {
       continue;

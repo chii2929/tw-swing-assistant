@@ -28,7 +28,12 @@ import {
   fmtSignedReturnPct,
   suggestShares,
 } from "../paperStore";
-import { isEtfCode, isInverseEtf, lookupStockSync } from "../stockLookup";
+import {
+  normalizeCode,
+  reorderCodesList,
+  sortItemsByRadarOrder,
+} from "../orderSync";
+import { isEtfCode, isInverseEtf, lookupStockAsync, lookupStockSync } from "../stockLookup";
 import { RegulatoryAlert, StockNewsDigest, TradeMode, TradeSide, WatchlistDailyUpdate } from "../types";
 import { KLineChart } from "./KLineChart";
 import { NewsDigestBox } from "./NewsDigestBox";
@@ -50,7 +55,7 @@ interface Props {
   radarHiddenCodes?: string[];
   onChangeRadarOrder?: (next: string[]) => void;
   onRemoveCloudCode?: (code: string) => void;
-  onChangeWatchlist: (next: WatchStockItem[]) => void;
+  onChangeWatchlist: (next: WatchStockItem[], focusCode?: string) => void;
   onSaveKeys: (finmind: string, gemini: string) => void;
   onSimBuy?: (
     item: WatchStockItem,
@@ -105,29 +110,97 @@ export function StockDoctorPanel({
 
   const [cloudDragCode, setCloudDragCode] = useState<string | null>(null);
   const [cloudOverCode, setCloudOverCode] = useState<string | null>(null);
+  const [justAddedCode, setJustAddedCode] = useState<string | null>(null);
+  const [asyncHint, setAsyncHint] = useState<{
+    code: string;
+    name: string;
+    industry: string;
+  } | null>(null);
+  const [lookingUpCode, setLookingUpCode] = useState(false);
+
+  const cleanInputCode = normalizeCode(code);
+  const syncInputHint = useMemo(() => {
+    if (!cleanInputCode) return null;
+    const fromDir = lookupStockSync(cleanInputCode, stockDirectory);
+    if (fromDir) return fromDir;
+    const fromCloud = (watchlistUpdates ?? []).find(
+      (u) => normalizeCode(u.code) === cleanInputCode
+    );
+    if (fromCloud && fromCloud.name && fromCloud.name !== cleanInputCode) {
+      return { name: fromCloud.name, industry: fromCloud.industry || "台股" };
+    }
+    const fromWl = watchlist.find((w) => normalizeCode(w.code) === cleanInputCode);
+    const wlName = fromWl?.lastReport?.name || fromWl?.name;
+    if (wlName && wlName !== cleanInputCode) {
+      return { name: wlName, industry: fromWl?.lastReport?.industry || "台股" };
+    }
+    return null;
+  }, [cleanInputCode, stockDirectory, watchlistUpdates, watchlist]);
+
+  // Auto-resolve stock name via FinMind when typing a 4-6 char code not in local directory
+  useEffect(() => {
+    if (!cleanInputCode || syncInputHint || !/^[0-9]{4,6}[A-Z]?$/.test(cleanInputCode)) {
+      setAsyncHint(null);
+      setLookingUpCode(false);
+      return;
+    }
+    let cancelled = false;
+    setLookingUpCode(true);
+    const timer = window.setTimeout(() => {
+      lookupStockAsync(cleanInputCode, stockDirectory, finmindToken)
+        .then((meta) => {
+          if (cancelled) return;
+          if (meta && meta.name && normalizeCode(meta.name) !== cleanInputCode) {
+            setAsyncHint({
+              code: cleanInputCode,
+              name: meta.name,
+              industry: meta.industry,
+            });
+          } else {
+            setAsyncHint(null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setAsyncHint(null);
+        })
+        .finally(() => {
+          if (!cancelled) setLookingUpCode(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [cleanInputCode, syncInputHint, stockDirectory, finmindToken]);
+
+  const resolvedInputHint =
+    syncInputHint ||
+    (asyncHint && asyncHint.code === cleanInputCode
+      ? { name: asyncHint.name, industry: asyncHint.industry }
+      : null);
 
   // Sync display order of BOTH Cloud Schedule (`watchlistUpdates`) and Local Watchlist with LiveRadarPanel (`radarOrder`)
   const hiddenSet = useMemo(
-    () => new Set(radarHiddenCodes.map((c) => c.trim().toUpperCase())),
+    () => new Set(radarHiddenCodes.map((c) => normalizeCode(c))),
     [radarHiddenCodes]
   );
 
-  // Merge cloud `watchlistUpdates` + any newly added local `watchlist` items so adding a stock
-  // IMMEDIATELY appears in the top summary list, lower cards, AND 盤中盯盤!
+  // Merge cloud `watchlistUpdates` + any newly added local `watchlist` items in CONSISTENT order
+  // (no reverse unshift!) so top summary list, lower cards, AND 盤中盯盤 stay 100% aligned!
   const orderedCloudUpdates = useMemo(() => {
     const cloudList = (watchlistUpdates ?? []).filter(
-      (wu) => !hiddenSet.has(wu.code.trim().toUpperCase())
+      (wu) => !hiddenSet.has(normalizeCode(wu.code))
     );
-    const seen = new Set(cloudList.map((wu) => wu.code.trim().toUpperCase()));
-    const merged: WatchlistDailyUpdate[] = [...cloudList];
+    const seen = new Set(cloudList.map((wu) => normalizeCode(wu.code)));
+    const localOnly: WatchlistDailyUpdate[] = [];
 
     for (const w of watchlist) {
-      const clean = w.code.trim().toUpperCase();
+      const clean = normalizeCode(w.code);
       if (!clean || seen.has(clean) || hiddenSet.has(clean)) continue;
       seen.add(clean);
       const rep = w.lastReport;
       const dir = lookupStockSync(clean, stockDirectory);
-      merged.unshift({
+      localOnly.push({
         code: clean,
         name: rep?.name || (w.name && w.name !== clean ? w.name : dir?.name || clean),
         industry: rep?.industry || dir?.industry || "自選觀察",
@@ -148,42 +221,30 @@ export function StockDoctorPanel({
       });
     }
 
-    if (!radarOrder.length) return merged;
-    const rankMap = new Map(radarOrder.map((c, idx) => [c.trim().toUpperCase(), idx]));
-    return [...merged].sort((a, b) => {
-      const ra = rankMap.get(a.code.trim().toUpperCase()) ?? 9999;
-      const rb = rankMap.get(b.code.trim().toUpperCase()) ?? 9999;
-      return ra - rb;
-    });
+    const merged: WatchlistDailyUpdate[] = [...localOnly, ...cloudList];
+    return sortItemsByRadarOrder(merged, (wu) => wu.code, radarOrder);
   }, [watchlistUpdates, watchlist, radarOrder, hiddenSet, stockDirectory, tradeDate, runningId]);
 
   const orderedWatchlist = useMemo(() => {
-    if (!radarOrder.length) return watchlist;
-    const rankMap = new Map(radarOrder.map((c, idx) => [c.trim().toUpperCase(), idx]));
-    return [...watchlist].sort((a, b) => {
-      const ra = rankMap.get(a.code.trim().toUpperCase()) ?? 9999;
-      const rb = rankMap.get(b.code.trim().toUpperCase()) ?? 9999;
-      return ra - rb;
-    });
+    return sortItemsByRadarOrder(watchlist, (w) => w.code, radarOrder);
   }, [watchlist, radarOrder]);
 
+  const cloudHeaderDate = useMemo(() => {
+    if (tradeDate && /^\d{4}-\d{2}-\d{2}$/.test(tradeDate)) return tradeDate;
+    const dates = (watchlistUpdates ?? [])
+      .map((u) => u.trade_date)
+      .filter((d): d is string => Boolean(d && /^\d{4}-\d{2}-\d{2}$/.test(d)))
+      .sort();
+    return dates[dates.length - 1] || orderedCloudUpdates[0]?.trade_date || "";
+  }, [tradeDate, watchlistUpdates, orderedCloudUpdates]);
+
   const reorderDocCodes = (fromCode: string, toCode: string) => {
-    if (!onChangeRadarOrder || fromCode === toCode) return;
-    const baseCodes = Array.from(
-      new Set([
-        ...radarOrder.map((c) => c.trim().toUpperCase()),
-        ...orderedCloudUpdates.map((wu) => wu.code.trim().toUpperCase()),
-        ...orderedWatchlist.map((w) => w.code.trim().toUpperCase()),
-      ])
-    );
-    const f = fromCode.trim().toUpperCase();
-    const t = toCode.trim().toUpperCase();
-    const fi = baseCodes.indexOf(f);
-    const ti = baseCodes.indexOf(t);
-    if (fi < 0 || ti < 0) return;
-    const next = [...baseCodes];
-    const [moved] = next.splice(fi, 1);
-    next.splice(ti, 0, moved);
+    if (!onChangeRadarOrder || normalizeCode(fromCode) === normalizeCode(toCode)) return;
+    const visibleCodes = [
+      ...orderedCloudUpdates.map((wu) => wu.code),
+      ...orderedWatchlist.map((w) => w.code),
+    ];
+    const next = reorderCodesList(radarOrder, visibleCodes, fromCode, toCode);
     onChangeRadarOrder(next);
   };
 
@@ -298,7 +359,7 @@ export function StockDoctorPanel({
 
   const handleAddAndDiagnose = async (e: React.FormEvent) => {
     e.preventDefault();
-    const c = code.trim().toUpperCase();
+    const c = normalizeCode(code);
     if (!c) {
       notify("請輸入台股代號（例如 2330 或 2603）");
       return;
@@ -309,27 +370,39 @@ export function StockDoctorPanel({
       notify("已持有模式請填寫買進均價，以便計算保本與停損建議");
       return;
     }
-    const dir = lookupStockSync(c, stockDirectory);
+    const existing = watchlistRef.current.find(
+      (w) => normalizeCode(w.code) === c && w.mode === mode
+    );
+    const resolvedName =
+      resolvedInputHint?.name ||
+      existing?.lastReport?.name ||
+      (existing?.name && normalizeCode(existing.name) !== c ? existing.name : "") ||
+      c;
     const item: WatchStockItem = {
-      id: `${Date.now()}-${c}`,
+      id: existing?.id || `${Date.now()}-${c}`,
       code: c,
-      name: dir?.name || c,
+      name: resolvedName,
       mode,
       shares: qty,
       avgPrice: avg,
+      lastReport: existing?.lastReport,
     };
     const next = [
       item,
       ...watchlistRef.current.filter(
-        (w) => !(w.code.trim().toUpperCase() === c && w.mode === mode)
+        (w) => !(normalizeCode(w.code) === c && w.mode === mode)
       ),
     ];
     watchlistRef.current = next;
-    onChangeWatchlist(next);
+    onChangeWatchlist(next, c);
+    setJustAddedCode(c);
+    window.setTimeout(() => {
+      setJustAddedCode((cur) => (cur === c ? null : cur));
+    }, 3500);
     setCode("");
     setShares("");
     setAvgPrice("");
-    notify(`已加入 ${c} ${item.name}（同步至盯盤清單），正在即時評估…`);
+    notify(`已加入並置頂 ${c} ${item.name}（同步至三清單與盤中盯盤），正在即時評估…`);
     await runDiagnosis(item, next);
   };
 
@@ -458,70 +531,67 @@ export function StockDoctorPanel({
 
       {/* Add & Evaluate Form (auto-resolves name & industry from code!) */}
       <form onSubmit={handleAddAndDiagnose} className="space-y-2 text-xs">
-        {(() => {
-          const hintMeta = lookupStockSync(code, stockDirectory);
-          return (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <select
-                value={mode}
-                onChange={(e) => setMode(e.target.value as "HOLDING" | "WATCHING")}
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <select
+            value={mode}
+            onChange={(e) => setMode(e.target.value as "HOLDING" | "WATCHING")}
+            className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+          >
+            <option value="WATCHING">👀 我想觀察買進</option>
+            <option value="HOLDING">📌 我目前持有中</option>
+          </select>
+          <div className="flex items-center gap-1.5">
+            <input
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder="輸入代號 (如 2330)"
+              className="w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+            />
+            {resolvedInputHint ? (
+              <span className="shrink-0 rounded-lg bg-amber-500/15 px-2 py-1 text-[10px] font-medium text-amber-300">
+                {resolvedInputHint.name}
+              </span>
+            ) : lookingUpCode ? (
+              <span className="shrink-0 rounded-lg bg-slate-800 px-2 py-1 text-[10px] text-slate-400">
+                查詢中…
+              </span>
+            ) : null}
+          </div>
+          {mode === "HOLDING" ? (
+            <>
+              <input
+                type="number"
+                inputMode="numeric"
+                value={shares}
+                onChange={(e) => setShares(e.target.value)}
+                placeholder="持有股數"
                 className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-              >
-                <option value="WATCHING">👀 我想觀察買進</option>
-                <option value="HOLDING">📌 我目前持有中</option>
-              </select>
-              <div className="flex items-center gap-1.5">
-                <input
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  placeholder="輸入代號 (如 2330)"
-                  className="w-full rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-                />
-                {hintMeta && (
-                  <span className="shrink-0 rounded-lg bg-amber-500/15 px-2 py-1 text-[10px] font-medium text-amber-300">
-                    {hintMeta.name}
-                  </span>
-                )}
-              </div>
-              {mode === "HOLDING" ? (
-                <>
-                  <input
-                    type="number"
-                    inputMode="numeric"
-                    value={shares}
-                    onChange={(e) => setShares(e.target.value)}
-                    placeholder="持有股數"
-                    className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-                  />
-                  <input
-                    type="number"
-                    inputMode="decimal"
-                    step="0.01"
-                    value={avgPrice}
-                    onChange={(e) => setAvgPrice(e.target.value)}
-                    placeholder="買進均價"
-                    className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
-                  />
-                </>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={runningId !== null}
-                  className="col-span-2 rounded-xl bg-red-500 py-2 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
-                >
-                  {runningId ? "正在抓取資料與評估…" : "🤖 加入並立即評估該不該買"}
-                </button>
-              )}
-            </div>
-          );
-        })()}
+              />
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.01"
+                value={avgPrice}
+                onChange={(e) => setAvgPrice(e.target.value)}
+                placeholder="買進均價"
+                className="rounded-xl border border-slate-700 bg-panelSoft px-3 py-2 text-slate-100"
+              />
+            </>
+          ) : (
+            <button
+              type="submit"
+              className="col-span-2 rounded-xl bg-red-500 py-2 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
+            >
+              {runningId ? "⚡ 加入並評估（前筆仍在評估中）" : "🤖 加入並立即評估該不該買"}
+            </button>
+          )}
+        </div>
         {mode === "HOLDING" && (
           <button
             type="submit"
-            disabled={runningId !== null}
             className="w-full rounded-xl bg-red-500 py-2 font-semibold text-white hover:bg-red-600 disabled:opacity-50"
           >
-            {runningId ? "正在抓取資料與評估…" : "🤖 加入持股並立即診斷續抱/停損"}
+            {runningId ? "⚡ 加入持股並立即診斷" : "🤖 加入持股並立即診斷續抱/停損"}
           </button>
         )}
       </form>
@@ -531,9 +601,9 @@ export function StockDoctorPanel({
         <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 space-y-1.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-semibold text-sky-300">
             <span>
-              🔔 雲端排程每日自動追蹤更新（拖曳／長按可調順序，與盤中盯盤雙向同步）
+              🔔 雲端排程每日自動追蹤更新（拖曳／長按可調順序，與下方列表＆盤中盯盤同步）
             </span>
-            <span>{orderedCloudUpdates[0]?.trade_date}</span>
+            <span>{cloudHeaderDate}</span>
           </div>
           <div className="space-y-1">
             {orderedCloudUpdates.map((wu, idx) => {
@@ -573,6 +643,8 @@ export function StockDoctorPanel({
                       ? "opacity-60 bg-amber-500/20 ring-2 ring-amber-400"
                       : isOver
                       ? "bg-amber-500/15 ring-1 ring-amber-400"
+                      : justAddedCode === cCode
+                      ? "bg-amber-500/15 ring-1 ring-amber-400/80"
                       : "bg-bgDeep/70"
                   }`}
                 >
@@ -678,6 +750,8 @@ export function StockDoctorPanel({
                     ? "opacity-60 border-amber-400 bg-amber-500/20 ring-2 ring-amber-400"
                     : isDragOver
                     ? "border-amber-400 bg-amber-500/15 ring-2 ring-amber-400/70"
+                    : justAddedCode === cleanCode
+                    ? "border-amber-400 bg-amber-500/10 ring-1 ring-amber-400/70"
                     : "border-slate-800 bg-panelSoft"
                 }`}
               >

@@ -72,7 +72,9 @@ import {
   runAiIntradayScreen,
 } from "./intradayMonitor";
 import { LedgerEntry, replayLedger } from "./ledger";
+import { normalizeCode, prependCodesToOrder } from "./orderSync";
 import { lookupStockAsync, lookupStockSync } from "./stockLookup";
+import { getTaiwanTimeString } from "./timeUtils";
 import {
   brokerFee,
   buildClosedTrade,
@@ -304,6 +306,7 @@ export default function App() {
   // 5-Minute Silent Auto-Refresh + Stop-Loss Alert + AI Simultaneous Intraday Screening State
   const [autoRefreshEnabled, setAutoRefreshEnabled] = useState(true);
   const [secondsUntilRefresh, setSecondsUntilRefresh] = useState(300);
+  const [clockTick, setClockTick] = useState(() => Date.now());
   const [lastRefreshedAt, setLastRefreshedAt] = useState("");
   const [stopAlerts, setStopAlerts] = useState<StopLossAlertEvent[]>([]);
   const [aiSimItems, setAiSimItems] = useState<AiIntradaySimItem[]>([]);
@@ -334,6 +337,17 @@ export default function App() {
   useEffect(() => {
     paperRef.current = paper;
   }, [paper]);
+
+  // Keep Taiwan market clock fresh even during after-hours / weekends
+  useEffect(() => {
+    const id = window.setInterval(() => setClockTick(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const liveMarketSession = useMemo(
+    () => getTaiwanMarketSession(),
+    [clockTick, secondsUntilRefresh]
+  );
 
   // Universal Quick Sim Order Modal (with Day-Trade, Auto Buy/Sell & Stop Advice, Custom Shares, Next-Day Pending)
   const [quickOrderModal, setQuickOrderModal] = useState<{
@@ -432,10 +446,28 @@ export default function App() {
   }, [snap, paperLoaded, liveCharts, liveIntraCharts, paper.appSim?.pendingOrders?.length]);
 
   const handleAddToWatchlistOnly = async (code: string, name: string) => {
-    const clean = code.trim().toUpperCase();
-    const cur = paper.watchlist ?? [];
-    if (cur.some((w) => w.code === clean && w.mode === "WATCHING")) {
-      notify(`${clean} ${name} 已在自選觀察清單中（不會建立模擬下單）`);
+    const clean = normalizeCode(code);
+    const curPaper = paperRef.current;
+    const cur = curPaper.watchlist ?? [];
+    const nextHidden = (curPaper.radarHiddenCodes ?? []).filter(
+      (c) => normalizeCode(c) !== clean
+    );
+    const fallbackVisible = [
+      ...(snap?.watchlist_updates ?? []).map((u) => u.code),
+      ...cur.map((w) => w.code),
+    ];
+    const nextOrder = prependCodesToOrder(
+      curPaper.radarOrder ?? [],
+      fallbackVisible,
+      [clean]
+    );
+    if (cur.some((w) => normalizeCode(w.code) === clean && w.mode === "WATCHING")) {
+      await updatePaper({
+        ...curPaper,
+        radarOrder: nextOrder,
+        radarHiddenCodes: nextHidden,
+      });
+      notify(`${clean} ${name} 已在自選觀察清單中，已置頂並解除隱藏`);
       return;
     }
     const newItem: WatchStockItem = {
@@ -446,8 +478,13 @@ export default function App() {
       shares: 0,
       avgPrice: 0,
     };
-    await updatePaper({ ...paper, watchlist: [newItem, ...cur] });
-    notify(`已加入純觀察追蹤：${clean} ${name}（不計入模擬下單與覆盤成績）`);
+    await updatePaper({
+      ...curPaper,
+      watchlist: [newItem, ...cur],
+      radarOrder: nextOrder,
+      radarHiddenCodes: nextHidden,
+    });
+    notify(`已加入純觀察追蹤：${clean} ${name}（已置頂並同步至盤中盯盤）`);
   };
 
   const updatePaper = async (next: PaperPortfolioData, skipCloudPush = false) => {
@@ -455,6 +492,9 @@ export default function App() {
       ...next,
       updatedAt: new Date().toISOString(),
     };
+    // Synchronously update ref BEFORE React re-renders to prevent stale-ref overwrites
+    // during concurrent background refreshes, diagnoses, or cloud syncs!
+    paperRef.current = stamped;
     setPaper(stamped);
     await savePaperPortfolio(stamped);
     if (!skipCloudPush && autoCloudSync) {
@@ -463,7 +503,7 @@ export default function App() {
           .then((res) => {
             setGithubGistId(res.gistId);
             setCloudModifiedAt(res.updatedAt);
-            setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+            setLastSyncedAt(getTaiwanTimeString(new Date(), true));
           })
           .catch(() => {});
       } else if (googleSession && googleSession.expiresAt > Date.now()) {
@@ -471,7 +511,7 @@ export default function App() {
           .then((res) => {
             setCloudFileId(res.fileId);
             setCloudModifiedAt(res.modifiedTime);
-            setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+            setLastSyncedAt(getTaiwanTimeString(new Date(), true));
           })
           .catch(() => {
             // keep silent on transient network hiccup; manual sync remains available
@@ -494,7 +534,7 @@ export default function App() {
       const up = await uploadGistBackup(user.token, merged, backup.gistId);
       setGithubGistId(up.gistId);
       setCloudModifiedAt(up.updatedAt);
-      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      setLastSyncedAt(getTaiwanTimeString(new Date(), true));
       if (!silentToast) {
         notify(
           `✅ GitHub 雙向同步完成（帳本 ${merged.ledger?.length ?? 0} 筆 · 自選 ${
@@ -506,7 +546,7 @@ export default function App() {
       const up = await uploadGistBackup(user.token, latestLocal);
       setGithubGistId(up.gistId);
       setCloudModifiedAt(up.updatedAt);
-      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      setLastSyncedAt(getTaiwanTimeString(new Date(), true));
       if (!silentToast) {
         notify(`✅ 已綁定 @${user.login} 並建立私密雲端同步檔！`);
       }
@@ -540,7 +580,7 @@ export default function App() {
       const res = await uploadGistBackup(githubUser.token, paperRef.current, githubGistId);
       setGithubGistId(res.gistId);
       setCloudModifiedAt(res.updatedAt);
-      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      setLastSyncedAt(getTaiwanTimeString(new Date(), true));
       notify("✅ 已將本機全部進度上傳至 GitHub 私密雲端！");
     } catch (e) {
       notify(e instanceof Error ? e.message : "上傳失敗");
@@ -576,7 +616,7 @@ export default function App() {
       const up = await uploadCloudBackup(sess.accessToken, merged, backup.fileId);
       setCloudFileId(up.fileId);
       setCloudModifiedAt(up.modifiedTime);
-      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      setLastSyncedAt(getTaiwanTimeString(new Date(), true));
       if (!silentToast) {
         notify(
           `已完成雙向合併同步（帳本 ${merged.ledger?.length ?? 0} 筆 · 自選 ${
@@ -588,7 +628,7 @@ export default function App() {
       const up = await uploadCloudBackup(sess.accessToken, latestLocal);
       setCloudFileId(up.fileId);
       setCloudModifiedAt(up.modifiedTime);
-      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      setLastSyncedAt(getTaiwanTimeString(new Date(), true));
       if (!silentToast) {
         notify(`已登入 ${sess.email} 並建立首份跨裝置雲端同步備份！`);
       }
@@ -662,7 +702,7 @@ export default function App() {
       const res = await uploadCloudBackup(sess.accessToken, paperRef.current, cloudFileId);
       setCloudFileId(res.fileId);
       setCloudModifiedAt(res.modifiedTime);
-      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      setLastSyncedAt(getTaiwanTimeString(new Date(), true));
       notify("已將本機全部進度上傳至 Gmail 雲端！");
     } catch (e) {
       notify(e instanceof Error ? e.message : "上傳雲端失敗，請點一鍵續期");
@@ -695,7 +735,7 @@ export default function App() {
         settings: { ...DEFAULT_USER_SETTINGS, ...(backup.data.settings || {}) },
       };
       await updatePaper(restored, true);
-      setLastSyncedAt(new Date().toTimeString().slice(0, 8));
+      setLastSyncedAt(getTaiwanTimeString(new Date(), true));
       notify(
         `已從雲端完整還原（帳本 ${restored.ledger?.length ?? 0} 筆 · 自選 ${
           restored.watchlist?.length ?? 0
@@ -1081,6 +1121,7 @@ export default function App() {
         ...aiDtPos.map((p) => p.code),
         ...manPos.map((p) => p.code),
         ...wl.map((w) => w.code),
+        ...(activeSnap.watchlist_updates ?? []).map((u) => u.code),
         ...cands.map((c) => c.code),
         ...resil.map((r) => r.code),
         ...surges.map((s) => s.code),
@@ -1112,7 +1153,7 @@ export default function App() {
         setLiveQuotes((prev) => ({ ...prev, ...quotes }));
       }
 
-      const nowStr = new Date().toTimeString().slice(0, 8);
+      const nowStr = getTaiwanTimeString(new Date(), true);
       setLastRefreshedAt(nowStr);
 
       // 1. Reconcile any user PENDING next-day orders if target trading day has arrived
@@ -2576,39 +2617,50 @@ export default function App() {
                 });
                 notify(`已從雲端排程顯示、自選與盤中盯盤同步移除 ${clean}！（點「同步推播」可複製更新後的代號清單）`);
               }}
-              onChangeWatchlist={(next: WatchStockItem[]) => {
+              onChangeWatchlist={(next: WatchStockItem[], focusCode?: string) => {
+                const curPaper = paperRef.current;
                 const prevCodes = new Set(
-                  (paperRef.current.watchlist ?? []).map((w) => w.code.trim().toUpperCase())
+                  (curPaper.watchlist ?? []).map((w) => normalizeCode(w.code))
                 );
-                const nextCodes = new Set(next.map((w) => w.code.trim().toUpperCase()));
+                const nextCodes = new Set(next.map((w) => normalizeCode(w.code)));
                 const removedCodes = Array.from(prevCodes).filter((c) => !nextCodes.has(c));
                 const addedCodes = Array.from(nextCodes).filter((c) => !prevCodes.has(c));
+                const cleanFocus = focusCode ? normalizeCode(focusCode) : "";
+                const codesToPromote = [
+                  ...(cleanFocus ? [cleanFocus] : []),
+                  ...addedCodes,
+                ];
 
-                const baseOrder = (paperRef.current.radarOrder ?? []).filter(
-                  (c) => !removedCodes.includes(c.trim().toUpperCase())
+                const baseOrder = (curPaper.radarOrder ?? []).filter(
+                  (c) => !removedCodes.includes(normalizeCode(c))
                 );
-                // Prepend newly added codes to radarOrder if user has custom order so they appear at top immediately!
+                const fallbackVisible = [
+                  ...(snap.watchlist_updates ?? []).map((u) => u.code),
+                  ...next.map((w) => w.code),
+                ].filter((c) => !removedCodes.includes(normalizeCode(c)));
+
                 const nextOrder =
-                  baseOrder.length > 0 && addedCodes.length > 0
-                    ? [
-                        ...addedCodes.filter((c) => !baseOrder.includes(c)),
-                        ...baseOrder,
-                      ]
+                  codesToPromote.length > 0
+                    ? prependCodesToOrder(baseOrder, fallbackVisible, codesToPromote)
                     : baseOrder;
+
                 const hiddenSet = new Set(
-                  (paperRef.current.radarHiddenCodes ?? []).map((c) => c.trim().toUpperCase())
+                  (curPaper.radarHiddenCodes ?? []).map((c) => normalizeCode(c))
                 );
                 // Deleted in 今日決策 -> also hide from 盤中盯盤 immediately
                 removedCodes.forEach((c) => hiddenSet.add(c));
-                // Newly added -> ensure visible in 盤中盯盤
-                addedCodes.forEach((c) => hiddenSet.delete(c));
+                // Newly added or re-focused -> ensure visible in all 3 lists immediately
+                codesToPromote.forEach((c) => hiddenSet.delete(c));
 
                 void updatePaper({
-                  ...paperRef.current,
+                  ...curPaper,
                   watchlist: next,
                   radarOrder: nextOrder,
                   radarHiddenCodes: Array.from(hiddenSet),
                 });
+                if (codesToPromote.length > 0) {
+                  void refreshLiveCharts(codesToPromote);
+                }
               }}
               onSaveKeys={(fm, gm) =>
                 updatePaper({ ...paper, finmindToken: fm, geminiApiKey: gm })
@@ -3214,7 +3266,7 @@ export default function App() {
         {/* ================= TAB LIVE: 盤中 5 分鐘即時戰情室（手動追蹤＋AI推薦＋停損警報＋AI同步篩選模擬） ================= */}
         {tab === "live" && (
           <LiveRadarPanel
-            marketSession={getTaiwanMarketSession()}
+            marketSession={liveMarketSession}
             marketBear={market.bear}
             budget={settings.allocatedForwardBudget * fwd.defense.risk_scale}
             availableSimCash={paper.appSim?.cash ?? 40000}
@@ -3222,6 +3274,7 @@ export default function App() {
             resilientCandidates={resilient_candidates}
             surgeRadar={surge_radar}
             watchlist={paper.watchlist ?? []}
+            watchlistUpdates={snap.watchlist_updates ?? []}
             ledgerHoldings={[...stockReplay.holdings, ...etfReplay.holdings]}
             simPositions={paper.appSim?.stockPositions ?? []}
             pendingOrders={paper.appSim?.pendingOrders ?? []}

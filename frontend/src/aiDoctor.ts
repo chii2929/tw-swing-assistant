@@ -1,5 +1,6 @@
 import { floorTwTick, suggestShares } from "./paperStore";
 import { isEtfCode, isInverseEtf, lookupStockSync } from "./stockLookup";
+import { getTaiwanDateDaysAgo, getTaiwanDateString } from "./timeUtils";
 import { ChartBar } from "./types";
 
 function preferChineseName(code: string, ...candidates: (string | undefined | null)[]): string {
@@ -98,9 +99,7 @@ async function finmindFetch(
 }
 
 function isoDaysAgo(days: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - days);
-  return d.toISOString().slice(0, 10);
+  return getTaiwanDateDaysAgo(days);
 }
 
 function rollingMean(arr: number[], idx: number, win: number): number | null {
@@ -186,7 +185,7 @@ export async function diagnoseStockOnDemand(
       const stockName = preferChineseName(code, String(info.stock_name || ""), dirMeta?.name, item.name, workerName);
       const refPx = item.avgPrice > 0 ? item.avgPrice : 0;
       return {
-        evaluatedAt: new Date().toISOString().slice(0, 10),
+        evaluatedAt: getTaiwanDateString(),
         code,
         name: stockName,
         industry: isEmerging ? "興櫃股票" : String(info.industry_category || "興櫃/台股"),
