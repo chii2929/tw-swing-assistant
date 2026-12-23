@@ -2,6 +2,15 @@ export type Verdict = "BUY" | "WATCH" | "REJECT";
 export type Light = "GREEN" | "YELLOW" | "RED" | "GRAY";
 export type TradeMode = "SWING" | "DAY_TRADE";
 export type TradeSide = "LONG" | "SHORT";
+export type IntradayDataSource = "FUGLE" | "MIS" | "YAHOO" | "SYNTHETIC";
+
+export interface CapitalFlow {
+  id: string;
+  date: string;
+  amount: number;
+  kind: "INITIAL" | "TOPUP" | "WITHDRAW";
+  note?: string;
+}
 
 export interface ChartBar {
   time: string;
@@ -28,6 +37,7 @@ export interface IntradayBar {
   vwap: number;
   ma5: number | null;
   ma12: number | null;
+  source?: IntradayDataSource;
 }
 
 export interface Candidate {
@@ -281,6 +291,13 @@ export interface ForwardLive {
     drawdown: number;
   }[];
   ledger_logs?: ForwardLedgerLog[];
+  benchmark?: {
+    taiex_start?: number;
+    taiex_end?: number;
+    taiex_return?: number | null;
+    alpha_vs_taiex?: number | null;
+    etf_006208_return?: number | null;
+  };
 }
 
 export interface Snapshot {
@@ -549,6 +566,7 @@ export interface LocalPaperPosition {
   name: string;
   industry: string;
   entry_date: string;
+  entry_ts?: number;
   entry_price: number;
   shares: number;
   initial_shares: number;
@@ -631,6 +649,7 @@ export interface AppSimPortfolio {
   equityHistory?: SimEquityPoint[];
   settlementQueue?: SettlementEntry[];
   dividendCredits?: DividendCreditRecord[];
+  capitalFlows?: CapitalFlow[];
 }
 
 export interface AiDayTradeSimState {
@@ -641,6 +660,8 @@ export interface AiDayTradeSimState {
   closedTrades: TradeRecord[];
   logs: string[];
   lastScanAt?: string;
+  capitalFlows?: CapitalFlow[];
+  autoPausedReason?: string;
 }
 
 export interface BlindStrategySummary {

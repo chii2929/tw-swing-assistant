@@ -103,8 +103,21 @@ def compute_etf_plan(
 
     if is_bear:
         w_631l = ec.bear_cap_00631l  # cap at 5% to avoid 2x volatility decay
-        w_6208 = ec.weight_006208 + 0.05  # 40% accumulate core index on dips
-        regime_txt = "空頭保護期：正二嚴控 <=5% 避開波動耗損，資金轉守 006208 與現金"
+        # Plan A: do NOT catch falling knives with 40% lump-sum in bear markets;
+        # phase into core 006208 across tranches and only step up when reclaiming 20MA or deeply oversold
+        reclaim_or_oversold = (close >= ma20) or is_oversold
+        if reclaim_or_oversold:
+            w_6208 = ec.bear_core_weight
+            regime_txt = (
+                f"空頭保護期（分批方案A·轉強/超賣）：正二嚴控 <=5%，"
+                f"006208 依分 {ec.bear_tranche_count} 批上限承接至 {w_6208*100:.0f}%，其餘保現金"
+            )
+        else:
+            w_6208 = round(ec.bear_core_weight / max(1, ec.bear_tranche_count), 3)
+            regime_txt = (
+                f"空頭保護期（分批方案A·未站回月線）：正二嚴控 <=5%，"
+                f"006208 僅維持首筆底倉 {w_6208*100:.0f}% 不接刀，待站回 20MA 或 RSI<={ec.oversold_rsi14:.0f} 再分批加碼"
+            )
     elif is_overheated:
         w_631l = 0.10  # trim 00631L from 15% down to 10% to lock profits
         regime_txt = f"大盤高檔過熱（季線乖離 {bias60:+.1%} / RSI {rsi_val:.1f}）：建議正二逢高減碼鎖利"

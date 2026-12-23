@@ -71,6 +71,7 @@ import {
   IntradayQuoteSnapshot,
   runAiIntradayScreen,
 } from "./intradayMonitor";
+import { runAiDayTradeCycle } from "./dayTradeEngine";
 import { LedgerEntry, replayLedger } from "./ledger";
 import { normalizeCode, prependCodesToOrder } from "./orderSync";
 import { lookupStockAsync, lookupStockSync } from "./stockLookup";
@@ -277,6 +278,7 @@ export default function App() {
         telegramBotToken: loaded.telegramBotToken || "",
         telegramChatId: loaded.telegramChatId || "",
         intradayProxyUrl: loaded.intradayProxyUrl || "",
+        fugleApiKey: loaded.fugleApiKey || "",
       });
       setPaperLoaded(true);
     });
@@ -1138,7 +1140,8 @@ export default function App() {
         mergedDaily,
         mergedIntra,
         curPaper.finmindToken,
-        curPaper.intradayProxyUrl
+        curPaper.intradayProxyUrl,
+        curPaper.fugleApiKey
       );
 
       const nextDaily = { ...mergedDaily, ...updatedDaily };
@@ -1380,126 +1383,35 @@ export default function App() {
       }`;
       setAiSimLogs((prev) => [summaryLog, ...prev].slice(0, 12));
 
-      // 4. Independent AI Day-Trading Simulation (runs automatically intraday if enabled, or on manual click; strictly 1,000-share lots per TWSE rules)
+      // 4. Independent Bidirectional AI Day-Trading Simulation (LONG + SHORT, strictly post-entry bars,
+      //    cooldown, daily loss cap, synthetic data gate, and rolling auto-pause guard)
       const curAiDt: AiDayTradeSimState =
         paperRef.current.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM;
       if ((curAiDt.enabled && sess.isIntraday) || forceAiDayTrade) {
-        let dtCash = curAiDt.cash;
-        let dtPositions = [...curAiDt.positions];
-        const dtClosed = [...curAiDt.closedTrades];
-        const dtLogs = [...curAiDt.logs];
-        const isEodOffset = sess.isIntraday && sess.minutesTw >= 13 * 60 + 20;
         const allQ = { ...liveQuotes, ...quotes };
-
-        // 4a. Check exits (Stop-Loss / Take-Profit / 13:20 EOD Offset)
-        const remaining: LocalPaperPosition[] = [];
-        for (const p of dtPositions) {
-          const q = allQ[p.code];
-          const px = q?.close ?? p.entry_price;
-          const hitStop = (q?.low ?? px) <= p.current_stop;
-          const hitTp = p.take_profit !== undefined && p.take_profit > 0 && (q?.high ?? px) >= p.take_profit;
-          if (hitStop || hitTp || isEodOffset) {
-            const exitPx = hitStop ? p.current_stop : hitTp && p.take_profit ? p.take_profit : px;
-            const reason = hitStop ? "AI_DT_STOP" : hitTp ? "AI_DT_TP" : "AI_DT_EOD_OFFSET";
-            const tr = buildClosedTrade(p, sess.todayTw || snap.meta.trade_date, exitPx, p.shares, 0, reason, true, p.note);
-            const entryFeePaid = brokerFee(p.entry_price * p.shares);
-            dtCash = Math.round(dtCash + p.entry_price * p.shares + entryFeePaid + tr.net_pnl);
-            dtClosed.unshift(tr);
-            dtLogs.unshift(
-              `${sess.todayTw} ${nowStr} [AI當沖平倉 ${reason}] ${p.code} ${p.name} ${p.shares / 1000}張(${p.shares}股) @ ${exitPx.toFixed(2)} (${fmtNtd(tr.net_pnl)})`
-            );
-          } else {
-            remaining.push(p);
-          }
-        }
-        dtPositions = remaining;
-
-        // 4b. Open new AI day-trade positions (max 2 concurrent, strictly 1 張 = 1,000 股 multiples per TWSE rules, skip after 13:10 unless manual test)
-        const canOpen = forceAiDayTrade || (sess.isIntraday && sess.minutesTw < 13 * 60 + 10);
-        let skippedExpensiveCount = 0;
-        if (canOpen && dtPositions.length < 2) {
-          const candidatesForDt = aiRes.filter(
-            (x) =>
-              (x.aiAction === "AI_DAYTRADE_LONG" || x.aiAction === "AI_BUY_BREAKOUT") &&
-              !dtPositions.some((p) => p.code === x.code)
-          );
-          for (const item of candidatesForDt) {
-            if (dtPositions.length >= 2) break;
-            const adv = computeOrderSuggestion({
-              code: item.code,
-              name: item.name,
-              tradeMode: "DAY_TRADE",
-              side: "LONG",
-              budget: curAiDt.initialCapital,
-              availableCash: dtCash,
-              bars: nextDaily[item.code],
-              intradayBars: nextIntra[item.code],
-              fallbackPrice: item.price,
-              marketBear: snap.dashboard.market.bear,
-            });
-            if (!adv || adv.suggestedEntry <= 0 || adv.suggestedStop >= adv.suggestedEntry) continue;
-            const qty = Math.floor(adv.suggestedShares / DAY_TRADE_LOT_SIZE) * DAY_TRADE_LOT_SIZE;
-            if (qty < DAY_TRADE_LOT_SIZE) {
-              skippedExpensiveCount++;
-              continue;
-            }
-            const cost = estimateOrderCost(adv.suggestedEntry, qty);
-            if (cost > dtCash) {
-              skippedExpensiveCount++;
-              continue;
-            }
-            dtCash = Math.round(dtCash - cost);
-            dtPositions.unshift({
-              id: `aidt-${Date.now()}-${item.code}`,
-              code: item.code,
-              name: item.name,
-              industry: item.industry,
-              entry_date: sess.todayTw || snap.meta.trade_date,
-              entry_price: adv.suggestedEntry,
-              shares: qty,
-              initial_shares: qty,
-              initial_stop: adv.suggestedStop,
-              current_stop: adv.suggestedStop,
-              take_profit: adv.suggestedTakeProfit,
-              highest_price: adv.suggestedEntry,
-              lowest_price: adv.suggestedEntry,
-              partial_exit_done: false,
-              breakeven_done: false,
-              session: "INTRADAY",
-              trade_mode: "DAY_TRADE",
-              side: "LONG",
-              note: `AI盤中當沖模擬 (${item.aiReason})`,
-            });
-            dtLogs.unshift(
-              `${sess.todayTw} ${nowStr} [AI當沖開倉] ${item.code} ${item.name} ${qty / 1000}張(${qty}股) @ ${adv.suggestedEntry.toFixed(2)} (含費 $${cost.toLocaleString()} · 停損 ${adv.suggestedStop.toFixed(2)})`
-            );
-          }
-          if (forceAiDayTrade && skippedExpensiveCount > 0 && dtPositions.length === curAiDt.positions.length) {
-            dtLogs.unshift(
-              `${sess.todayTw} ${nowStr} [AI當沖掃描] 有 ${skippedExpensiveCount} 檔訊號股但 1 張 (1,000股) 成本超過可用現金 NT$${Math.round(dtCash).toLocaleString()}（依台股規定零股不得當沖）`
-            );
-          }
-        }
-
-        const dtChanged =
-          dtPositions.length !== curAiDt.positions.length ||
-          dtClosed.length !== curAiDt.closedTrades.length ||
-          dtCash !== curAiDt.cash;
-        if (dtChanged || forceAiDayTrade) {
-          const nextAiDt: AiDayTradeSimState = {
-            ...curAiDt,
-            cash: dtCash,
-            positions: dtPositions,
-            closedTrades: dtClosed.slice(0, 60),
-            logs: dtLogs.slice(0, 30),
-            lastScanAt: `${sess.todayTw} ${nowStr}`,
-          };
-          await updatePaper({ ...paperRef.current, aiDayTradeSim: nextAiDt });
+        const dtRes = runAiDayTradeCycle({
+          state: curAiDt,
+          todayTw: sess.todayTw || snap.meta.trade_date,
+          nowTimeStr: nowStr,
+          minutesTw: sess.minutesTw,
+          isIntraday: sess.isIntraday,
+          forceScan: forceAiDayTrade,
+          aiItems: aiRes,
+          quotes: allQ,
+          dailyCharts: nextDaily,
+          marketBear: snap.dashboard.market.bear,
+          regulatoryAlerts: snap.regulatory_alerts,
+        });
+        if (dtRes.changed || forceAiDayTrade) {
+          await updatePaper({ ...paperRef.current, aiDayTradeSim: dtRes.nextState });
           if (forceAiDayTrade) {
             notify(
-              skippedExpensiveCount > 0 && dtPositions.length === curAiDt.positions.length
-                ? `AI 當沖掃描完成：有 ${skippedExpensiveCount} 檔訊號但 1 張超過現金（台股零股不得當沖），可增資 AI 當沖本金`
-                : `AI 當沖掃描完成！目前持有 ${dtPositions.length} 檔整張當沖部位`
+              dtRes.blockedBySynthetic
+                ? "⚠️ 目前僅有合成 K 線資料（非盤中即時），已保護暫停 AI 當沖開倉"
+                : dtRes.skippedExpensiveCount > 0 &&
+                  dtRes.nextState.positions.length === curAiDt.positions.length
+                ? `AI 當沖掃描完成：有 ${dtRes.skippedExpensiveCount} 檔訊號但 1 張超過現金，可增資 AI 當沖本金`
+                : `AI 雙向當沖掃描完成！目前持有 ${dtRes.nextState.positions.length} 檔整張當沖部位`
             );
           }
         }
@@ -3294,6 +3206,7 @@ export default function App() {
             telegramBotToken={paper.telegramBotToken ?? ""}
             telegramChatId={paper.telegramChatId ?? ""}
             intradayProxyUrl={paper.intradayProxyUrl ?? ""}
+            fugleApiKey={paper.fugleApiKey ?? ""}
             stockDirectory={snap.stock_directory}
             newsDigests={snap.news_digests}
             regulatoryAlerts={snap.regulatory_alerts}
@@ -3353,12 +3266,13 @@ export default function App() {
             onPlaceSimOrder={(od) => {
               void placeUnifiedSimOrder(od);
             }}
-            onSaveTelegramConfig={(botToken, chatId, proxyUrl) => {
+            onSaveTelegramConfig={(botToken, chatId, proxyUrl, fugleKey) => {
               void updatePaper({
                 ...paperRef.current,
                 telegramBotToken: botToken,
                 telegramChatId: chatId,
                 intradayProxyUrl: proxyUrl ?? paperRef.current.intradayProxyUrl ?? "",
+                fugleApiKey: fugleKey ?? paperRef.current.fugleApiKey ?? "",
               });
             }}
             onClearAlerts={() => setStopAlerts([])}

@@ -61,6 +61,7 @@ risk:
   atr_window: 14
   atr_stop_multiple: 2.0
   gap_atr_multiple: 0.5
+  max_stop_pct: 0.08
 
 exit:
   breakeven_r: 1.0
@@ -128,6 +129,9 @@ etf:
   weight_00631l: 0.15
   max_weight_00631l: 0.24
   bear_cap_00631l: 0.05
+  bear_core_weight: 0.25
+  bear_tranche_count: 3
+  bear_tranche_gap_days: 5
   default_monthly_budget: 10000
   dip_drawdown_006208: 0.08
   overheat_bias_ma60: 0.10

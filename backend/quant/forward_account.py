@@ -268,7 +268,22 @@ def _auto_rebalance_etfs(
                 )
                 holdings = _load_etf_holdings(conn)
 
-    # 2. Execute buys if weight is >= 4% below target (including Day-1 initial build!)
+    # 2. Execute buys if weight is >= 4% below target (phased in bear markets per Plan A!)
+    tranches = max(1, cfg.etf.bear_tranche_count)
+    gap_days = max(1, cfg.etf.bear_tranche_gap_days)
+    last_buy_row = conn.execute(
+        "SELECT exec_date FROM forward_ledger_log WHERE action='ETF_BUY' AND code='006208' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    days_since_last_etf_buy = 999
+    if last_buy_row and last_buy_row["exec_date"]:
+        try:
+            from datetime import date as _date
+            d_prev = _date.fromisoformat(str(last_buy_row["exec_date"])[:10])
+            d_cur = _date.fromisoformat(str(trade_date)[:10])
+            days_since_last_etf_buy = max(0, (d_cur - d_prev).days)
+        except Exception:
+            days_since_last_etf_buy = 999
+
     for code, name, tw, sig_lbl in reversed(targets):
         px = px_map[code]
         if px <= 0 or tw <= 0:
@@ -278,7 +293,14 @@ def _auto_rebalance_etfs(
         cur_avg = float(cur["avg_price"])
         cur_w = (cur_sh * px) / total_eq
         if (tw - cur_w) >= 0.04:
-            target_sh = math.floor((total_eq * tw) / px)
+            if etf_plan.is_bear_protection and code == "006208":
+                if cur_sh > 0 and days_since_last_etf_buy < gap_days:
+                    continue
+                # Cap each bear-market buy to at most 1/tranches of target weight
+                step_w = min(tw, cur_w + tw / tranches)
+                target_sh = math.floor((total_eq * step_w) / px)
+            else:
+                target_sh = math.floor((total_eq * tw) / px)
             buy_sh = target_sh - cur_sh
             while buy_sh > 0 and buy_sh * px + broker_fee(buy_sh * px, cfg.fees) > cash:
                 buy_sh -= 1
@@ -314,7 +336,11 @@ def _size_for_forward(
     extra_risk_scale: float = 1.0,
 ) -> int:
     eff_scale = defense.risk_scale * extra_risk_scale
-    if eff_scale <= 0 or stop_price >= entry_ref:
+    if eff_scale <= 0 or entry_ref <= 0 or stop_price >= entry_ref:
+        return 0
+    # Reject entries with overly wide stop distance (e.g. >8%) that bleed high-volatility small caps
+    stop_dist_pct = (entry_ref - stop_price) / entry_ref
+    if cfg.risk.max_stop_pct > 0 and stop_dist_pct > cfg.risk.max_stop_pct:
         return 0
     risk_budget = max(swing_budget, total_budget) * cfg.risk.max_risk_per_trade * eff_scale
     pos_cap = max(swing_budget * 0.45, total_budget * cfg.risk.max_position_pct)
@@ -372,7 +398,7 @@ def step_forward_account(
         trades_so_far = _load_forward_trades(conn)
         # Bug fix: compute true mark-to-market equity (cash + stocks + ETFs), NOT cash alone!
         # Using cash alone falsely triggered CIRCUIT_BREAKER (max_positions=0) whenever ETFs > 15%.
-        etf_px_cur = getattr(u, "etf_prices", None) or {"006208": 114.55, "00631L": 238.40}
+        etf_px_cur = getattr(u, "etf_prices", None) or {}
         etf_val_cur = sum(
             h["shares"] * float(etf_px_cur.get(c, h["avg_price"]))
             for c, h in _load_etf_holdings(conn).items()
@@ -496,7 +522,7 @@ def step_forward_account(
 
     # Step 4: Midday immediate execution OR EOD queue tomorrow's PENDING orders (including Surge Radar!)
     etf_holdings = _load_etf_holdings(conn)
-    etf_px_map = getattr(u, "etf_prices", None) or {"006208": 114.55, "00631L": 238.40}
+    etf_px_map = getattr(u, "etf_prices", None) or {}
     etf_mkt_val = sum(
         h["shares"] * float(etf_px_map.get(c, h["avg_price"]))
         for c, h in etf_holdings.items()
@@ -666,7 +692,7 @@ def build_forward_payload(conn: sqlite3.Connection, u, cfg: Config) -> dict:
             "unrealized_pct": round(cur_px / p.entry_price - 1.0, 4),
         })
 
-    etf_px_map = getattr(u, "etf_prices", None) or {"006208": 114.55, "00631L": 238.40}
+    etf_px_map = getattr(u, "etf_prices", None) or {}
     etf_rows = _load_etf_holdings(conn)
     etf_list: list[dict] = []
     etf_val = 0.0
@@ -711,6 +737,27 @@ def build_forward_payload(conn: sqlite3.Connection, u, cfg: Config) -> dict:
         for r in conn.execute("SELECT * FROM forward_ledger_log ORDER BY id DESC LIMIT 40").fetchall()
     ]
 
+    benchmark_info = {}
+    idx_df = getattr(u, "index", None) if u is not None else None
+    if idx_df is not None and not idx_df.empty and "close" in idx_df.columns:
+        try:
+            inc_dt = str(acct["inception_date"])
+            idx_dates = [str(d)[:10] for d in idx_df.index]
+            start_pos = next((i for i, d in enumerate(idx_dates) if d >= inc_dt), 0)
+            t_start = float(idx_df["close"].iloc[start_pos])
+            t_end = float(idx_df["close"].iloc[-1])
+            if t_start > 0:
+                t_ret = t_end / t_start - 1.0
+                ai_ret = (equity / budget - 1.0) if budget > 0 else 0.0
+                benchmark_info = {
+                    "taiex_start": round(t_start, 2),
+                    "taiex_end": round(t_end, 2),
+                    "taiex_return": round(t_ret, 4),
+                    "alpha_vs_taiex": round(ai_ret - t_ret, 4),
+                }
+        except Exception:
+            benchmark_info = {}
+
     return {
         "inception_date": acct["inception_date"],
         "updated_at": acct["updated_at"],
@@ -732,4 +779,5 @@ def build_forward_payload(conn: sqlite3.Connection, u, cfg: Config) -> dict:
         "closed_trades": [asdict(t) for t in reversed(fwd_trades)],
         "equity_curve": eq_log,
         "ledger_logs": ledger_logs,
+        "benchmark": benchmark_info,
     }

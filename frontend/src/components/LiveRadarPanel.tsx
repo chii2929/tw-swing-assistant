@@ -117,6 +117,7 @@ interface Props {
   telegramBotToken: string;
   telegramChatId: string;
   intradayProxyUrl?: string;
+  fugleApiKey?: string;
   stockDirectory?: Record<string, string[]>;
   onToggleAutoRefresh: () => void;
   onManualRefreshNow: () => void;
@@ -137,7 +138,12 @@ interface Props {
     customShares?: number;
     note: string;
   }) => void;
-  onSaveTelegramConfig: (botToken: string, chatId: string, proxyUrl?: string) => void;
+  onSaveTelegramConfig: (
+    botToken: string,
+    chatId: string,
+    proxyUrl?: string,
+    fugleKey?: string
+  ) => void;
   onClearAlerts: () => void;
   newsDigests?: Record<string, StockNewsDigest>;
   regulatoryAlerts?: Record<string, RegulatoryAlert>;
@@ -185,6 +191,7 @@ export function LiveRadarPanel({
   telegramBotToken,
   telegramChatId,
   intradayProxyUrl = "",
+  fugleApiKey = "",
   stockDirectory,
   onToggleAutoRefresh,
   onManualRefreshNow,
@@ -207,6 +214,16 @@ export function LiveRadarPanel({
   const [tgTokenInput, setTgTokenInput] = useState(telegramBotToken);
   const [tgChatInput, setTgChatInput] = useState(telegramChatId);
   const [proxyUrlInput, setProxyUrlInput] = useState(intradayProxyUrl);
+  const [fugleKeyInput, setFugleKeyInput] = useState(fugleApiKey);
+
+  const primaryQuoteSource = useMemo(() => {
+    const vals = Object.values(liveQuotes);
+    if (vals.some((q) => q.source === "FUGLE")) return "FUGLE";
+    if (vals.some((q) => q.source === "MIS")) return "MIS";
+    if (vals.some((q) => q.source === "YAHOO")) return "YAHOO";
+    if (vals.some((q) => q.source === "SYNTHETIC")) return "SYNTHETIC";
+    return null;
+  }, [liveQuotes]);
 
   // Per-card interactive controls: chart expansion, mode (SWING vs DAY_TRADE), custom price/stop/tp/shares
   const [openCharts, setOpenCharts] = useState<Record<string, boolean>>({});
@@ -597,6 +614,27 @@ export function LiveRadarPanel({
             <span>
               🕒 上次靜默更新：<strong>{lastRefreshedAt || "載入快照基準"}</strong>
             </span>
+            {primaryQuoteSource && (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  primaryQuoteSource === "FUGLE"
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    : primaryQuoteSource === "MIS"
+                    ? "bg-sky-500/20 text-sky-300 border border-sky-500/40"
+                    : primaryQuoteSource === "SYNTHETIC"
+                    ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                    : "bg-slate-800 text-slate-300"
+                }`}
+              >
+                {primaryQuoteSource === "FUGLE"
+                  ? "⚡ 富果 Fugle 官方即時"
+                  : primaryQuoteSource === "MIS"
+                  ? "📡 證交所 MIS 即時"
+                  : primaryQuoteSource === "SYNTHETIC"
+                  ? "⚠️ 合成 K 線（僅供顯示，不參與 AI 當沖）"
+                  : "📊 Yahoo 盤中"}
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {radarHiddenCodes.length > 0 && (
@@ -697,7 +735,12 @@ export function LiveRadarPanel({
               <button
                 type="button"
                 onClick={async () => {
-                  onSaveTelegramConfig(tgTokenInput.trim(), tgChatInput.trim(), proxyUrlInput.trim());
+                  onSaveTelegramConfig(
+                    tgTokenInput.trim(),
+                    tgChatInput.trim(),
+                    proxyUrlInput.trim(),
+                    fugleKeyInput.trim()
+                  );
                   const r = await sendTestTelegramStopLoss(tgTokenInput, tgChatInput);
                   if (r.ok) {
                     notify("✅ 已發送測試訊息到你的 Telegram！");
@@ -712,7 +755,12 @@ export function LiveRadarPanel({
               <button
                 type="button"
                 onClick={() => {
-                  onSaveTelegramConfig(tgTokenInput.trim(), tgChatInput.trim(), proxyUrlInput.trim());
+                  onSaveTelegramConfig(
+                    tgTokenInput.trim(),
+                    tgChatInput.trim(),
+                    proxyUrlInput.trim(),
+                    fugleKeyInput.trim()
+                  );
                   setShowAlertConfig(false);
                   notify("已儲存停損推播＆即時報價設定！");
                 }}
@@ -729,6 +777,16 @@ export function LiveRadarPanel({
                 value={proxyUrlInput}
                 onChange={(e) => setProxyUrlInput(e.target.value)}
                 placeholder="例如 https://tw-stock-live.yourname.workers.dev（留空則用 FinMind / 雲端快照）"
+                className="w-full rounded-xl border border-slate-700 bg-bgDeep px-3 py-2 text-slate-100"
+              />
+              <div className="pt-1 text-[11px] text-emerald-300 font-semibold">
+                🚀 富果 Fugle 免費盤中 API Key（選填 · 搭配上方 Worker 可升級官方即時 5分K 與五檔報價）
+              </div>
+              <input
+                type="password"
+                value={fugleKeyInput}
+                onChange={(e) => setFugleKeyInput(e.target.value)}
+                placeholder="貼上 Fugle MarketData API Key（僅存本機，未填自動使用 MIS + Yahoo）"
                 className="w-full rounded-xl border border-slate-700 bg-bgDeep px-3 py-2 text-slate-100"
               />
             </div>

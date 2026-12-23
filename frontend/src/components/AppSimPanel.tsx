@@ -35,6 +35,15 @@ import {
   suggestShares,
 } from "../paperStore";
 import {
+  actualProfitNtd,
+  actualReturnPct,
+  computeTwrSeries,
+  migrateCapitalFlows,
+  netContributed,
+  resolveSimCapitalFlows,
+  totalTopUpsOnly,
+} from "../performance";
+import {
   buildExitPendingOrder,
   buildOcoExitOrders,
   calcBrokerFee,
@@ -207,7 +216,16 @@ export function AppSimPanel({
     return s + (isShort ? x.pos.entry_price * x.pos.shares + x.unrealizedPnl : x.currentPrice * x.pos.shares);
   }, 0);
   const aiDtEquity = aiDt.cash + aiDtPosVal;
-  const aiDtRet = aiDt.initialCapital > 0 ? aiDtEquity / aiDt.initialCapital - 1 : 0;
+  const aiDtFlows = useMemo(
+    () =>
+      aiDt.capitalFlows && aiDt.capitalFlows.length > 0
+        ? aiDt.capitalFlows
+        : migrateCapitalFlows(aiDt.initialCapital, tradeDate, aiDt.logs),
+    [aiDt.capitalFlows, aiDt.initialCapital, tradeDate, aiDt.logs]
+  );
+  const aiDtContributed = netContributed(aiDtFlows, aiDt.initialCapital);
+  const aiDtActualProfit = actualProfitNtd(aiDtEquity, aiDtFlows, aiDt.initialCapital);
+  const aiDtRet = actualReturnPct(aiDtEquity, aiDtFlows, aiDt.initialCapital);
 
   const defaultSim: AppSimPortfolio = {
     inceptionDate: tradeDate,
@@ -301,7 +319,21 @@ export function AppSimPanel({
     return s + x.pos.entry_price * x.pos.shares + x.unrealizedPnl;
   }, 0);
   const totalEquity = sim.cash + reservedPendingCash + val6208 + val631l + valStocks;
-  const totalRet = sim.initialCapital > 0 ? totalEquity / sim.initialCapital - 1 : 0;
+  const simFlows = useMemo(
+    () => resolveSimCapitalFlows(sim),
+    [sim.capitalFlows, sim.initialCapital, sim.inceptionDate, sim.logs]
+  );
+  const userContributed = netContributed(simFlows, sim.initialCapital);
+  const userTopUps = totalTopUpsOnly(simFlows);
+  const userActualProfit = actualProfitNtd(totalEquity, simFlows, sim.initialCapital);
+  const userTwrSeries = useMemo(
+    () => computeTwrSeries(sim.equityHistory ?? [], simFlows, sim.initialCapital),
+    [sim.equityHistory, simFlows, sim.initialCapital]
+  );
+  const totalRet =
+    userTwrSeries.length >= 2
+      ? userTwrSeries[userTwrSeries.length - 1].twrPct
+      : actualReturnPct(totalEquity, simFlows, sim.initialCapital);
 
   // Automatically record today's personal equity point for the Equity Curve chart
   useEffect(() => {
@@ -328,11 +360,39 @@ export function AppSimPanel({
   const aiStockMktVal =
     forwardLive.stock_market_value ??
     Math.max(0, forwardLive.market_value - aiEtfMktVal);
-  const aiAdjustedBudget = forwardLive.allocated_budget + aiCapitalTopUp;
-  const aiAdjustedCash = forwardLive.cash + aiCapitalTopUp;
-  const aiAdjustedEquity = forwardLive.equity + aiCapitalTopUp;
+  // True cloud AI performance (NEVER diluted or inflated by local unused aiCapitalTopUp!)
+  const aiCloudBudget = forwardLive.allocated_budget;
+  const aiCloudEquity = forwardLive.equity;
+  const aiActualProfit = Math.round(aiCloudEquity - aiCloudBudget);
   const aiRet =
-    aiAdjustedBudget > 0 ? aiAdjustedEquity / aiAdjustedBudget - 1 : forwardLive.total_return ?? 0;
+    aiCloudBudget > 0 ? (aiCloudEquity - aiCloudBudget) / aiCloudBudget : forwardLive.total_return ?? 0;
+  // Benchmark TAIEX return since AI inception_date (from backend or TAIEX chart bars)
+  const aiBenchInfo = useMemo(() => {
+    if (
+      forwardLive.benchmark &&
+      typeof forwardLive.benchmark.taiex_return === "number"
+    ) {
+      return {
+        taiexRet: forwardLive.benchmark.taiex_return,
+        alpha:
+          typeof forwardLive.benchmark.alpha_vs_taiex === "number"
+            ? forwardLive.benchmark.alpha_vs_taiex
+            : aiRet - forwardLive.benchmark.taiex_return,
+      };
+    }
+    const taiexBars = charts["TAIEX"] ?? [];
+    const startBar =
+      taiexBars.find((b) => b.time >= forwardLive.inception_date) ?? taiexBars[0];
+    const endBar = taiexBars[taiexBars.length - 1];
+    if (startBar && endBar && startBar.close > 0) {
+      const taiexRet = endBar.close / startBar.close - 1;
+      return { taiexRet, alpha: aiRet - taiexRet };
+    }
+    return null;
+  }, [forwardLive.benchmark, forwardLive.inception_date, charts, aiRet]);
+  const aiAdjustedBudget = aiCloudBudget;
+  const aiAdjustedCash = forwardLive.cash;
+  const aiAdjustedEquity = aiCloudEquity;
   const diffRet = totalRet - aiRet;
 
   // Auto-fetch bars when user types a valid 4+ char stock code so buy/sell & stop-loss advice appears immediately!
@@ -806,6 +866,15 @@ export function AppSimPanel({
       inceptionDate: tradeDate,
       initialCapital: cap,
       cash: cap,
+      capitalFlows: [
+        {
+          id: `init-${Date.now()}`,
+          date: marketSession.todayTw || tradeDate,
+          amount: cap,
+          kind: "INITIAL",
+          note: "重設初始本金",
+        },
+      ],
       logs: [`${tradeDate} 重設手動模擬本金 NT$${cap.toLocaleString()}（勝率歸零重新起算）`],
     });
     notify(`已重設手動模擬本金為 NT$${cap.toLocaleString()}`);
@@ -817,18 +886,63 @@ export function AppSimPanel({
       notify("請輸入大於 0 的追加本金金額");
       return;
     }
+    const dt = marketSession.todayTw || tradeDate;
+    const nextFlows = [
+      ...simFlows,
+      {
+        id: `topup-${Date.now()}`,
+        date: dt,
+        amount: addAmt,
+        kind: "TOPUP" as const,
+        note: "手動追加本金",
+      },
+    ];
+    const nextTotalContrib = netContributed(nextFlows, sim.initialCapital + addAmt);
     onChangeSim({
       ...sim,
-      initialCapital: Math.round(sim.initialCapital + addAmt),
+      initialCapital: nextTotalContrib,
       cash: Math.round(sim.cash + addAmt),
+      capitalFlows: nextFlows,
       logs: [
-        `${marketSession.todayTw || tradeDate} [手動新增本金] 入金 +NT$${addAmt.toLocaleString()}（總投入本金 NT$${Math.round(
-          sim.initialCapital + addAmt
-        ).toLocaleString()}）`,
+        `${dt} [手動新增本金] 入金 +NT$${addAmt.toLocaleString()}（總投入本金 NT$${nextTotalContrib.toLocaleString()}，不計入獲利）`,
         ...sim.logs,
-      ].slice(0, 40),
+      ].slice(0, 60),
     });
-    notify(`已為我的手動模擬倉追加本金 +NT$${addAmt.toLocaleString()}！`);
+    notify(`已為我的手動模擬倉追加本金 +NT$${addAmt.toLocaleString()}（已計入本金基數，不計入獲利）！`);
+  };
+
+  const handleCalibrateContributedCapital = () => {
+    const raw = window.prompt(
+      `校正「累計投入本金」（僅更新本金基數，不動現金與持倉，讓實際獲益＝總資產−投入本金準確呈現）：\n目前總資產 NT$${Math.round(
+        totalEquity
+      ).toLocaleString()} · 目前紀錄投入本金 NT$${userContributed.toLocaleString()}`,
+      String(userContributed)
+    );
+    if (raw === null) return;
+    const nextBase = Math.round(Number(raw.replace(/,/g, "")) || 0);
+    if (nextBase <= 0) {
+      notify("請輸入大於 0 的累計投入本金");
+      return;
+    }
+    const dt = sim.inceptionDate || tradeDate;
+    onChangeSim({
+      ...sim,
+      initialCapital: nextBase,
+      capitalFlows: [
+        {
+          id: `calibrated-${Date.now()}`,
+          date: dt,
+          amount: nextBase,
+          kind: "INITIAL",
+          note: "手動校正累計投入本金",
+        },
+      ],
+      logs: [
+        `${marketSession.todayTw || tradeDate} [校正累計投入本金] NT$${nextBase.toLocaleString()}`,
+        ...sim.logs,
+      ].slice(0, 60),
+    });
+    notify(`已校正累計投入本金為 NT$${nextBase.toLocaleString()}！`);
   };
 
   const handleDeletePosition = (pos: LocalPaperPosition) => {
@@ -1390,15 +1504,18 @@ export function AppSimPanel({
                 </span>
               )}
             </div>
-            <div className={`mt-1.5 text-base font-extrabold ${twColor(totalRet)}`}>
-              NT${Math.round(totalEquity).toLocaleString()}{" "}
+            <div className={`mt-1.5 text-base font-extrabold ${twColor(userActualProfit)}`}>
+              實際獲益 {fmtNtd(userActualProfit)}{" "}
               <span className="text-xs">
                 ({totalRet >= 0 ? "+" : ""}
                 {(totalRet * 100).toFixed(2)}%)
               </span>
             </div>
             <div className="mt-0.5 text-[10.5px] text-slate-400">
-              持倉 {sim.stockPositions.length} 檔 · 待成交預約單 {activePending.length} 筆
+              總資產 NT${Math.round(totalEquity).toLocaleString()} · 投入本金 NT$
+              {userContributed.toLocaleString()}
+              {userTopUps > 0 ? ` (含追加 $${userTopUps.toLocaleString()})` : ""} · 持倉{" "}
+              {sim.stockPositions.length} 檔 · 預約 {activePending.length} 筆
             </div>
           </button>
 
@@ -1422,15 +1539,27 @@ export function AppSimPanel({
                 </span>
               )}
             </div>
-            <div className={`mt-1.5 text-base font-extrabold ${twColor(aiRet)}`}>
-              NT${Math.round(aiAdjustedEquity).toLocaleString()}{" "}
+            <div className={`mt-1.5 text-base font-extrabold ${twColor(aiActualProfit)}`}>
+              實際獲益 {fmtNtd(aiActualProfit)}{" "}
               <span className="text-xs">
                 ({aiRet >= 0 ? "+" : ""}
                 {(aiRet * 100).toFixed(2)}%)
               </span>
             </div>
             <div className="mt-0.5 text-[10.5px] text-slate-400">
-              波段自動倉 ＋ 獨立 AI 當沖艙 ({aiDt.positions.length} 檔)
+              雲端總資產 NT${Math.round(aiCloudEquity).toLocaleString()} / 本金 NT$
+              {Math.round(aiCloudBudget).toLocaleString()}
+              {aiBenchInfo && (
+                <span className={`ml-1 font-semibold ${twColor(aiBenchInfo.alpha)}`}>
+                  · vs大盤 α {aiBenchInfo.alpha >= 0 ? "+" : ""}
+                  {(aiBenchInfo.alpha * 100).toFixed(1)}%
+                </span>
+              )}
+              {aiCapitalTopUp > 0 && (
+                <span className="ml-1 text-slate-500">
+                  （另有本機未投入加碼 ${aiCapitalTopUp.toLocaleString()}）
+                </span>
+              )}
             </div>
           </button>
         </div>
@@ -1581,13 +1710,21 @@ export function AppSimPanel({
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
               <div className="rounded-xl bg-panelSoft p-2.5">
                 <div className="text-[11px] text-slate-400">
-                  AI 模擬總資產（本金 NT${Math.round(aiAdjustedBudget).toLocaleString()}
-                  {aiCapitalTopUp > 0 ? ` · 含追加 $${aiCapitalTopUp.toLocaleString()}` : ""}）
+                  AI 實際獲益（本金 NT${Math.round(aiAdjustedBudget).toLocaleString()}）
                 </div>
-                <div className={`mt-1 text-base font-bold ${twColor(aiRet)}`}>
-                  NT${Math.round(aiAdjustedEquity).toLocaleString()} (
-                  {aiRet >= 0 ? "+" : ""}
+                <div className={`mt-1 text-base font-bold ${twColor(aiActualProfit)}`}>
+                  {fmtNtd(aiActualProfit)} ({aiRet >= 0 ? "+" : ""}
                   {(aiRet * 100).toFixed(2)}%)
+                </div>
+                <div className="mt-0.5 text-[10px] text-slate-400">
+                  總資產 NT${Math.round(aiAdjustedEquity).toLocaleString()}
+                  {aiBenchInfo && (
+                    <span className={`ml-1 font-semibold ${twColor(aiBenchInfo.alpha)}`}>
+                      · 大盤 {(aiBenchInfo.taiexRet * 100).toFixed(1)}% (α{" "}
+                      {aiBenchInfo.alpha >= 0 ? "+" : ""}
+                      {(aiBenchInfo.alpha * 100).toFixed(1)}%)
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="rounded-xl bg-panelSoft p-2.5">
@@ -1826,14 +1963,24 @@ export function AppSimPanel({
                 </div>
               </div>
 
+              {aiDt.autoPausedReason && (
+                <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+                  ⚠️ <strong>AI 當沖保護機制已觸發：</strong>
+                  {aiDt.autoPausedReason}（可手動點擊「立即執行 AI 當沖掃描」覆寫測試）
+                </div>
+              )}
+
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                 <div className="rounded-xl bg-panelSoft p-2.5">
                   <div className="text-[11px] text-slate-400">
-                    AI 當沖總資產（本金 ${aiDt.initialCapital.toLocaleString()}）
+                    AI 雙向當沖實際獲益（投入 ${aiDtContributed.toLocaleString()}）
                   </div>
-                  <div className={`mt-1 text-sm font-bold ${twColor(aiDtRet)}`}>
-                    NT${Math.round(aiDtEquity).toLocaleString()} ({aiDtRet >= 0 ? "+" : ""}
+                  <div className={`mt-1 text-sm font-bold ${twColor(aiDtActualProfit)}`}>
+                    {fmtNtd(aiDtActualProfit)} ({aiDtRet >= 0 ? "+" : ""}
                     {(aiDtRet * 100).toFixed(2)}%)
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    總資產 NT${Math.round(aiDtEquity).toLocaleString()}
                   </div>
                 </div>
                 <div className="rounded-xl bg-panelSoft p-2.5">
@@ -1876,10 +2023,21 @@ export function AppSimPanel({
                     onClick={() => {
                       const amt = Math.round(Number(aiDtTopUpInput) || 0);
                       if (amt <= 0) return;
+                      const nextDtFlows = [
+                        ...aiDtFlows,
+                        {
+                          id: `aidt-topup-${Date.now()}`,
+                          date: marketSession.todayTw || tradeDate,
+                          amount: amt,
+                          kind: "TOPUP" as const,
+                          note: "追加當沖本金",
+                        },
+                      ];
                       onChangeAiDayTradeSim({
                         ...aiDt,
-                        initialCapital: aiDt.initialCapital + amt,
+                        initialCapital: netContributed(nextDtFlows, aiDt.initialCapital + amt),
                         cash: aiDt.cash + amt,
+                        capitalFlows: nextDtFlows,
                         logs: [
                           `${marketSession.todayTw} [追加當沖本金] +NT$${amt.toLocaleString()}`,
                           ...aiDt.logs,
@@ -2093,11 +2251,15 @@ export function AppSimPanel({
 
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
               <div className="rounded-xl bg-panelSoft p-2.5">
-                <div className="text-[11px] text-slate-400">模擬總資產 (報酬率)</div>
-                <div className={`mt-1 text-base font-bold ${twColor(totalRet)}`}>
-                  NT${Math.round(totalEquity).toLocaleString()} (
-                  {totalRet >= 0 ? "+" : ""}
+                <div className="text-[11px] text-slate-400">
+                  實際獲益（已扣投入本金 ${userContributed.toLocaleString()}）
+                </div>
+                <div className={`mt-1 text-base font-bold ${twColor(userActualProfit)}`}>
+                  {fmtNtd(userActualProfit)} ({totalRet >= 0 ? "+" : ""}
                   {(totalRet * 100).toFixed(2)}%)
+                </div>
+                <div className="mt-0.5 text-[10px] text-slate-400">
+                  總資產 NT${Math.round(totalEquity).toLocaleString()}
                 </div>
               </div>
               <div className="rounded-xl bg-panelSoft p-2.5">
@@ -2150,6 +2312,14 @@ export function AppSimPanel({
                   className="flex items-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 font-semibold text-emerald-300 hover:bg-emerald-500/25"
                 >
                   <PlusCircle className="h-3.5 w-3.5" /> 新增本金
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCalibrateContributedCapital}
+                  title="修正累計投入本金基數（不動現金與持倉），讓實際獲益精準反映真實損益"
+                  className="flex items-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 font-semibold text-sky-300 hover:bg-sky-500/20"
+                >
+                  校正本金基數
                 </button>
                 <input
                   type="number"

@@ -21,7 +21,7 @@ const DB_NAME = "tw_swing_paper_db";
 const DB_VERSION = 1;
 
 export const DEFAULT_AI_DAY_TRADE_SIM: AiDayTradeSimState = {
-  enabled: true,
+  enabled: false,
   initialCapital: 100000,
   cash: 100000,
   positions: [],
@@ -64,6 +64,7 @@ export interface PaperPortfolioData {
   telegramBotToken?: string;
   telegramChatId?: string;
   intradayProxyUrl?: string;
+  fugleApiKey?: string;
 }
 
 function openDB(): Promise<IDBDatabase> {
@@ -499,8 +500,11 @@ export function evaluatePaperPosition(
     return Math.min(pos.shares, Math.max(1, Math.round((pos.shares * pct) / 100)));
   };
 
-  const checkLow = hasNewBar && latest ? Math.min(latest.low, currentPrice) : currentPrice;
-  const checkHigh = hasNewBar && latest ? Math.max(latest.high, currentPrice) : currentPrice;
+  // Fix same-day stop false-positive: on entry day itself, daily bar's low/high includes pre-entry ticks!
+  // Only use full-bar low/high for strictly post-entry trading days (`latest.time > pos.entry_date`).
+  const isStrictlyAfterEntryDay = latest !== null && latest.time > pos.entry_date;
+  const checkLow = isStrictlyAfterEntryDay && latest ? Math.min(latest.low, currentPrice) : currentPrice;
+  const checkHigh = isStrictlyAfterEntryDay && latest ? Math.max(latest.high, currentPrice) : currentPrice;
   const stopBreached = isShort ? checkHigh >= pos.current_stop : checkLow <= pos.current_stop;
 
   if (stopBreached) {

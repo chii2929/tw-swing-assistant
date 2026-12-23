@@ -10,7 +10,7 @@
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Headers": "Content-Type, X-Fugle-Key",
 };
 
 function parseNum(raw) {
@@ -110,6 +110,8 @@ async function fetchTwseOfficialBatch(codes) {
             prev_close: Number(prevClose.toFixed(2)),
             day_ret: prevClose > 0 ? Number((close / prevClose - 1).toFixed(4)) : 0,
             volume: Math.round(volLots * 1000),
+            best_bid: bestBid > 0 ? bestBid : 0,
+            best_ask: bestAsk > 0 ? bestAsk : 0,
           };
         }
       } catch {
@@ -350,8 +352,105 @@ async function fetchYahooDaily(code) {
   return null;
 }
 
+/**
+ * Optional Fugle (富果) MarketData v1.0 official intraday 5m candles provider.
+ * Free tier: 60 req/min REST. Gracefully returns null on 429/error so caller falls back to MIS + Yahoo.
+ */
+async function fetchFugle5m(code, apiKey) {
+  const clean = String(code || "").trim().toUpperCase();
+  if (!clean || !apiKey) return null;
+  const url = `https://api.fugle.tw/marketdata/v1.0/stock/intraday/candles/${encodeURIComponent(clean)}?timeframe=5`;
+  try {
+    const res = await fetch(url, {
+      headers: { "X-API-KEY": apiKey, Accept: "application/json" },
+      cf: { cacheTtl: 20 },
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const rawBars = Array.isArray(json?.data) ? json.data : [];
+    if (!rawBars.length) return null;
+
+    const bars5m = [];
+    let cumPv = 0;
+    let cumV = 0;
+    const closeHist = [];
+
+    for (const row of rawBars) {
+      const c = Number(row?.close ?? 0);
+      if (!Number.isFinite(c) || c <= 0) continue;
+      const o = Number(row?.open ?? c) || c;
+      const h = Number(row?.high ?? Math.max(o, c)) || Math.max(o, c);
+      const l = Number(row?.low ?? Math.min(o, c)) || Math.min(o, c);
+      const v = Math.round(Number(row?.volume ?? 0) || 0);
+      const dtMs = Date.parse(String(row?.date || ""));
+      if (!Number.isFinite(dtMs)) continue;
+      const twSec = Math.floor(dtMs / 1000) + 8 * 3600;
+      const twDate = new Date(twSec * 1000);
+      const dateStr = twDate.toISOString().slice(0, 10);
+      const hh = String(twDate.getUTCHours()).padStart(2, "0");
+      const mm = String(twDate.getUTCMinutes()).padStart(2, "0");
+
+      const typ = (h + l + c) / 3;
+      cumPv += typ * Math.max(1, v);
+      cumV += Math.max(1, v);
+      const vwap = Number((cumPv / cumV).toFixed(2));
+      closeHist.push(c);
+      const ma5 =
+        closeHist.length >= 5
+          ? Number((closeHist.slice(-5).reduce((a, b) => a + b, 0) / 5).toFixed(2))
+          : null;
+      const ma12 =
+        closeHist.length >= 12
+          ? Number((closeHist.slice(-12).reduce((a, b) => a + b, 0) / 12).toFixed(2))
+          : null;
+
+      bars5m.push({
+        date: dateStr,
+        ts: twSec,
+        label: `${hh}:${mm}`,
+        open: Number(o.toFixed(2)),
+        high: Number(h.toFixed(2)),
+        low: Number(l.toFixed(2)),
+        close: Number(c.toFixed(2)),
+        volume: v,
+        vwap,
+        ma5,
+        ma12,
+        source: "FUGLE",
+      });
+    }
+
+    if (!bars5m.length) return null;
+    const latestDay = bars5m[bars5m.length - 1].date;
+    const dayBars = bars5m.filter((b) => b.date === latestDay);
+    const last = dayBars[dayBars.length - 1];
+    const dayOpen = dayBars[0].open;
+    const dayHigh = Math.max(...dayBars.map((b) => b.high));
+    const dayLow = Math.min(...dayBars.map((b) => b.low));
+    const totalVol = dayBars.reduce((s, b) => s + b.volume, 0);
+
+    return {
+      code: clean,
+      date: last.date,
+      last_time: last.label,
+      open: dayOpen,
+      high: dayHigh,
+      low: dayLow,
+      close: last.close,
+      prev_close: dayOpen,
+      day_ret: dayOpen > 0 ? Number((last.close / dayOpen - 1).toFixed(4)) : 0,
+      volume: totalVol,
+      vwap: last.vwap,
+      bars_5m: dayBars,
+      source: "FUGLE",
+    };
+  } catch {
+    return null;
+  }
+}
+
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
@@ -388,11 +487,26 @@ export default {
       );
     }
 
-    const [misMap, oddLotMap, yahooSettled] = await Promise.all([
+    const fugleKey = (
+      request.headers.get("X-Fugle-Key") ||
+      (env && env.FUGLE_API_KEY) ||
+      ""
+    ).trim();
+
+    const [misMap, oddLotMap, fugleSettled] = await Promise.all([
       fetchTwseOfficialBatch(codes),
       fetchTwseOddLots(codes),
-      runPool(codes, 5, (c) => fetchYahoo5m(c)),
+      fugleKey ? runPool(codes.slice(0, 25), 3, (c) => fetchFugle5m(c, fugleKey)) : Promise.resolve([]),
     ]);
+
+    const fugleMap = {};
+    for (const it of fugleSettled) {
+      if (it) fugleMap[it.code] = it;
+    }
+
+    // Only call Yahoo for codes not served by Fugle
+    const yahooNeeded = codes.filter((c) => !fugleMap[c]);
+    const yahooSettled = await runPool(yahooNeeded, 5, (c) => fetchYahoo5m(c));
 
     const yahooMap = {};
     for (const it of yahooSettled) {
@@ -401,14 +515,18 @@ export default {
 
     const items = {};
     for (const c of codes) {
-      const y = yahooMap[c];
+      const f = fugleMap[c];
+      const y = f || yahooMap[c];
       const m = misMap[c];
       if (!y && !m) continue;
 
-      // Prefer official TWSE/TPEX MIS for exact latest/closing price, high, low & day_ret!
+      const resolvedSource = f ? "FUGLE" : m && m.close > 0 ? "MIS" : "YAHOO";
+
+      // Prefer official TWSE/TPEX MIS for exact latest/closing price, high, low, bid/ask & day_ret!
       const merged = y
         ? {
             ...y,
+            source: resolvedSource,
             ...(m && m.close > 0
               ? {
                   date: m.date || y.date,
@@ -420,6 +538,8 @@ export default {
                   prev_close: m.prev_close > 0 ? m.prev_close : y.prev_close,
                   day_ret: m.day_ret,
                   volume: m.volume > 0 ? m.volume : y.volume,
+                  best_bid: m.best_bid || 0,
+                  best_ask: m.best_ask || 0,
                 }
               : {}),
           }
@@ -435,7 +555,10 @@ export default {
             day_ret: m.day_ret,
             volume: m.volume,
             vwap: m.close,
+            best_bid: m.best_bid || 0,
+            best_ask: m.best_ask || 0,
             bars_5m: [],
+            source: "MIS",
           };
 
       // Sync the last 5m bar's close with official MIS closing price if MIS is fresher

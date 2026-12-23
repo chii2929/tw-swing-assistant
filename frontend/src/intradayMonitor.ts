@@ -6,6 +6,7 @@ import {
   Candidate,
   ChartBar,
   IntradayBar,
+  IntradayDataSource,
   StopLossAlertEvent,
   SurgeRadarItem,
   TradeMode,
@@ -26,6 +27,10 @@ export interface IntradayQuoteSnapshot {
   vwap: number;
   bars5m: IntradayBar[];
   oddLot?: import("./types").OddLotQuote;
+  source?: IntradayDataSource;
+  bestBid?: number;
+  bestAsk?: number;
+  delaySec?: number;
 }
 
 export interface AiIntradaySimItem {
@@ -113,6 +118,7 @@ export function buildSession5mFromDailyBar(bar: ChartBar, codeSeed: string): Int
       vwap,
       ma5: Number((sub5.reduce((a, b) => a + b, 0) / sub5.length).toFixed(2)),
       ma12: Number((sub12.reduce((a, b) => a + b, 0) / sub12.length).toFixed(2)),
+      source: "SYNTHETIC",
     });
   }
   return out;
@@ -128,7 +134,8 @@ export async function fetchSilentIntradayBatch(
   existingDaily: Record<string, ChartBar[]>,
   existingIntra: Record<string, IntradayBar[]>,
   finmindToken?: string,
-  intradayProxyUrl?: string
+  intradayProxyUrl?: string,
+  fugleApiKey?: string
 ): Promise<{
   quotes: Record<string, IntradayQuoteSnapshot>;
   updatedDaily: Record<string, ChartBar[]>;
@@ -154,7 +161,11 @@ export async function fetchSilentIntradayBatch(
         ? `${baseProxy}?codes=${encodeURIComponent(chunk.join(","))}&t=${cacheBust}`
         : `/api/intraday?codes=${encodeURIComponent(chunk.join(","))}&t=${cacheBust}`;
       try {
-        const res = await fetch(intradayEndpoint, { cache: "no-store" });
+        const reqHeaders: Record<string, string> = {};
+        if (fugleApiKey && fugleApiKey.trim()) {
+          reqHeaders["X-Fugle-Key"] = fugleApiKey.trim();
+        }
+        const res = await fetch(intradayEndpoint, { cache: "no-store", headers: reqHeaders });
         if (!res.ok) return;
         const contentType = res.headers.get("content-type") || "";
         if (!contentType.includes("application/json")) return;
@@ -174,6 +185,10 @@ export async function fetchSilentIntradayBatch(
             volume: number;
             vwap: number;
             bars_5m: IntradayBar[];
+            source?: IntradayDataSource;
+            best_bid?: number;
+            best_ask?: number;
+            delay_sec?: number;
             odd_lot?: {
               price: number;
               bid: number;
@@ -184,9 +199,10 @@ export async function fetchSilentIntradayBatch(
               source?: "TWSE_ODD_LIVE" | "FINMIND_ODD_EOD" | "ESTIMATED_SPREAD";
             };
           };
+          const resolvedSource: IntradayDataSource = it.source ?? "MIS";
           const bars5m =
             it.bars_5m && it.bars_5m.length > 0
-              ? it.bars_5m
+              ? it.bars_5m.map((b) => ({ ...b, source: b.source ?? resolvedSource }))
               : existingIntra[code] ?? [];
           if (bars5m.length > 0) updatedIntra[code] = bars5m;
           quotes[code] = {
@@ -202,6 +218,10 @@ export async function fetchSilentIntradayBatch(
             volume: it.volume,
             vwap: it.vwap,
             bars5m,
+            source: resolvedSource,
+            bestBid: it.best_bid && it.best_bid > 0 ? it.best_bid : undefined,
+            bestAsk: it.best_ask && it.best_ask > 0 ? it.best_ask : undefined,
+            delaySec: typeof it.delay_sec === "number" ? it.delay_sec : undefined,
             oddLot: it.odd_lot
               ? {
                   price: it.odd_lot.price,
@@ -271,10 +291,13 @@ export async function fetchSilentIntradayBatch(
       if (!daily.length || quotes[code]) return;
       const last = daily[daily.length - 1];
       const prev = daily.length >= 2 ? daily[daily.length - 2] : last;
-      const bars5m =
-        existingIntra[code] && existingIntra[code].length > 0
-          ? existingIntra[code]
-          : buildSession5mFromDailyBar(last, code);
+      const hadExistingRealIntra =
+        existingIntra[code] &&
+        existingIntra[code].length > 0 &&
+        existingIntra[code].every((b) => b.source !== "SYNTHETIC");
+      const bars5m = hadExistingRealIntra
+        ? existingIntra[code]
+        : buildSession5mFromDailyBar(last, code);
       updatedIntra[code] = bars5m;
       const vwap = bars5m.length > 0 ? bars5m[bars5m.length - 1].vwap : last.close;
       quotes[code] = {
@@ -290,6 +313,7 @@ export async function fetchSilentIntradayBatch(
         volume: last.volume,
         vwap,
         bars5m,
+        source: hadExistingRealIntra ? "YAHOO" : "SYNTHETIC",
       };
     })
   );

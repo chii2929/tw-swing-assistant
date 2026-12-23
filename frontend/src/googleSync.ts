@@ -1,4 +1,5 @@
 import { DEFAULT_AI_DAY_TRADE_SIM, DEFAULT_USER_SETTINGS, PaperPortfolioData } from "./paperStore";
+import { mergeCapitalFlows } from "./performance";
 
 const GIS_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
 const SYNC_FILE_NAME = "tw-swing-assistant-sync.json";
@@ -362,7 +363,8 @@ export function mergePortfolioData(
   }
   const mergedWatchlist = Array.from(wlMap.values());
 
-  // 3. AppSim: pick newer non-empty base, and union positions/pendingOrders/closedTrades
+  // 3. AppSim: use the newer active snapshot as coherent ledger (NEVER resurrect closed positions
+  // from the stale device without deducting cash, which previously inflated equity & fake +200% returns!).
   const pSim = primary.appSim;
   const sSim = secondary.appSim;
   const pSimActive = Boolean(
@@ -378,30 +380,22 @@ export function mergePortfolioData(
   const otherSim = baseSim === pSim ? sSim : pSim;
   let mergedAppSim = baseSim;
   if (baseSim && otherSim) {
-    const posMap = new Map(otherSim.stockPositions.map((p) => [p.id, p]));
-    baseSim.stockPositions.forEach((p) => posMap.set(p.id, p));
-
-    const ordMap = new Map((otherSim.pendingOrders ?? []).map((o) => [o.id, o]));
-    (baseSim.pendingOrders ?? []).forEach((o) => {
-      const existing = ordMap.get(o.id);
-      // Never let a stale PENDING revert a cloud-FILLED or CANCELLED order!
-      if (existing && existing.status !== "PENDING" && o.status === "PENDING") {
-        return;
-      }
-      ordMap.set(o.id, o);
-    });
-
     const trKey = (t: PaperPortfolioData["closedTrades"][number]) =>
       `${t.code}|${t.entry_date}|${t.exit_date}|${t.shares}|${t.exit_price}`;
     const trMap = new Map(otherSim.closedTrades.map((t) => [trKey(t), t]));
     baseSim.closedTrades.forEach((t) => trMap.set(trKey(t), t));
 
+    const mergedFlows =
+      baseSim.capitalFlows?.length || otherSim.capitalFlows?.length
+        ? mergeCapitalFlows(otherSim.capitalFlows, baseSim.capitalFlows)
+        : undefined;
+
     mergedAppSim = {
       ...baseSim,
-      stockPositions: Array.from(posMap.values()),
-      pendingOrders: Array.from(ordMap.values()),
+      // Keep baseSim.stockPositions & baseSim.cash & baseSim.pendingOrders coherent!
       closedTrades: Array.from(trMap.values()),
-      logs: Array.from(new Set([...baseSim.logs, ...otherSim.logs])).slice(0, 40),
+      capitalFlows: mergedFlows,
+      logs: Array.from(new Set([...baseSim.logs, ...otherSim.logs])).slice(0, 60),
     };
   }
 
@@ -449,5 +443,6 @@ export function mergePortfolioData(
     telegramBotToken: primary.telegramBotToken || secondary.telegramBotToken || "",
     telegramChatId: primary.telegramChatId || secondary.telegramChatId || "",
     intradayProxyUrl: primary.intradayProxyUrl || secondary.intradayProxyUrl || "",
+    fugleApiKey: primary.fugleApiKey || secondary.fugleApiKey || "",
   };
 }

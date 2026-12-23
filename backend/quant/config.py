@@ -75,6 +75,7 @@ class RiskCfg(BaseModel):
     atr_window: int
     atr_stop_multiple: float
     gap_atr_multiple: float
+    max_stop_pct: float = 0.08
 
 
 class ExitCfg(BaseModel):
@@ -145,6 +146,9 @@ class ETFCfg(BaseModel):
     weight_00631l: float
     max_weight_00631l: float
     bear_cap_00631l: float
+    bear_core_weight: float = 0.25
+    bear_tranche_count: int = 3
+    bear_tranche_gap_days: int = 5
     default_monthly_budget: int
     dip_drawdown_006208: float
     overheat_bias_ma60: float

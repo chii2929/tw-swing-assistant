@@ -15,6 +15,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { computeTwrSeries, resolveSimCapitalFlows } from "../performance";
 import { applyDividendCredit, DEFAULT_FEE_CONFIG } from "../simEngine";
 import { AppSimPortfolio, BrokerFeeConfig, ForwardLive } from "../types";
 
@@ -40,30 +41,42 @@ export function SimAnalyticsPanel({ sim, forwardLive, onChangeSim, notify }: Pro
   const [divCashPerShare, setDivCashPerShare] = useState("");
   const [divExDate, setDivExDate] = useState(new Date().toISOString().slice(0, 10));
 
-  // Build comparison chart: Personal Sim Return % vs AI Bot Return %
+  // Build Time-Weighted Return (TWR) comparison chart: Personal Sim vs AI Bot vs TAIEX
+  // Excludes capital deposits from inflating or distorting historical returns!
+  const twrSeries = useMemo(
+    () =>
+      computeTwrSeries(
+        sim.equityHistory ?? [],
+        resolveSimCapitalFlows(sim),
+        sim.initialCapital
+      ),
+    [sim.equityHistory, sim.capitalFlows, sim.initialCapital, sim.inceptionDate, sim.logs]
+  );
+
   const equityChartData = useMemo(() => {
-    const userHist = sim.equityHistory ?? [];
     const aiHist = forwardLive.equity_curve ?? [];
     const aiMap = new Map(aiHist.map((p) => [p.trade_date, p.equity]));
     const aiBase = Math.max(1, forwardLive.allocated_budget);
-    const userBase = Math.max(1, sim.initialCapital);
 
-    return userHist.map((pt) => {
+    return twrSeries.map((pt) => {
       const aiEq = aiMap.get(pt.date);
       return {
         date: pt.date.slice(5),
-        userRetPct: Number((((pt.equity - userBase) / userBase) * 100).toFixed(2)),
+        userRetPct: Number((pt.twrPct * 100).toFixed(2)),
         aiRetPct:
           aiEq !== undefined ? Number((((aiEq - aiBase) / aiBase) * 100).toFixed(2)) : undefined,
+        benchRetPct:
+          pt.benchmarkPct !== undefined ? Number((pt.benchmarkPct * 100).toFixed(2)) : undefined,
         equity: pt.equity,
+        profitNtd: pt.profitNtd,
         ddPct: Number((-pt.drawdown * 100).toFixed(2)),
       };
     });
-  }, [sim.equityHistory, sim.initialCapital, forwardLive]);
+  }, [twrSeries, forwardLive]);
 
   const maxDrawdown = useMemo(() => {
-    return (sim.equityHistory ?? []).reduce((m, p) => Math.max(m, p.drawdown), 0);
-  }, [sim.equityHistory]);
+    return twrSeries.reduce((m, p) => Math.max(m, p.drawdown), 0);
+  }, [twrSeries]);
 
   // Review tag statistics
   const mistakeStats = useMemo(() => {
@@ -245,7 +258,7 @@ export function SimAnalyticsPanel({ sim, forwardLive, onChangeSim, notify }: Pro
                 <Line
                   type="monotone"
                   dataKey="userRetPct"
-                  name="我的模擬倉 (%)"
+                  name="我的模擬倉 TWR (%)"
                   stroke="#f59e0b"
                   strokeWidth={2.2}
                   dot={false}
@@ -256,6 +269,15 @@ export function SimAnalyticsPanel({ sim, forwardLive, onChangeSim, notify }: Pro
                   name="AI 機器人 (%)"
                   stroke="#38bdf8"
                   strokeWidth={1.8}
+                  dot={false}
+                />
+                <Line
+                  type="monotone"
+                  dataKey="benchRetPct"
+                  name="加權指數基準 (%)"
+                  stroke="#94a3b8"
+                  strokeWidth={1.5}
+                  strokeDasharray="4 4"
                   dot={false}
                 />
               </LineChart>
