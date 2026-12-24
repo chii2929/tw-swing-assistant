@@ -50,6 +50,63 @@ export function actualReturnPct(
 }
 
 /**
+ * Bulletproof trade-based accounting identity:
+ *   Actual Profit = Realized Net PnL (closed trades) + Unrealized Net PnL (open stocks & ETFs) + Dividends
+ *   True Contributed Capital = Total Equity - Actual Profit
+ *
+ * Guarantees that capital top-ups (even added across multiple devices like phone + PC
+ * with out-of-sync `initialCapital`) can NEVER be counted as profit!
+ */
+export function computeTradeBasedProfitAndCapital(params: {
+  totalEquity: number;
+  closedTrades: { net_pnl: number }[];
+  stockUnrealizedPnl: number;
+  etfUnrealizedPnl?: number;
+  dividendCash?: number;
+  fallbackContributed?: number;
+}): {
+  realizedPnl: number;
+  unrealizedPnl: number;
+  dividendCash: number;
+  actualProfit: number;
+  trueContributed: number;
+  actualReturnPct: number;
+} {
+  const {
+    totalEquity,
+    closedTrades,
+    stockUnrealizedPnl,
+    etfUnrealizedPnl = 0,
+    dividendCash = 0,
+    fallbackContributed = 0,
+  } = params;
+  const realizedPnl = Math.round(
+    closedTrades.reduce((s, t) => s + (Number.isFinite(t.net_pnl) ? t.net_pnl : 0), 0)
+  );
+  const unrealizedPnl = Math.round(
+    (Number.isFinite(stockUnrealizedPnl) ? stockUnrealizedPnl : 0) +
+      (Number.isFinite(etfUnrealizedPnl) ? etfUnrealizedPnl : 0)
+  );
+  const divCash = Math.round(Number.isFinite(dividendCash) ? dividendCash : 0);
+  const actualProfit = realizedPnl + unrealizedPnl + divCash;
+  const impliedContrib = Math.round(totalEquity - actualProfit);
+  const trueContributed =
+    impliedContrib > 0
+      ? impliedContrib
+      : Math.max(0, Math.round(fallbackContributed));
+  const retPct = trueContributed > 0 ? actualProfit / trueContributed : 0;
+
+  return {
+    realizedPnl,
+    unrealizedPnl,
+    dividendCash: divCash,
+    actualProfit,
+    trueContributed,
+    actualReturnPct: retPct,
+  };
+}
+
+/**
  * Deduplicates and merges two capital flow lists by `id`, sorted chronologically.
  */
 export function mergeCapitalFlows(

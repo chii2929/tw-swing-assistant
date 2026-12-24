@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   actualProfitNtd,
   actualReturnPct,
+  computeTradeBasedProfitAndCapital,
   computeTwrSeries,
   mergeCapitalFlows,
   migrateCapitalFlows,
@@ -71,6 +72,24 @@ describe("performance.ts (exclude added capital from profit & TWR)", () => {
 
     const merged = mergeCapitalFlows(migrated, migrated);
     expect(merged.length).toBe(2);
+  });
+
+  it("never counts cross-device added capital as profit even when initialCapital is stale ($350k vs $1.15M equity)", () => {
+    // Reproduces user's exact screenshot: totalEquity = 1,155,904, stale initialCapital = 350,000,
+    // closedTrades net = -2,000, unrealized net = +15,000 -> REAL profit MUST be +13,000, NOT +805,904!
+    const perf = computeTradeBasedProfitAndCapital({
+      totalEquity: 1155904,
+      closedTrades: [{ net_pnl: 3000 }, { net_pnl: -5000 }],
+      stockUnrealizedPnl: 15000,
+      etfUnrealizedPnl: 0,
+      dividendCash: 0,
+      fallbackContributed: 350000,
+    });
+    expect(perf.realizedPnl).toBe(-2000);
+    expect(perf.unrealizedPnl).toBe(15000);
+    expect(perf.actualProfit).toBe(13000);
+    expect(perf.trueContributed).toBe(1142904);
+    expect(perf.actualReturnPct).toBeCloseTo(13000 / 1142904, 5);
   });
 });
 

@@ -37,6 +37,7 @@ import {
 import {
   actualProfitNtd,
   actualReturnPct,
+  computeTradeBasedProfitAndCapital,
   computeTwrSeries,
   migrateCapitalFlows,
   netContributed,
@@ -223,9 +224,16 @@ export function AppSimPanel({
         : migrateCapitalFlows(aiDt.initialCapital, tradeDate, aiDt.logs),
     [aiDt.capitalFlows, aiDt.initialCapital, tradeDate, aiDt.logs]
   );
-  const aiDtContributed = netContributed(aiDtFlows, aiDt.initialCapital);
-  const aiDtActualProfit = actualProfitNtd(aiDtEquity, aiDtFlows, aiDt.initialCapital);
-  const aiDtRet = actualReturnPct(aiDtEquity, aiDtFlows, aiDt.initialCapital);
+  const aiDtUnrealizedPnl = aiDtEvalPositions.reduce((s, x) => s + x.unrealizedPnl, 0);
+  const aiDtPerf = computeTradeBasedProfitAndCapital({
+    totalEquity: aiDtEquity,
+    closedTrades: aiDt.closedTrades,
+    stockUnrealizedPnl: aiDtUnrealizedPnl,
+    fallbackContributed: netContributed(aiDtFlows, aiDt.initialCapital),
+  });
+  const aiDtContributed = aiDtPerf.trueContributed;
+  const aiDtActualProfit = aiDtPerf.actualProfit;
+  const aiDtRet = aiDtPerf.actualReturnPct;
 
   const defaultSim: AppSimPortfolio = {
     inceptionDate: tradeDate,
@@ -323,17 +331,29 @@ export function AppSimPanel({
     () => resolveSimCapitalFlows(sim),
     [sim.capitalFlows, sim.initialCapital, sim.inceptionDate, sim.logs]
   );
-  const userContributed = netContributed(simFlows, sim.initialCapital);
+  const stockUnrealizedTotal = evalStocks.reduce((s, x) => s + x.unrealizedPnl, 0);
+  const etfUnrealizedTotal =
+    (sim.shares006208 > 0 && sim.avg006208 > 0
+      ? estimateNetPnl(sim.avg006208, px6208, sim.shares006208, false, "LONG", "006208")
+      : 0) +
+    (sim.shares00631L > 0 && sim.avg00631L > 0
+      ? estimateNetPnl(sim.avg00631L, px631l, sim.shares00631L, false, "LONG", "00631L")
+      : 0);
+  const simDivCashTotal = (sim.dividendCredits ?? []).reduce((s, d) => s + d.totalCash, 0);
+  // Trade-based accounting: Real Profit = Realized PnL + Unrealized PnL + Dividends.
+  // True Contributed Capital = Total Equity - Real Profit -> added capital across phone/PC NEVER counts as profit!
+  const userPerf = computeTradeBasedProfitAndCapital({
+    totalEquity,
+    closedTrades: sim.closedTrades,
+    stockUnrealizedPnl: stockUnrealizedTotal,
+    etfUnrealizedPnl: etfUnrealizedTotal,
+    dividendCash: simDivCashTotal,
+    fallbackContributed: netContributed(simFlows, sim.initialCapital),
+  });
+  const userContributed = userPerf.trueContributed;
   const userTopUps = totalTopUpsOnly(simFlows);
-  const userActualProfit = actualProfitNtd(totalEquity, simFlows, sim.initialCapital);
-  const userTwrSeries = useMemo(
-    () => computeTwrSeries(sim.equityHistory ?? [], simFlows, sim.initialCapital),
-    [sim.equityHistory, simFlows, sim.initialCapital]
-  );
-  const totalRet =
-    userTwrSeries.length >= 2
-      ? userTwrSeries[userTwrSeries.length - 1].twrPct
-      : actualReturnPct(totalEquity, simFlows, sim.initialCapital);
+  const userActualProfit = userPerf.actualProfit;
+  const totalRet = userPerf.actualReturnPct;
 
   // Automatically record today's personal equity point for the Equity Curve chart
   useEffect(() => {
@@ -2252,14 +2272,15 @@ export function AppSimPanel({
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 text-xs">
               <div className="rounded-xl bg-panelSoft p-2.5">
                 <div className="text-[11px] text-slate-400">
-                  實際獲益（已扣投入本金 ${userContributed.toLocaleString()}）
+                  實際獲益（已扣真實投入本金 ${userContributed.toLocaleString()}）
                 </div>
                 <div className={`mt-1 text-base font-bold ${twColor(userActualProfit)}`}>
                   {fmtNtd(userActualProfit)} ({totalRet >= 0 ? "+" : ""}
                   {(totalRet * 100).toFixed(2)}%)
                 </div>
                 <div className="mt-0.5 text-[10px] text-slate-400">
-                  總資產 NT${Math.round(totalEquity).toLocaleString()}
+                  已實現 {fmtNtd(userPerf.realizedPnl)} · 未實現 {fmtNtd(userPerf.unrealizedPnl)} · 總資產 NT$
+                  {Math.round(totalEquity).toLocaleString()}
                 </div>
               </div>
               <div className="rounded-xl bg-panelSoft p-2.5">

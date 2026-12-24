@@ -390,8 +390,16 @@ export function mergePortfolioData(
         ? mergeCapitalFlows(otherSim.capitalFlows, baseSim.capitalFlows)
         : undefined;
 
+    // If the secondary device had TOPUP flows not yet present in baseSim, credit them to cash & initialCapital!
+    const baseFlowIds = new Set((baseSim.capitalFlows ?? []).map((f) => f.id));
+    const extraOtherTopUp = (otherSim.capitalFlows ?? [])
+      .filter((f) => f.kind === "TOPUP" && !baseFlowIds.has(f.id) && f.amount > 0)
+      .reduce((s, f) => s + f.amount, 0);
+
     mergedAppSim = {
       ...baseSim,
+      cash: Math.round(baseSim.cash + extraOtherTopUp),
+      initialCapital: Math.round(baseSim.initialCapital + extraOtherTopUp),
       // Keep baseSim.stockPositions & baseSim.cash & baseSim.pendingOrders coherent!
       closedTrades: Array.from(trMap.values()),
       capitalFlows: mergedFlows,
