@@ -16,11 +16,15 @@ import {
   UserBudgetSettings,
 } from "./types";
 import { isEtfCode, isInverseEtf } from "./stockLookup";
+import { getTaiwanTimeString } from "./timeUtils";
 
 const DB_NAME = "tw_swing_paper_db";
 const DB_VERSION = 1;
 
 export const DEFAULT_AI_DAY_TRADE_SIM: AiDayTradeSimState = {
+  accountId: "ai-default",
+  accountName: "AI 主模擬帳本（5分K雙軌）",
+  strategyMode: "BOTH",
   enabled: false,
   initialCapital: 100000,
   cash: 100000,
@@ -53,6 +57,8 @@ export interface PaperPortfolioData {
   simAccounts?: AppSimPortfolio[];
   activeSimAccountId?: string;
   aiDayTradeSim?: AiDayTradeSimState;
+  aiDayTradeAccounts?: AiDayTradeSimState[];
+  activeAiDayTradeAccountId?: string;
   aiCapitalTopUp?: number;
   radarOrder?: string[];
   radarHiddenCodes?: string[];
@@ -310,7 +316,8 @@ export function buildClosedTrade(
   holdDays: number,
   reason: string,
   isFinal: boolean,
-  note?: string
+  note?: string,
+  exitTime?: string
 ): TradeRecord {
   const isDayTrade = pos.trade_mode === "DAY_TRADE";
   const side: TradeSide = pos.side ?? "LONG";
@@ -339,7 +346,9 @@ export function buildClosedTrade(
     code: pos.code,
     name: pos.name,
     entry_date: pos.entry_date,
+    entry_time: pos.entry_time,
     exit_date: exitDate,
+    exit_time: exitTime ?? getTaiwanTimeString(new Date(), true),
     entry_price: pos.entry_price,
     exit_price: exitPrice,
     shares: closedShares,
@@ -1311,6 +1320,7 @@ function ensurePositionLots(pos: LocalPaperPosition): PositionLot[] {
     {
       id: `lot-${pos.id}`,
       date: pos.entry_date,
+      time: pos.entry_time,
       action: pos.side === "SHORT" ? "SHORT" : "BUY",
       price: Number(pos.entry_price.toFixed(2)),
       shares: pos.shares,

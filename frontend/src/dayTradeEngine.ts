@@ -7,6 +7,7 @@ import {
   estimateOrderCost,
   floorTwTick,
   sellTax,
+  suggestShares,
   twTickSize,
 } from "./paperStore";
 import { isEtfCode, isInverseEtf } from "./stockLookup";
@@ -136,8 +137,9 @@ export function stepDayTradePosition(
     }
   }
 
-  // 13:20 EOD mandatory day-trade offset with 1-tick slippage
-  if (isIntraday && minutesTw >= cfg.eodOffsetMinutes) {
+  // 13:20 EOD mandatory offset applies ONLY to DAY_TRADE positions (SWING holds overnight!)
+  const isSwing = pos.trade_mode === "SWING";
+  if (!isSwing && isIntraday && minutesTw >= cfg.eodOffsetMinutes) {
     const rawClose =
       postEntryBars.length > 0
         ? postEntryBars[postEntryBars.length - 1].close
@@ -409,20 +411,25 @@ export function runAiDayTradeCycle(params: {
         0,
         outcome.reason,
         true,
-        p.note
+        p.note,
+        nowTimeStr
       );
       const entryFeePaid = brokerFee(p.entry_price * p.shares);
       dtCash = Math.round(
         dtCash + p.entry_price * p.shares + entryFeePaid + tr.net_pnl
       );
       dtClosed.unshift(tr);
-      const sideLbl = p.side === "SHORT" ? "空單回補" : "多單平倉";
+      const isSwingPos = p.trade_mode === "SWING";
+      const sideLbl = isSwingPos
+        ? "波段平倉"
+        : p.side === "SHORT"
+        ? "當沖空單回補"
+        : "當沖多單平倉";
+      const qtyLbl = isSwingPos ? `${p.shares}股` : `${p.shares / 1000}張`;
       dtLogs.unshift(
-        `${todayTw} ${nowTimeStr} [AI當沖${sideLbl} ${outcome.reason}] ${p.code} ${p.name} ${
-          p.shares / 1000
-        }張 @ ${outcome.exitPrice.toFixed(2)} (${tr.net_pnl >= 0 ? "+" : ""}NT$${Math.round(
-          tr.net_pnl
-        ).toLocaleString()})`
+        `${todayTw} ${nowTimeStr} [AI 5分K·${sideLbl} ${outcome.reason}] ${p.code} ${p.name} ${qtyLbl} @ ${outcome.exitPrice.toFixed(
+          2
+        )} (${tr.net_pnl >= 0 ? "+" : ""}NT$${Math.round(tr.net_pnl).toLocaleString()})`
       );
     } else {
       remaining.push(outcome.updatedPosition ?? p);
@@ -461,26 +468,98 @@ export function runAiDayTradeCycle(params: {
       minutesTw < cfg.latestEntryMinutes);
 
   let skippedExpensiveCount = 0;
+  const strategyMode = state.strategyMode ?? "BOTH";
+  const allowDayTrade = strategyMode === "BOTH" || strategyMode === "DAY_TRADE_ONLY";
+  const allowSwing = strategyMode === "BOTH" || strategyMode === "SWING_ONLY";
+  const maxPosLimit = strategyMode === "BOTH" ? Math.max(cfg.maxConcurrentPositions, 4) : cfg.maxConcurrentPositions;
 
   if (
     inEntryWindow &&
     !hitDailyLossCap &&
     !hitMaxTrades &&
     !autoPausedReason &&
-    dtPositions.length < cfg.maxConcurrentPositions
+    dtPositions.length < maxPosLimit
   ) {
-    const signals = buildBidirectionalDayTradeSignals({
-      items: aiItems,
-      quotes,
-      dailyCharts,
-      marketBear,
-      regulatoryAlerts,
-      cfg,
-    });
+    // 3a. 5-Minute Intraday Swing Stock Entries (odd-lot capable on live AI_BUY_BREAKOUT signals)
+    if (allowSwing) {
+      const breakoutItems = aiItems.filter((x) => x.aiAction === "AI_BUY_BREAKOUT");
+      for (const item of breakoutItems) {
+        if (dtPositions.length >= maxPosLimit) break;
+        const code = item.code.trim().toUpperCase();
+        if (stoppedToday.has(code)) continue;
+        if (regulatoryAlerts?.[code]?.level === "DISPOSITION") continue;
+        if (dtPositions.some((p) => p.code.trim().toUpperCase() === code)) continue;
+        const q = quotes[code];
+        if (!q || q.source === "SYNTHETIC" || !q.bars5m || q.bars5m.length === 0) continue;
+
+        const isEtf = isEtfCode(code, item.industry);
+        const tick = twTickSize(q.close > 0 ? q.close : item.price, isEtf);
+        const entry = ceilTwTick(q.bestAsk && q.bestAsk > 0 ? q.bestAsk : (q.close || item.price) + tick, isEtf);
+        const stop =
+          item.stopPrice > 0 && item.stopPrice < entry
+            ? floorTwTick(item.stopPrice, isEtf)
+            : floorTwTick(entry * 0.94, isEtf);
+        if (stop >= entry || (entry - stop) / entry > 0.08) continue;
+        const tp = ceilTwTick(entry * 1.15, isEtf);
+
+        let qty = suggestShares(Math.max(dtCash, state.initialCapital * 0.5), entry, stop, false);
+        while (qty > 0 && estimateOrderCost(entry, qty) > dtCash) qty--;
+        if (qty <= 0) {
+          skippedExpensiveCount++;
+          continue;
+        }
+        const cost = estimateOrderCost(entry, qty);
+        dtCash = Math.round(dtCash - cost);
+        const lastBar = q.bars5m[q.bars5m.length - 1];
+        dtPositions = [
+          {
+            id: `aiswing-${Date.now()}-${code}`,
+            code,
+            name: item.name,
+            industry: item.industry,
+            entry_date: todayTw,
+            entry_time: nowTimeStr,
+            entry_ts: lastBar.ts,
+            entry_price: entry,
+            shares: qty,
+            initial_shares: qty,
+            initial_stop: stop,
+            current_stop: stop,
+            take_profit: tp,
+            highest_price: entry,
+            lowest_price: entry,
+            partial_exit_done: false,
+            breakeven_done: false,
+            session: "INTRADAY",
+            trade_mode: "SWING",
+            side: "LONG",
+            note: `AI 5分K波段突破進場：${item.aiReason}`,
+          },
+          ...dtPositions,
+        ];
+        dtLogs.unshift(
+          `${todayTw} ${nowTimeStr} [AI 5分K波段開倉] ${code} ${item.name} ${qty}股 @ ${entry.toFixed(
+            2
+          )} (停損 ${stop.toFixed(2)} · 目標 ${tp.toFixed(2)})`
+        );
+      }
+    }
+
+    // 3b. 5-Minute Bidirectional Day-Trade Entries (LONG + SHORT, 1,000-share lots)
+    const signals = allowDayTrade
+      ? buildBidirectionalDayTradeSignals({
+          items: aiItems,
+          quotes,
+          dailyCharts,
+          marketBear,
+          regulatoryAlerts,
+          cfg,
+        })
+      : [];
 
     for (const sig of signals) {
-      if (dtPositions.length >= cfg.maxConcurrentPositions) break;
-      if (todayClosed.length + dtPositions.length >= cfg.maxTradesPerDay) break;
+      if (dtPositions.length >= maxPosLimit) break;
+      if (todayClosed.length + dtPositions.length >= cfg.maxTradesPerDay + (allowSwing ? 2 : 0)) break;
       if (stoppedToday.has(sig.code)) continue;
       if (dtPositions.some((p) => p.code.trim().toUpperCase() === sig.code)) continue;
 
@@ -499,6 +578,7 @@ export function runAiDayTradeCycle(params: {
           name: sig.name,
           industry: sig.industry,
           entry_date: todayTw,
+          entry_time: nowTimeStr,
           entry_ts: sig.entryTs,
           entry_price: sig.entryPrice,
           shares: qty,
@@ -518,7 +598,7 @@ export function runAiDayTradeCycle(params: {
         ...dtPositions,
       ];
       dtLogs.unshift(
-        `${todayTw} ${nowTimeStr} [AI當沖開倉·${sig.side === "SHORT" ? "放空" : "做多"}] ${
+        `${todayTw} ${nowTimeStr} [AI 5分K當沖·${sig.side === "SHORT" ? "放空" : "做多"}] ${
           sig.code
         } ${sig.name} 1張 @ ${sig.entryPrice.toFixed(2)} (停損 ${sig.stopPrice.toFixed(
           2

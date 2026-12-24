@@ -1,4 +1,5 @@
 import { isEtfCode } from "./stockLookup";
+import { getTaiwanTimeString } from "./timeUtils";
 import {
   brokerFee,
   buildClosedTrade,
@@ -537,12 +538,14 @@ export function reconcileAllPendingOrders(
           ? floorTwTick(Math.max(0.01, fillPx * (od.takeProfitPrice / od.limitPrice)), isEtf)
           : od.takeProfitPrice;
 
+      const fillTimeStr = getTaiwanTimeString(new Date(), true);
       const newPos: LocalPaperPosition = {
         id: `pos-${od.id}`,
         code: cleanCode,
         name: od.name,
         industry: od.industry,
         entry_date: barDate,
+        entry_time: fillTimeStr,
         entry_price: Number(fillPx.toFixed(2)),
         shares: od.shares,
         initial_shares: od.shares,

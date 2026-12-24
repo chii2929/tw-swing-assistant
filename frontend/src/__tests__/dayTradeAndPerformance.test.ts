@@ -356,4 +356,72 @@ describe("dayTradeEngine.ts (fix Bug 1-4 & bidirectional LONG/SHORT)", () => {
     expect(res.pnlDeltaNtd).toBe(res.nextState.closedTrades[0].net_pnl - -890);
     expect(res.nextState.cash).toBe(167297 + res.pnlDeltaNtd);
   });
+
+  it("opens 5-minute AI SWING odd-lot entries with exact HH:mm:ss entry_time and holds past 13:20 EOD", () => {
+    const state: AiDayTradeSimState = {
+      accountId: "ai-swing-test",
+      accountName: "AI 波段5分K測試",
+      strategyMode: "SWING_ONLY",
+      enabled: true,
+      initialCapital: 50000,
+      cash: 50000,
+      positions: [],
+      closedTrades: [],
+      logs: [],
+    };
+    const bar10 = makeBar(10, 0, 198, 201, 197.5, 200);
+    const opened = runAiDayTradeCycle({
+      state,
+      todayTw: "2026-12-24",
+      nowTimeStr: "10:05:12",
+      minutesTw: 10 * 60 + 5,
+      isIntraday: true,
+      forceScan: false,
+      aiItems: [
+        {
+          code: "2330",
+          name: "台積電",
+          industry: "半導體",
+          price: 200,
+          dayRet: 0.03,
+          vwap: 199,
+          stopPrice: 192,
+          limitBuyPrice: 202,
+          suggestedShares: 50,
+          aiAction: "AI_BUY_BREAKOUT",
+          aiLabel: "突破",
+          aiTone: "buy",
+          aiReason: "5分K突破均價線",
+        },
+      ],
+      quotes: {
+        "2330": {
+          code: "2330",
+          date: "2026-12-24",
+          lastTime: "10:05",
+          open: 196,
+          high: 201,
+          low: 195,
+          close: 200,
+          prevClose: 194,
+          dayRet: 0.0309,
+          volume: 500000,
+          vwap: 199,
+          bars5m: [bar10],
+          source: "FUGLE",
+          bestAsk: 200.5,
+        },
+      },
+      dailyCharts: {},
+      marketBear: false,
+    });
+    expect(opened.nextState.positions).toHaveLength(1);
+    const swingPos = opened.nextState.positions[0];
+    expect(swingPos.trade_mode).toBe("SWING");
+    expect(swingPos.entry_time).toBe("10:05:12");
+
+    // At 13:25 EOD, SWING position MUST NOT be force-offset!
+    const eodRes = stepDayTradePosition(swingPos, [bar10], 201, 13 * 60 + 25, true);
+    expect(eodRes.exited).toBe(false);
+  });
 });

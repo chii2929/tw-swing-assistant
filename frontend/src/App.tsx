@@ -268,6 +268,8 @@ export default function App() {
             }
           : undefined,
         aiDayTradeSim: loaded.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM,
+        aiDayTradeAccounts: loaded.aiDayTradeAccounts,
+        activeAiDayTradeAccountId: loaded.activeAiDayTradeAccountId,
         aiCapitalTopUp: loaded.aiCapitalTopUp ?? 0,
         radarOrder: loaded.radarOrder || [],
         radarHiddenCodes: loaded.radarHiddenCodes || [],
@@ -918,12 +920,14 @@ export default function App() {
     }
 
     const fillDt = sess.todayTw || snap.meta.trade_date;
+    const fillTime = getTaiwanTimeString(new Date(), true);
     const newPos: LocalPaperPosition = {
       id: `${Date.now()}-${cleanCode}`,
       code: cleanCode,
       name,
       industry,
       entry_date: fillDt,
+      entry_time: fillTime,
       entry_price: Number(entryPrice.toFixed(2)),
       shares: qty,
       initial_shares: qty,
@@ -944,7 +948,7 @@ export default function App() {
       cash: Math.round(baseSim.cash - cost),
       stockPositions: mergeIntoSimPositions(baseSim.stockPositions, newPos),
       logs: [
-        `${fillDt} [${modeTag}] 模擬買進 ${cleanCode} ${name} ${qty}股 @ ${entryPrice} (停損 ${stopPrice})`,
+        `${fillDt} ${fillTime} [${modeTag}] 模擬${side === "SHORT" ? "放空" : "買進"} ${cleanCode} ${name} ${qty}股 @ ${entryPrice} (停損 ${stopPrice})`,
         ...baseSim.logs,
       ].slice(0, 60),
     };
@@ -1403,15 +1407,34 @@ export default function App() {
           regulatoryAlerts: snap.regulatory_alerts,
         });
         if (dtRes.changed || forceAiDayTrade) {
-          await updatePaper({ ...paperRef.current, aiDayTradeSim: dtRes.nextState });
+          const curP = paperRef.current;
+          const accId = dtRes.nextState.accountId ?? curP.activeAiDayTradeAccountId ?? "ai-default";
+          const stampedAi: AiDayTradeSimState = {
+            ...dtRes.nextState,
+            accountId: accId,
+            accountName: dtRes.nextState.accountName ?? "AI 主模擬帳本（5分K雙軌）",
+          };
+          const baseAiList =
+            curP.aiDayTradeAccounts && curP.aiDayTradeAccounts.length > 0
+              ? curP.aiDayTradeAccounts
+              : [stampedAi];
+          const updatedAiList = baseAiList.some((a) => (a.accountId ?? "ai-default") === accId)
+            ? baseAiList.map((a) => ((a.accountId ?? "ai-default") === accId ? stampedAi : a))
+            : [...baseAiList, stampedAi];
+          await updatePaper({
+            ...curP,
+            aiDayTradeSim: stampedAi,
+            aiDayTradeAccounts: updatedAiList,
+            activeAiDayTradeAccountId: accId,
+          });
           if (forceAiDayTrade) {
             notify(
               dtRes.blockedBySynthetic
-                ? "⚠️ 目前僅有合成 K 線資料（非盤中即時），已保護暫停 AI 當沖開倉"
+                ? "⚠️ 目前僅有合成 K 線資料（非盤中即時），已保護暫停 AI 5分K 開倉"
                 : dtRes.skippedExpensiveCount > 0 &&
                   dtRes.nextState.positions.length === curAiDt.positions.length
-                ? `AI 當沖掃描完成：有 ${dtRes.skippedExpensiveCount} 檔訊號但 1 張超過現金，可增資 AI 當沖本金`
-                : `AI 雙向當沖掃描完成！目前持有 ${dtRes.nextState.positions.length} 檔整張當沖部位`
+                ? `AI 5分K 掃描完成：有 ${dtRes.skippedExpensiveCount} 檔訊號但超過可用現金，可追加 AI 本金`
+                : `AI 5分K 掃描完成！目前持有 ${dtRes.nextState.positions.length} 檔部位`
             );
           }
         }
@@ -3396,9 +3419,130 @@ export default function App() {
               updatePaper({ ...paper, aiCapitalTopUp: nextTopUp })
             }
             aiDayTradeSim={paper.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM}
-            onChangeAiDayTradeSim={(nextAiDt) =>
-              updatePaper({ ...paper, aiDayTradeSim: nextAiDt })
+            onChangeAiDayTradeSim={(nextAiDt) => {
+              const curP = paperRef.current;
+              const accId = nextAiDt.accountId ?? curP.activeAiDayTradeAccountId ?? "ai-default";
+              const stampedAi: AiDayTradeSimState = {
+                ...nextAiDt,
+                accountId: accId,
+                accountName: nextAiDt.accountName ?? "AI 主模擬帳本（5分K雙軌）",
+              };
+              const curList =
+                curP.aiDayTradeAccounts && curP.aiDayTradeAccounts.length > 0
+                  ? curP.aiDayTradeAccounts
+                  : [stampedAi];
+              const updatedList = curList.some((a) => (a.accountId ?? "ai-default") === accId)
+                ? curList.map((a) => ((a.accountId ?? "ai-default") === accId ? stampedAi : a))
+                : [...curList, stampedAi];
+              void updatePaper({
+                ...curP,
+                aiDayTradeSim: stampedAi,
+                aiDayTradeAccounts: updatedList,
+                activeAiDayTradeAccountId: accId,
+              });
+            }}
+            aiDayTradeAccounts={
+              paper.aiDayTradeAccounts && paper.aiDayTradeAccounts.length > 0
+                ? paper.aiDayTradeAccounts
+                : [
+                    {
+                      ...(paper.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM),
+                      accountId: paper.aiDayTradeSim?.accountId ?? "ai-default",
+                      accountName:
+                        paper.aiDayTradeSim?.accountName ?? "AI 主模擬帳本（5分K雙軌）",
+                    },
+                  ]
             }
+            activeAiDayTradeAccountId={
+              paper.activeAiDayTradeAccountId ?? paper.aiDayTradeSim?.accountId ?? "ai-default"
+            }
+            onSelectAiDayTradeAccount={(accId) => {
+              const curP = paperRef.current;
+              const target = (curP.aiDayTradeAccounts ?? []).find(
+                (a) => (a.accountId ?? "ai-default") === accId
+              );
+              if (target) {
+                void updatePaper({
+                  ...curP,
+                  aiDayTradeSim: target,
+                  activeAiDayTradeAccountId: accId,
+                });
+                notify(`已切換 AI 模擬帳本：${target.accountName ?? "AI 主模擬帳本"}`);
+              }
+            }}
+            onCreateAiDayTradeAccount={(name, capital, strategyMode) => {
+              const curP = paperRef.current;
+              const newId = `ai-acc-${Date.now()}`;
+              const todayStr = getTaiwanMarketSession().todayTw || snap.meta.trade_date;
+              const nowStr = getTaiwanTimeString(new Date(), true);
+              const newAcc: AiDayTradeSimState = {
+                accountId: newId,
+                accountName: name,
+                strategyMode,
+                enabled: true,
+                initialCapital: capital,
+                cash: capital,
+                positions: [],
+                closedTrades: [],
+                capitalFlows: [
+                  {
+                    id: `ai-init-${Date.now()}`,
+                    date: todayStr,
+                    amount: capital,
+                    kind: "INITIAL",
+                    note: `建立 AI 模擬帳本「${name}」`,
+                  },
+                ],
+                logs: [
+                  `${todayStr} ${nowStr} 建立獨立 AI 5分K 模擬帳本「${name}」（本金 NT$${capital.toLocaleString()}）`,
+                ],
+              };
+              const baseList =
+                curP.aiDayTradeAccounts && curP.aiDayTradeAccounts.length > 0
+                  ? curP.aiDayTradeAccounts
+                  : [
+                      {
+                        ...(curP.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM),
+                        accountId: curP.aiDayTradeSim?.accountId ?? "ai-default",
+                        accountName:
+                          curP.aiDayTradeSim?.accountName ?? "AI 主模擬帳本（5分K雙軌）",
+                      },
+                    ];
+              void updatePaper({
+                ...curP,
+                aiDayTradeSim: newAcc,
+                aiDayTradeAccounts: [...baseList, newAcc],
+                activeAiDayTradeAccountId: newId,
+              });
+              notify(`已建立並切換至 AI 帳本「${name}」！（5分K 即時偵測已啟用）`);
+            }}
+            onRenameAiDayTradeAccount={(accId, nextName) => {
+              const curP = paperRef.current;
+              const trimmed = nextName.trim();
+              if (!trimmed) return;
+              const baseList =
+                curP.aiDayTradeAccounts && curP.aiDayTradeAccounts.length > 0
+                  ? curP.aiDayTradeAccounts
+                  : [
+                      {
+                        ...(curP.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM),
+                        accountId: curP.aiDayTradeSim?.accountId ?? "ai-default",
+                      },
+                    ];
+              const updatedList = baseList.map((a) =>
+                (a.accountId ?? "ai-default") === accId ? { ...a, accountName: trimmed } : a
+              );
+              const nextActive =
+                (curP.aiDayTradeSim?.accountId ?? "ai-default") === accId
+                  ? { ...(curP.aiDayTradeSim ?? DEFAULT_AI_DAY_TRADE_SIM), accountName: trimmed }
+                  : curP.aiDayTradeSim;
+              void updatePaper({
+                ...curP,
+                aiDayTradeSim: nextActive,
+                aiDayTradeAccounts: updatedList,
+              });
+              notify(`已將 AI 模擬帳本重新命名為「${trimmed}」！`);
+            }}
             onRunAiDayTradeScan={() => void runSilentFiveMinCycle(true)}
             runningAiDayTrade={refreshingCharts}
             onGoETF={() => {

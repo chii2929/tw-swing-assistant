@@ -57,8 +57,10 @@ import {
   resolveExecutionQuote,
 } from "../simEngine";
 import { isEtfCode, isInverseEtf, lookupStockAsync, lookupStockSync } from "../stockLookup";
+import { getTaiwanTimeString } from "../timeUtils";
 import {
   AiDayTradeSimState,
+  AiSimStrategyMode,
   AppSimPortfolio,
   Candidate,
   ChartBar,
@@ -102,6 +104,11 @@ interface Props {
   onChangeAiCapitalTopUp?: (next: number) => void;
   aiDayTradeSim?: AiDayTradeSimState;
   onChangeAiDayTradeSim?: (next: AiDayTradeSimState) => void;
+  aiDayTradeAccounts?: AiDayTradeSimState[];
+  activeAiDayTradeAccountId?: string;
+  onSelectAiDayTradeAccount?: (accountId: string) => void;
+  onCreateAiDayTradeAccount?: (name: string, initialCapital: number, strategyMode: AiSimStrategyMode) => void;
+  onRenameAiDayTradeAccount?: (accountId: string, nextName: string) => void;
   onRunAiDayTradeScan?: () => void;
   runningAiDayTrade?: boolean;
   oddLotPrices?: Record<string, OddLotQuote>;
@@ -182,6 +189,11 @@ export function AppSimPanel({
   onChangeAiCapitalTopUp,
   aiDayTradeSim,
   onChangeAiDayTradeSim,
+  aiDayTradeAccounts,
+  activeAiDayTradeAccountId,
+  onSelectAiDayTradeAccount,
+  onCreateAiDayTradeAccount,
+  onRenameAiDayTradeAccount,
   onRunAiDayTradeScan,
   runningAiDayTrade,
   oddLotPrices,
@@ -646,12 +658,14 @@ export function AppSimPanel({
     }
 
     const fillDate = marketSession.todayTw || tradeDate;
+    const fillTime = getTaiwanTimeString(new Date(), true);
     const newPos: LocalPaperPosition = {
       id: `${Date.now()}-${code}`,
       code,
       name,
       industry,
       entry_date: fillDate,
+      entry_time: fillTime,
       entry_price: Number(entryPrice.toFixed(2)),
       shares: qty,
       initial_shares: qty,
@@ -672,11 +686,11 @@ export function AppSimPanel({
       cash: Math.round(sim.cash - cost),
       stockPositions: mergeIntoSimPositions(sim.stockPositions, newPos),
       logs: [
-        `${fillDate} [${modeTag}] 模擬成交 ${code} ${name} ${qty}股 @ ${entryPrice} (停損 ${stopPrice})`,
+        `${fillDate} ${fillTime} [${modeTag}] 模擬成交 ${code} ${name} ${qty}股 @ ${entryPrice} (停損 ${stopPrice})`,
         ...sim.logs,
       ].slice(0, 60),
     });
-    notify(`模擬成交：${code} ${name} [${modeTag}] ${qty} 股 @ ${entryPrice}`);
+    notify(`模擬成交 (${fillTime})：${code} ${name} [${modeTag}] ${qty} 股 @ ${entryPrice}`);
     return true;
   };
 
@@ -1943,17 +1957,17 @@ export function AppSimPanel({
             </div>
           </div>
 
-          {/* Independent AI Intraday Day-Trading Simulation Sub-Account */}
+          {/* Independent AI 5-Min Intraday Simulation Sub-Account (Multi-Account + Swing & Day-Trade) */}
           {onChangeAiDayTradeSim && (
             <div className="rounded-2xl border border-amber-500/35 bg-panel p-4 space-y-3 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-100">
                     <Zap className="h-4 w-4 text-amber-400" />
-                    ⚡ AI 盤中當沖模擬艙（獨立計分 · 不影響上方 AI 波段主倉）
+                    ⚡ {aiDt.accountName || "AI 5分K 即時模擬帳本"}（每 5 分鐘偵測訊號 · 波段＋雙向當沖）
                   </h3>
                   <p className="mt-0.5 text-[11px] text-slate-400">
-                    盤中由瀏覽器每 5 分鐘＋雲端 GitHub Actions 雙引擎自動掃描強勢起漲股！嚴格依台灣證交所規定以「整張（1,000 股倍數）」下單（零股不得當沖；0.15% 減半證交稅、0.8×ATR 停損、+3.5% 停利、13:20 前自動沖銷）。採獨立子帳本追蹤以免拖累波段複利！
+                    盤中每 5 分鐘自動偵測即時 5 分 K 突破與轉弱訊號（不再只於 12:51 交易一次）：支援「波段個股（可零股留倉）」與「整張雙向當沖（做多＋放空、13:20 沖銷）」，並可自由開設多個獨立 AI 帳本命名比較！
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1968,7 +1982,7 @@ export function AppSimPanel({
                         : "border-slate-700 bg-panelSoft text-slate-400"
                     }`}
                   >
-                    {aiDt.enabled ? "🟢 盤中自動當沖：開" : "⏸️ 盤中自動當沖：關"}
+                    {aiDt.enabled ? "🟢 5分K 自動交易：開" : "⏸️ 5分K 自動交易：關"}
                   </button>
                   {onRunAiDayTradeScan && (
                     <button
@@ -1978,9 +1992,86 @@ export function AppSimPanel({
                       className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
                     >
                       <Zap className="h-3.5 w-3.5" />
-                      {runningAiDayTrade ? "AI 掃描中…" : "立即執行 AI 當沖掃描"}
+                      {runningAiDayTrade ? "AI 掃描中…" : "立即執行 5分K 掃描"}
                     </button>
                   )}
+                </div>
+              </div>
+
+              {/* AI Multi-Account Switcher + Create + Rename + Strategy Mode */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-panelSoft px-3 py-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400">AI 帳本：</span>
+                  {aiDayTradeAccounts && onSelectAiDayTradeAccount && (
+                    <select
+                      value={activeAiDayTradeAccountId ?? aiDt.accountId ?? "ai-default"}
+                      onChange={(e) => onSelectAiDayTradeAccount(e.target.value)}
+                      className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-100"
+                    >
+                      {aiDayTradeAccounts.map((acc) => (
+                        <option
+                          key={acc.accountId ?? "ai-default"}
+                          value={acc.accountId ?? "ai-default"}
+                        >
+                          {acc.accountName ?? "AI 主模擬帳本"} (NT$
+                          {Math.round(acc.initialCapital).toLocaleString()})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {onRenameAiDayTradeAccount && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const curId = activeAiDayTradeAccountId ?? aiDt.accountId ?? "ai-default";
+                        const nextName = window.prompt(
+                          "重新命名此 AI 模擬帳本：",
+                          aiDt.accountName ?? "AI 主模擬帳本"
+                        );
+                        if (nextName && nextName.trim()) {
+                          onRenameAiDayTradeAccount(curId, nextName.trim());
+                        }
+                      }}
+                      className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-slate-300 hover:border-amber-400 hover:text-amber-300"
+                    >
+                      ✏️ 改名
+                    </button>
+                  )}
+                  {onCreateAiDayTradeAccount && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nm = window.prompt(
+                          "新 AI 模擬帳本名稱（例如：AI 波段5分K實驗倉）：",
+                          "新 AI 5分K 帳本"
+                        );
+                        if (!nm || !nm.trim()) return;
+                        const capRaw = window.prompt("初始模擬本金 (NT$)：", "100000");
+                        const cap = Math.max(10000, Math.round(Number(capRaw) || 100000));
+                        onCreateAiDayTradeAccount(nm.trim(), cap, aiDt.strategyMode ?? "BOTH");
+                      }}
+                      className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/25"
+                    >
+                      +開新 AI 帳本
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400">5分K 模式：</span>
+                  <select
+                    value={aiDt.strategyMode ?? "BOTH"}
+                    onChange={(e) =>
+                      onChangeAiDayTradeSim({
+                        ...aiDt,
+                        strategyMode: e.target.value as AiSimStrategyMode,
+                      })
+                    }
+                    className="rounded-lg border border-slate-700 bg-bgDeep px-2 py-1 text-[11px] text-amber-200"
+                  >
+                    <option value="BOTH">🔄 雙軌：波段(可零股)＋當沖(整張雙向)</option>
+                    <option value="SWING_ONLY">📈 僅 5分K 波段（可零股留倉）</option>
+                    <option value="DAY_TRADE_ONLY">⚡ 僅 5分K 當沖（整張雙向）</option>
+                  </select>
                 </div>
               </div>
 
@@ -2141,11 +2232,28 @@ export function AppSimPanel({
                       className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-panelSoft px-3 py-2"
                     >
                       <div>
+                        <span
+                          className={`mr-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            ev.pos.trade_mode === "SWING"
+                              ? "bg-sky-500/20 text-sky-300"
+                              : ev.pos.side === "SHORT"
+                              ? "bg-emerald-500/20 text-emerald-300"
+                              : "bg-red-500/20 text-red-300"
+                          }`}
+                        >
+                          {ev.pos.trade_mode === "SWING"
+                            ? "📈5分K波段"
+                            : ev.pos.side === "SHORT"
+                            ? "⚡當沖空"
+                            : "⚡當沖多"}
+                        </span>
                         <strong className="text-slate-100">
                           {ev.pos.code} {ev.pos.name}
                         </strong>{" "}
                         <span className="text-slate-400">
-                          {ev.pos.shares}股 @ {ev.pos.entry_price} · 投入(含費) NT$
+                          {ev.pos.shares}股 @ {ev.pos.entry_price} · 成交{" "}
+                          {ev.pos.entry_date}
+                          {ev.pos.entry_time ? ` ${ev.pos.entry_time}` : ""} · 投入(含費) NT$
                           {estimateOrderCost(ev.pos.entry_price, ev.pos.shares).toLocaleString()} · 停損{" "}
                           {ev.pos.current_stop}
                         </span>
@@ -2157,6 +2265,7 @@ export function AppSimPanel({
                         <button
                           type="button"
                           onClick={() => {
+                            const closeTime = getTaiwanTimeString(new Date(), true);
                             const tr = buildClosedTrade(
                               ev.pos,
                               marketSession.todayTw || tradeDate,
@@ -2165,7 +2274,8 @@ export function AppSimPanel({
                               0,
                               "AI_DT_MANUAL_CLOSE",
                               true,
-                              ev.pos.note
+                              ev.pos.note,
+                              closeTime
                             );
                             const entryFeePaid = brokerFee(ev.pos.entry_price * ev.pos.shares);
                             const retCash = ev.pos.entry_price * ev.pos.shares + entryFeePaid + tr.net_pnl;
@@ -2175,9 +2285,9 @@ export function AppSimPanel({
                               positions: aiDt.positions.filter((x) => x.id !== ev.pos.id),
                               closedTrades: [tr, ...aiDt.closedTrades],
                               logs: [
-                                `${marketSession.todayTw} [手動平倉AI當沖] ${ev.pos.code} ${ev.pos.shares}股 @ ${ev.currentPrice} (${fmtNtd(tr.net_pnl)})`,
+                                `${marketSession.todayTw} ${closeTime} [手動平倉AI部位] ${ev.pos.code} ${ev.pos.shares}股 @ ${ev.currentPrice} (${fmtNtd(tr.net_pnl)})`,
                                 ...aiDt.logs,
-                              ].slice(0, 30),
+                              ].slice(0, 40),
                             });
                             notify(`已平倉 AI 當沖單 ${ev.pos.code}，淨損益 ${fmtNtd(tr.net_pnl)}`);
                           }}
@@ -3497,6 +3607,7 @@ export function AppSimPanel({
                                   {
                                     id: `def-${ev.pos.id}`,
                                     date: ev.pos.entry_date,
+                                    time: ev.pos.entry_time,
                                     action: (ev.pos.side === "SHORT" ? "SHORT" : "BUY") as "BUY" | "SHORT",
                                     price: ev.pos.entry_price,
                                     shares: ev.pos.shares,
@@ -3520,7 +3631,10 @@ export function AppSimPanel({
                                   className="flex flex-wrap items-center justify-between gap-2 py-1.5"
                                 >
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="text-slate-400">{lot.date}</span>
+                                    <span className="text-slate-400">
+                                      {lot.date}
+                                      {lot.time ? ` ${lot.time}` : ""}
+                                    </span>
                                     <span
                                       className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                                         isOut

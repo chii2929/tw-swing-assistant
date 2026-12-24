@@ -115,7 +115,9 @@ export interface TradeRecord {
   code: string;
   name?: string;
   entry_date: string;
+  entry_time?: string; // Taiwan HH:mm:ss
   exit_date: string;
+  exit_time?: string; // Taiwan HH:mm:ss
   entry_price: number;
   exit_price: number;
   shares: number;
@@ -553,6 +555,7 @@ export interface SectorExplorerPayload {
 export interface PositionLot {
   id: string;
   date: string;
+  time?: string; // Taiwan HH:mm:ss
   action: "BUY" | "SELL" | "SHORT" | "COVER";
   price: number;
   shares: number;
@@ -566,6 +569,7 @@ export interface LocalPaperPosition {
   name: string;
   industry: string;
   entry_date: string;
+  entry_time?: string; // Taiwan HH:mm:ss
   entry_ts?: number;
   entry_price: number;
   shares: number;
@@ -652,7 +656,12 @@ export interface AppSimPortfolio {
   capitalFlows?: CapitalFlow[];
 }
 
+export type AiSimStrategyMode = "BOTH" | "DAY_TRADE_ONLY" | "SWING_ONLY";
+
 export interface AiDayTradeSimState {
+  accountId?: string;
+  accountName?: string;
+  strategyMode?: AiSimStrategyMode; // default "BOTH": 5-min intraday swing + bidirectional day-trade
   enabled: boolean;
   initialCapital: number;
   cash: number;

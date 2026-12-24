@@ -438,6 +438,9 @@ export function mergePortfolioData(
     simAccounts: primary.simAccounts ?? secondary.simAccounts,
     activeSimAccountId: primary.activeSimAccountId ?? secondary.activeSimAccountId,
     aiDayTradeSim: mergedAiDt,
+    aiDayTradeAccounts: primary.aiDayTradeAccounts ?? secondary.aiDayTradeAccounts,
+    activeAiDayTradeAccountId:
+      primary.activeAiDayTradeAccountId ?? secondary.activeAiDayTradeAccountId,
     aiCapitalTopUp: primary.aiCapitalTopUp ?? secondary.aiCapitalTopUp ?? 0,
     radarOrder: primary.radarOrder ?? secondary.radarOrder,
     radarHiddenCodes: primary.radarHiddenCodes ?? secondary.radarHiddenCodes,
