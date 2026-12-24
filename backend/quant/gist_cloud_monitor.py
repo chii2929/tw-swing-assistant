@@ -113,34 +113,62 @@ def fetch_yahoo_intraday_ohlc(code: str) -> dict[str, Any] | None:
             meta = res.get("meta") or {}
             quote = (res.get("indicators", {}).get("quote") or [{}])[0]
             ts_list = res.get("timestamp") or []
-            opens = [x for x in (quote.get("open") or []) if x is not None and x > 0]
-            highs = [x for x in (quote.get("high") or []) if x is not None and x > 0]
-            lows = [x for x in (quote.get("low") or []) if x is not None and x > 0]
-            closes = [x for x in (quote.get("close") or []) if x is not None and x > 0]
-            if not closes:
+            raw_o = quote.get("open") or []
+            raw_h = quote.get("high") or []
+            raw_l = quote.get("low") or []
+            raw_c = quote.get("close") or []
+            bars_all: list[dict[str, Any]] = []
+            for idx, raw_ts in enumerate(ts_list):
+                c_val = raw_c[idx] if idx < len(raw_c) else None
+                if c_val is None or c_val <= 0:
+                    continue
+                o_val = raw_o[idx] if idx < len(raw_o) and raw_o[idx] is not None and raw_o[idx] > 0 else c_val
+                h_val = raw_h[idx] if idx < len(raw_h) and raw_h[idx] is not None and raw_h[idx] > 0 else max(o_val, c_val)
+                l_val = raw_l[idx] if idx < len(raw_l) and raw_l[idx] is not None and raw_l[idx] > 0 else min(o_val, c_val)
+                tw_ts = int(raw_ts) + 8 * 3600
+                b_dt = datetime.fromtimestamp(int(raw_ts), tz=TW_TZ).strftime("%Y-%m-%d")
+                bars_all.append({
+                    "date": b_dt,
+                    "ts": tw_ts,
+                    "open": round(float(o_val), 2),
+                    "high": round(float(max(h_val, o_val, c_val)), 2),
+                    "low": round(float(min(l_val, o_val, c_val)), 2),
+                    "close": round(float(c_val), 2),
+                })
+
+            if not bars_all:
                 reg_px = meta.get("regularMarketPrice")
                 if reg_px and reg_px > 0:
-                    closes = [float(reg_px)]
+                    now_tw = datetime.now(TW_TZ)
+                    tw_ts = int(now_tw.timestamp()) + 8 * 3600
+                    bars_all = [{
+                        "date": now_tw.strftime("%Y-%m-%d"),
+                        "ts": tw_ts,
+                        "open": round(float(reg_px), 2),
+                        "high": round(float(reg_px), 2),
+                        "low": round(float(reg_px), 2),
+                        "close": round(float(reg_px), 2),
+                    }]
                 else:
                     continue
-            bar_dt = (
-                datetime.fromtimestamp(ts_list[-1], tz=TW_TZ).strftime("%Y-%m-%d")
-                if ts_list
-                else datetime.now(TW_TZ).strftime("%Y-%m-%d")
-            )
+
+            bar_dt = bars_all[-1]["date"]
+            day_bars = [b for b in bars_all if b["date"] == bar_dt]
             prev_close = float(
                 meta.get("chartPreviousClose")
                 or meta.get("previousClose")
-                or (opens[0] if opens else closes[0])
+                or day_bars[0]["open"]
             )
             return {
                 "code": clean,
                 "date": bar_dt,
-                "open": round(float(opens[0] if opens else closes[0]), 2),
-                "high": round(float(max(highs) if highs else max(closes)), 2),
-                "low": round(float(min(lows) if lows else min(closes)), 2),
-                "close": round(float(closes[-1]), 2),
+                "open": day_bars[0]["open"],
+                "high": max(b["high"] for b in day_bars),
+                "low": min(b["low"] for b in day_bars),
+                "close": day_bars[-1]["close"],
                 "prev_close": round(prev_close, 2),
+                "last_ts": day_bars[-1]["ts"],
+                "bars_5m": day_bars,
             }
         except Exception:
             continue
@@ -324,7 +352,22 @@ def reconcile_and_alert_gist_data(
         q = quotes.get(code)
         if not q or stop_px <= 0:
             continue
-        extreme = max(float(q["close"]), float(q["high"])) if side == "SHORT" else min(float(q["close"]), float(q["low"]))
+        # On entry day itself, never use pre-entry morning high/low to trigger false stop alerts!
+        entry_dt = str(pos.get("entry_date", ""))
+        entry_ts = int(pos.get("entry_ts") or 0)
+        bars_5m = q.get("bars_5m") or []
+        if entry_dt == today_tw:
+            post_bars = [b for b in bars_5m if int(b.get("ts") or 0) > entry_ts] if entry_ts > 0 else []
+            if post_bars:
+                extreme = (
+                    max(float(b["high"]) for b in post_bars)
+                    if side == "SHORT"
+                    else min(float(b["low"]) for b in post_bars)
+                )
+            else:
+                extreme = float(q["close"])
+        else:
+            extreme = max(float(q["close"]), float(q["high"])) if side == "SHORT" else min(float(q["close"]), float(q["low"]))
         breached = extreme >= stop_px if side == "SHORT" else extreme <= stop_px
         if not breached:
             continue
@@ -409,30 +452,69 @@ def reconcile_and_alert_gist_data(
         dt_logs: list[str] = list(ai_dt.get("logs") or [])
         dt_changed = False
 
-        # 3a. Check exits (Stop-Loss / Take-Profit / EOD forced offset) for BOTH LONG and SHORT
+        # 3a. Check exits (Stop-Loss / Take-Profit / EOD forced offset) strictly on POST-ENTRY 5m bars!
         remaining_dt: list[dict[str, Any]] = []
         for pos in dt_positions:
             code = str(pos.get("code", "")).strip().upper()
             side = str(pos.get("side", "LONG")).upper()
             q = quotes.get(code)
             px = float(q["close"]) if q else float(pos.get("entry_price", 0))
-            low_px = float(q["low"]) if q else px
-            high_px = float(q["high"]) if q else px
             stop_px = float(pos.get("current_stop", 0))
             tp_px = float(pos.get("take_profit") or 0)
+            entry_ts = int(pos.get("entry_ts") or 0)
+            bars_5m = (q.get("bars_5m") or []) if q else []
 
-            hit_stop = (
-                (stop_px > 0 and high_px >= stop_px)
-                if side == "SHORT"
-                else (stop_px > 0 and low_px <= stop_px)
-            )
-            hit_tp = (
-                (tp_px > 0 and low_px <= tp_px)
-                if side == "SHORT"
-                else (tp_px > 0 and high_px >= tp_px)
-            )
+            hit_stop = False
+            hit_tp = False
+            exit_px = px
+
+            if entry_ts > 0 and bars_5m:
+                post_bars = sorted(
+                    (b for b in bars_5m if int(b.get("ts") or 0) > entry_ts),
+                    key=lambda b: int(b["ts"]),
+                )
+                for b in post_bars:
+                    b_open = float(b["open"])
+                    b_high = float(b["high"])
+                    b_low = float(b["low"])
+                    bar_stop = (
+                        (stop_px > 0 and b_high >= stop_px)
+                        if side == "SHORT"
+                        else (stop_px > 0 and b_low <= stop_px)
+                    )
+                    bar_tp = (
+                        (tp_px > 0 and b_low <= tp_px)
+                        if side == "SHORT"
+                        else (tp_px > 0 and b_high >= tp_px)
+                    )
+                    if bar_stop:
+                        hit_stop = True
+                        exit_px = max(b_open, stop_px) if side == "SHORT" else min(b_open, stop_px)
+                        break
+                    if bar_tp:
+                        hit_tp = True
+                        exit_px = min(b_open, tp_px) if side == "SHORT" else max(b_open, tp_px)
+                        break
+            elif q:
+                # No entry_ts or no 5m bars: ONLY check current live price (NEVER pre-entry full-day high/low!)
+                hit_stop = (
+                    (stop_px > 0 and px >= stop_px)
+                    if side == "SHORT"
+                    else (stop_px > 0 and px <= stop_px)
+                )
+                hit_tp = (
+                    (tp_px > 0 and px <= tp_px)
+                    if side == "SHORT"
+                    else (tp_px > 0 and px >= tp_px)
+                )
+                if hit_stop:
+                    exit_px = px
+                elif hit_tp:
+                    exit_px = px
+
             if hit_stop or hit_tp or is_eod_close:
-                exit_px = stop_px if hit_stop else (tp_px if hit_tp else px)
+                if not hit_stop and not hit_tp:
+                    exit_px = px
                 reason = "AI_DT_STOP" if hit_stop else ("AI_DT_TP" if hit_tp else "AI_DT_EOD_OFFSET")
                 shares = int(pos.get("shares", DAY_TRADE_LOT_SIZE))
                 entry_px = float(pos.get("entry_price", exit_px))
@@ -481,20 +563,31 @@ def reconcile_and_alert_gist_data(
                 remaining_dt.append(pos)
         dt_positions = remaining_dt
 
-        # 3b. Open new Cloud AI Day-Trade positions during intraday (max 2 concurrent, strictly 1,000-share lots, LONG + SHORT)
+        # 3b. Open new Cloud AI Day-Trade positions during intraday (max 2 concurrent, max 3/day,
+        #     same-day stop cooldown, 2% daily loss cap, strictly 1,000-share lots, no shorting ETFs)
         skipped_expensive = 0
         opened_now = 0
-        if not is_eod_close and len(dt_positions) < 2:
+        today_closed = [t for t in dt_closed if str(t.get("exit_date", "")) == today_tw]
+        stopped_today = {
+            str(t.get("code", "")).strip().upper()
+            for t in today_closed
+            if t.get("exit_reason") == "AI_DT_STOP"
+        }
+        today_realized_pnl = sum(float(t.get("net_pnl", 0)) for t in today_closed)
+        hit_daily_loss_cap = dt_init_cap > 0 and today_realized_pnl <= -(dt_init_cap * 0.02)
+        hit_max_trades = (len(today_closed) + len(dt_positions)) >= 3
+
+        if not is_eod_close and not hit_daily_loss_cap and not hit_max_trades and len(dt_positions) < 2:
             held_dt_codes = {str(p.get("code", "")).strip().upper() for p in dt_positions}
             disp_codes = {
                 c_k
                 for c_k, r_v in (regulatory_alerts or {}).items()
                 if r_v.get("level") == "DISPOSITION"
             }
-            # Score intraday momentum candidates (LONG: +1.2%~+8.5% & close>open; SHORT: -1.2%~-8.5% & close<open)
+            # Score intraday momentum candidates (LONG: +1.2%~+7.5% & close>open; SHORT: -1.2%~-7.5% & close<open, no ETFs)
             scored: list[tuple[float, str, str, dict[str, Any]]] = []
             for code, q in quotes.items():
-                if code in held_dt_codes or code in disp_codes:
+                if code in held_dt_codes or code in disp_codes or code in stopped_today:
                     continue
                 op = float(q.get("open", 0))
                 cl = float(q.get("close", 0))
@@ -502,14 +595,14 @@ def reconcile_and_alert_gist_data(
                 if op <= 0 or cl <= 0 or prev_c <= 0:
                     continue
                 day_ret = (cl - prev_c) / prev_c
-                if 0.012 <= day_ret < 0.085 and cl > op:
+                if 0.012 <= day_ret < 0.075 and cl > op:
                     scored.append((abs(day_ret), "LONG", code, q))
-                elif -0.085 < day_ret <= -0.012 and cl < op:
+                elif -0.075 < day_ret <= -0.012 and cl < op and not is_etf_code(code):
                     scored.append((abs(day_ret), "SHORT", code, q))
             scored.sort(key=lambda x: x[0], reverse=True)
 
             for abs_ret, cand_side, code, q in scored:
-                if len(dt_positions) >= 2:
+                if len(dt_positions) >= 2 or (len(today_closed) + len(dt_positions)) >= 3:
                     break
                 cl = float(q["close"])
                 is_etf = is_etf_code(code)
@@ -541,6 +634,7 @@ def reconcile_and_alert_gist_data(
                 name = str(q.get("name") or code)
                 signed_ret = -abs_ret if cand_side == "SHORT" else abs_ret
                 side_tag = "放空" if cand_side == "SHORT" else "做多"
+                entry_ts_val = int(q.get("last_ts") or (int(datetime.now(TW_TZ).timestamp()) + 8 * 3600))
                 dt_positions.insert(
                     0,
                     {
@@ -549,6 +643,7 @@ def reconcile_and_alert_gist_data(
                         "name": name,
                         "industry": "盤中動能",
                         "entry_date": today_tw,
+                        "entry_ts": entry_ts_val,
                         "entry_price": round(cl, 2),
                         "shares": qty,
                         "initial_shares": qty,
