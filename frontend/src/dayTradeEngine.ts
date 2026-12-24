@@ -564,3 +564,103 @@ export function runAiDayTradeCycle(params: {
     blockedBySynthetic,
   };
 }
+
+/**
+ * Audits historical `AI_DT_STOP` trades on or before `cutoffDate` (default "2026-12-24",
+ * when the legacy full-day high/low bug existed) against actual daily closing prices.
+ * Whenever a SHORT closed BELOW entry_price (or a LONG closed ABOVE entry_price),
+ * recalculates the trade at the real closing price with exact fees & 0.15% tax and
+ * restores the exact net PnL delta to `state.cash`.
+ */
+export function recalculateHistoricalFalseStopDayTrades(
+  state: AiDayTradeSimState,
+  dailyBarsByCode: Record<string, ChartBar[]>,
+  cutoffDate = "2026-12-24"
+): {
+  nextState: AiDayTradeSimState;
+  fixedCount: number;
+  pnlDeltaNtd: number;
+  details: string[];
+} {
+  let fixedCount = 0;
+  let pnlDeltaNtd = 0;
+  const details: string[] = [];
+
+  const nextClosed = state.closedTrades.map((tr) => {
+    if (tr.exit_reason !== "AI_DT_STOP" || tr.exit_date > cutoffDate) {
+      return tr;
+    }
+    const code = tr.code.trim().toUpperCase();
+    const bars = dailyBarsByCode[code] ?? [];
+    const bar = bars.find((b) => b.time === tr.exit_date);
+    if (!bar || !Number.isFinite(bar.close) || bar.close <= 0) {
+      return tr;
+    }
+    const side: TradeSide = tr.side === "SHORT" ? "SHORT" : "LONG";
+    const closedInProfit =
+      side === "SHORT" ? bar.close < tr.entry_price : bar.close > tr.entry_price;
+    if (!closedInProfit) {
+      return tr;
+    }
+
+    const exitPx = Number(bar.close.toFixed(2));
+    const shares = tr.shares;
+    const entryAmt = tr.entry_price * shares;
+    const exitAmt = exitPx * shares;
+    const buyAmt = side === "SHORT" ? exitAmt : entryAmt;
+    const sellAmt = side === "SHORT" ? entryAmt : exitAmt;
+    const buyFee = brokerFee(buyAmt);
+    const sellFee = brokerFee(sellAmt);
+    const tax = sellTax(sellAmt, true, code);
+    const gross =
+      side === "SHORT"
+        ? (tr.entry_price - exitPx) * shares
+        : (exitPx - tr.entry_price) * shares;
+    const newNet = Math.round(gross - buyFee - sellFee - tax);
+    const delta = newNet - tr.net_pnl;
+
+    fixedCount += 1;
+    pnlDeltaNtd += delta;
+    details.push(
+      `${tr.exit_date} ${code} ${side === "SHORT" ? "空" : "多"} ${tr.entry_price}→收盤${exitPx} (${
+        tr.net_pnl >= 0 ? "+" : ""
+      }${tr.net_pnl} → ${newNet >= 0 ? "+" : ""}${newNet})`
+    );
+
+    return {
+      ...tr,
+      exit_price: exitPx,
+      gross_pnl: Math.round(gross),
+      buy_fee: buyFee,
+      sell_fee: sellFee,
+      tax,
+      net_pnl: newNet,
+      exit_reason: "AI_DT_EOD_RECALC",
+      note: `${tr.note || "AI當沖"}（已依真實收盤價校正舊版誤判停損）`,
+    };
+  });
+
+  if (fixedCount === 0) {
+    return { nextState: state, fixedCount: 0, pnlDeltaNtd: 0, details: [] };
+  }
+
+  const nextLogs = [
+    `[歷史當沖校正] 已依實際收盤價修正 ${fixedCount} 筆舊版誤判停損單，回補淨損益 ${
+      pnlDeltaNtd >= 0 ? "+" : ""
+    }NT$${Math.round(pnlDeltaNtd).toLocaleString()}`,
+    ...state.logs,
+  ].slice(0, 40);
+
+  return {
+    nextState: {
+      ...state,
+      cash: Math.round(state.cash + pnlDeltaNtd),
+      closedTrades: nextClosed,
+      logs: nextLogs,
+      autoPausedReason: checkRollingAutoPause(nextClosed),
+    },
+    fixedCount,
+    pnlDeltaNtd: Math.round(pnlDeltaNtd),
+    details,
+  };
+}

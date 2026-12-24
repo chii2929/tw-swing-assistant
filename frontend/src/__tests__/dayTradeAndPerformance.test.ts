@@ -10,6 +10,7 @@ import {
 } from "../performance";
 import {
   buildBidirectionalDayTradeSignals,
+  recalculateHistoricalFalseStopDayTrades,
   runAiDayTradeCycle,
   stepDayTradePosition,
 } from "../dayTradeEngine";
@@ -302,5 +303,57 @@ describe("dayTradeEngine.ts (fix Bug 1-4 & bidirectional LONG/SHORT)", () => {
       marketBear: true,
     });
     expect(res.nextState.positions).toHaveLength(0);
+  });
+
+  it("recalculates legacy false AI_DT_STOP trades (e.g. 6418 12/24 short 39.95 -> close 39.65) and restores cash", () => {
+    const state: AiDayTradeSimState = {
+      enabled: true,
+      initialCapital: 180000,
+      cash: 167297,
+      positions: [],
+      closedTrades: [
+        {
+          code: "6418",
+          name: "詠昇",
+          entry_date: "2026-12-24",
+          exit_date: "2026-12-24",
+          entry_price: 39.95,
+          exit_price: 40.75,
+          shares: 1000,
+          gross_pnl: -800,
+          buy_fee: 16,
+          sell_fee: 15,
+          tax: 59,
+          net_pnl: -890,
+          r_multiple: -1.1,
+          hold_days: 0,
+          exit_reason: "AI_DT_STOP",
+          side: "SHORT",
+        },
+      ],
+      logs: [],
+    };
+    const res = recalculateHistoricalFalseStopDayTrades(state, {
+      "6418": [
+        {
+          time: "2026-12-24",
+          open: 42.1,
+          high: 42.1,
+          low: 39.25,
+          close: 39.65,
+          volume: 500000,
+          ma5: null,
+          ma10: null,
+          ma20: null,
+          ma60: null,
+        },
+      ],
+    });
+    expect(res.fixedCount).toBe(1);
+    expect(res.nextState.closedTrades[0].exit_price).toBe(39.65);
+    expect(res.nextState.closedTrades[0].exit_reason).toBe("AI_DT_EOD_RECALC");
+    expect(res.nextState.closedTrades[0].net_pnl).toBeGreaterThan(200);
+    expect(res.pnlDeltaNtd).toBe(res.nextState.closedTrades[0].net_pnl - -890);
+    expect(res.nextState.cash).toBe(167297 + res.pnlDeltaNtd);
   });
 });

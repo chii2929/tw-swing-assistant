@@ -14,6 +14,7 @@ import {
   Zap,
 } from "lucide-react";
 import { fetchLatestBarsForCode, WatchStockItem } from "../aiDoctor";
+import { recalculateHistoricalFalseStopDayTrades } from "../dayTradeEngine";
 import { buildSession5mFromDailyBar } from "../intradayMonitor";
 import {
   brokerFee,
@@ -2068,6 +2069,52 @@ export function AppSimPanel({
                     className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-1 text-[11px] font-semibold text-amber-300"
                   >
                     + 加當沖本金
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const targetCodes = Array.from(
+                        new Set(
+                          aiDt.closedTrades
+                            .filter((t) => t.exit_reason === "AI_DT_STOP" && t.exit_date <= "2026-12-24")
+                            .map((t) => t.code.trim().toUpperCase())
+                        )
+                      );
+                      if (!targetCodes.length) {
+                        notify("目前沒有待校正的 2026-12-24（含）以前誤判停損當沖紀錄");
+                        return;
+                      }
+                      const mergedBars: Record<string, ChartBar[]> = {
+                        ...charts,
+                        ...(liveCharts ?? {}),
+                      };
+                      await Promise.all(
+                        targetCodes.map(async (c) => {
+                          if (mergedBars[c] && mergedBars[c].length > 0) return;
+                          try {
+                            const fresh = await fetchLatestBarsForCode(c, finmindToken);
+                            if (fresh.length > 0) mergedBars[c] = fresh;
+                          } catch {
+                            // skip if fetch fails
+                          }
+                        })
+                      );
+                      const res = recalculateHistoricalFalseStopDayTrades(aiDt, mergedBars);
+                      if (res.fixedCount === 0) {
+                        notify("已比對所有歷史當沖單，無須校正（或缺少該日 K 線資料）");
+                        return;
+                      }
+                      onChangeAiDayTradeSim(res.nextState);
+                      notify(
+                        `✅ 已依真實收盤價校正 ${res.fixedCount} 筆舊版誤判停損當沖單，回補 ${
+                          res.pnlDeltaNtd >= 0 ? "+" : ""
+                        }NT$${res.pnlDeltaNtd.toLocaleString()}！`
+                      );
+                    }}
+                    title="自動抓取歷史收盤價，校正 2026-12-24 以前被舊版全日高低價 Bug 誤判停損的當沖紀錄"
+                    className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 py-1 text-[11px] font-semibold text-sky-300 hover:bg-sky-500/25"
+                  >
+                    🔧 校正舊版誤判紀錄
                   </button>
                   <button
                     type="button"
