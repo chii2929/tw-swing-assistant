@@ -7,6 +7,7 @@ import sys
 import time
 from datetime import datetime, timedelta
 
+from . import store
 from .config import data_dir, load
 from .market import hm, now
 
@@ -78,7 +79,7 @@ def run_phase(phase: str, day: str) -> str:
             e.make_plan()
         elif phase == "status":
             e.poll()
-            print(e.summary())
+            print("ok" if store.on_public_host() else e.summary())
         elif phase == "idle":
             pass                    # still answers Telegram commands below
         elif phase == "test-telegram":
@@ -93,10 +94,17 @@ def run_phase(phase: str, day: str) -> str:
 
 
 def main() -> int:
-    import json
     cmd = sys.argv[1] if len(sys.argv) > 1 else "auto"
-    f = data_dir() / "state.json"
-    state = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    try:
+        store.check()
+        state = store.read("state", {})
+    except store.LockedError as e:
+        print(f"[停止] {e}")
+        # ticks run every 30 minutes; remind by phone on manual starts and once each morning only
+        if os.getenv("GITHUB_EVENT_NAME") != "schedule" or now().hour == 8:
+            from .telegram import Bot
+            Bot().send(f"🔒 NEXUS 未啟動：{e}\n請到 GitHub → Settings → Secrets and variables → Actions 設定。")
+        return 0 if os.getenv("GITHUB_EVENT_NAME") == "schedule" else 1    # no failure mail every 30 minutes
     if cmd in ("auto", "decide"):
         if cmd == "decide":
             print(decide(state, now())[0])
@@ -107,7 +115,7 @@ def main() -> int:
             print(f"phase={phase} result={result}")
             if phase == "idle" or result != "done":
                 break
-            state = json.loads(f.read_text(encoding="utf-8"))
+            state = store.read("state", {})
         if out := os.getenv("GITHUB_OUTPUT"):
             with open(out, "a") as fh:
                 fh.write(f"result={result}\n")
@@ -122,12 +130,12 @@ def main() -> int:
                 p = path.split("?")[0]
                 base = data_dir() if p.startswith("/data/") else ROOT / "app"
                 name = os.path.basename(p) or "index.html"
-                return str(base / (name if name != "state.json" else "_"))
+                return str(base / (name if not name.startswith("state.") else "_"))
 
         srv = ThreadingHTTPServer(("0.0.0.0", int(os.getenv("PORT", 8050))), H)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         while True:
-            state = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+            state = store.read("state", {})
             phase, day = decide(state, now())
             ok = run_phase(phase, day) != "error"
             time.sleep(20 if ok else 600)

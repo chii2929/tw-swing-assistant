@@ -1,31 +1,19 @@
 """Autonomous engine: plan -> trade session -> close -> report -> weekly research."""
 from __future__ import annotations
 
-import json
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 import pandas as pd
 
-from . import ai, backtest as B, broker as BK, feeds, news, strategy as S, universe as U
-from .config import data_dir
+from . import ai, backtest as B, broker as BK, feeds, news, store, strategy as S, universe as U
 from .market import add_business_days, fee, floor_tick, hm, now, tax
 from .telegram import Bot
 
 TAIEX = "t00"
 KIND = {"swing": "波段", "daytrade": "當沖"}
 REGIME = {"bull": "多頭", "neutral": "震盪", "bear": "空頭"}
-
-
-def _read(path, default):
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else default
-
-
-def _write(path, obj) -> None:
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    tmp.replace(path)
 
 
 def new_book(cfg: dict, sleeve: str = "swing") -> dict:
@@ -36,14 +24,14 @@ def new_book(cfg: dict, sleeve: str = "swing") -> dict:
 
 class Engine:
     def __init__(self, cfg: dict, quotes=None, bot=None, broker=None, clock=now) -> None:
-        self.cfg, self.clock, self.dir = cfg, clock, data_dir()
+        self.cfg, self.clock = cfg, clock
         self.quotes, self.bot = quotes or feeds.Quotes(), bot or Bot()
-        self.state = _read(self.dir / "state.json", {}) or {
+        self.state = store.read("state", {}) or {
             "books": {}, "plan": {}, "done": {}, "journal": [], "diary": [], "paused": False, "stopped": False, "tg_offset": 0, "params": None, "research": {}}
-        self.bars: dict[str, list[dict]] = _read(self.dir / "intraday.json", {})
+        self.bars: dict[str, list[dict]] = store.read("intraday", {})
         self.q: dict[str, dict] = {}
         self._cum: dict[str, int] = {}
-        self._news: list[dict] = _read(self.dir / "dashboard.json", {}).get("news", [])
+        self._news: list[dict] = store.read("dashboard", {}).get("news", [])
         self.broker_error = self.plan_error = None
         self.sleeve = "swing"
         gate = self.gate()["passed"]
@@ -91,7 +79,8 @@ class Engine:
     def log(self, kind: str, text: str, notify: bool = False) -> None:
         self.state["journal"].insert(0, {"t": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "kind": kind, "text": text})
         del self.state["journal"][500:]
-        print(f"[{kind}] {text}", flush=True)
+        # Actions logs of a public repo are public: print the event type only.
+        print(f"[{kind}]" + ("" if store.on_public_host() else f" {text}"), flush=True)
         if notify:
             self.bot.send(text)
 
@@ -115,9 +104,9 @@ class Engine:
         return max(0.0, 1 - self.equity() / self.book["peak"])
 
     def save(self) -> None:
-        _write(self.dir / "state.json", self.state)
-        _write(self.dir / "intraday.json", self.bars)
-        _write(self.dir / "dashboard.json", self.dashboard())
+        store.write("state", self.state)
+        store.write("intraday", self.bars)
+        store.write("dashboard", self.dashboard())
 
     # ---- planning ----
     def make_plan(self, premarket: bool = False) -> None:
@@ -172,7 +161,7 @@ class Engine:
                               "anchors": {a: round(float(hist[a]["close"].iloc[-1] / hist[a]["close"].iloc[-2] - 1), 4) for a in U.ANCHORS if a in hist and len(hist[a]) > 1}}
         self.hist = hist
         rnd = lambda s: [round(float(x), 2) for x in s]
-        _write(self.dir / "daily.json", {c: {"d": [str(x.date()) for x in d.index], "o": rnd(d["raw_open"]), "h": rnd(d["raw_high"]),
+        store.write("daily", {c: {"d": [str(x.date()) for x in d.index], "o": rnd(d["raw_open"]), "h": rnd(d["raw_high"]),
                "l": rnd(d["raw_low"]), "c": rnd(d["raw_close"]), "v": [int(v) if v == v else 0 for v in d["volume"]]}
                for c, d in ((c, hist[c].iloc[-140:]) for c in [*U.CODES, U.BENCHMARK] if c in hist)})
 
@@ -642,7 +631,7 @@ class Engine:
         old, self.state["params"] = self.params, wf["params"]
         self.state["research"] = {"swing": {k: wf[k] for k in ("oos", "benchmark_0050", "equal_weight_universe", "period")},
                                   "daytrade": {k: v for k, v in dt.items() if k != "log"}, "at": self.clock().strftime("%Y-%m-%d %H:%M")}
-        _write(self.dir / "backtest.json", {"swing": wf, "daytrade": dt, "at": self.state["research"]["at"]})
+        store.write("backtest", {"swing": wf, "daytrade": dt, "at": self.state["research"]["at"]})
         o, b0 = wf["oos"], wf["benchmark_0050"]
         self.log("研究", f"🧪 策略檢討回測（樣本外 {wf['period'][0]}～{wf['period'][1]}）\n波段：年化 {o['cagr']:.1%}｜Sharpe {o['sharpe']}｜回撤 {o['max_drawdown']:.1%}｜勝率 {o['win_rate']:.0%}\n"
                  f"0050：年化 {b0['cagr']:.1%}｜Sharpe {b0['sharpe']}｜回撤 {b0['max_drawdown']:.1%}\n當沖（{dt['days']} 日）：{dt['trades']} 筆｜每筆淨利 {dt['avg_ret']:+.2%}｜t={dt['t_stat']}\n"

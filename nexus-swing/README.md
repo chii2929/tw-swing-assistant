@@ -34,7 +34,7 @@
 ## 已知限制
 
 - App 的帳戶資料約每 3 分鐘更新。要秒級報價，在「實盤」頁填入 Cloudflare Worker 網址。
-- 本 repo 是公開的，`nexus-state` 分支上的模擬交易紀錄任何人都看得到。實盤前請改用私人環境。
+- 本 repo 是公開的，所以 `nexus-state` 分支只存加密檔，見下方「隱私」。
 - GitHub Actions 不保證準時，條款也不鼓勵拿來長時間跑與軟體開發無關的工作。實盤請改用 Docker 主機。
 
 ## 自己的主機（準時、私密，實盤建議）
@@ -60,3 +60,15 @@ pip install -r requirements.txt pytest && python -m pytest -q
 改過 `app/` 後要同步發布副本：`cp app/* ../frontend/public/nexus/`
 
 本系統輸出為模型結果，非投資顧問建議，不保證獲利。
+
+## 隱私：公開 repo 也看不到你的交易
+
+引擎寫出的所有資料（帳戶、交易、日記、建議）都會先壓縮，再用 AES-256-GCM 加密成 `.enc` 才推到 `nexus-state` 分支。金鑰由你的密碼經 PBKDF2（60 萬次）產生，解密只發生在你的手機上。Actions 日誌只印事件種類，不印內容。
+
+1. 想一組 12 字以上、別處沒用過的密碼。檔案任何人都能下載後離線猜，所以密碼越長越好，例如四個以上不相關的詞。
+2. GitHub → Settings → Secrets and variables → Actions → New repository secret，名稱 `NEXUS_PASSPHRASE`。
+3. 手機 App 第一次開啟時輸入同一組密碼。
+
+- 沒設密碼時，雲端排程會拒絕執行，不會退回明文。
+- 忘記密碼就無法還原紀錄。要換密碼需先刪除 `nexus-state` 分支，帳戶會重新開始。
+- 仍然公開的部分：程式碼、策略參數、檔案大小與更新時間。

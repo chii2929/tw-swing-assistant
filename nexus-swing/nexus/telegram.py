@@ -23,7 +23,7 @@ class Bot:
 
     def send(self, text: str) -> bool:
         if not self.ready:
-            print("[telegram 未設定]\n" + text, flush=True)
+            print("[telegram 未設定]", flush=True)
             return False
         ok = all(self._call("sendMessage", chat_id=self.chat, text=text[i:i + 4000], disable_web_page_preview=True).get("ok")
                  for i in range(0, len(text), 4000))

@@ -17,7 +17,7 @@ def cfg():
 @pytest.fixture(autouse=True)
 def _data(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    for k in ("TELEGRAM_BOT_TOKEN", "GEMINI_API_KEY", "FUGLE_API_KEY", "TRADING_MODE", "NEXUS_GIT"):
+    for k in ("TELEGRAM_BOT_TOKEN", "GEMINI_API_KEY", "FUGLE_API_KEY", "TRADING_MODE", "NEXUS_GIT", "NEXUS_PASSPHRASE", "GITHUB_ACTIONS"):
         monkeypatch.delenv(k, raising=False)
 
 

@@ -55,6 +55,7 @@ jobs:
         env:
           DATA_DIR: ${{ github.workspace }}/../state
           NEXUS_GIT: "1"
+          NEXUS_PASSPHRASE: ${{ secrets.NEXUS_PASSPHRASE }}
           PHASE: ${{ inputs.phase || 'auto' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
