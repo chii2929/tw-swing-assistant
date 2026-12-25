@@ -77,6 +77,7 @@ def run_phase(phase: str, day: str) -> str:
                 e.make_plan()
         elif phase in ("plan", "bootstrap"):
             e.make_plan()
+            e.make_scan()
         elif phase == "status":
             e.poll()
             print("ok" if store.on_public_host() else e.summary())

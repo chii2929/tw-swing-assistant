@@ -25,7 +25,7 @@
 
 ## Telegram 指令
 
-`/status` 帳戶　`/advice` 建議　`/trades` 紀錄　`/review` AI 覆盤
+`/status` 帳戶　`/advice` 建議　`/trades` 紀錄　`/scan` 全市場與熱門分類　`/review` AI 覆盤
 `/pause` 暫停買進，停損照常
 `/stop` 完全停機，**停損也不會執行**
 `/flat` 全部平倉並暫停　`/resume` 恢復

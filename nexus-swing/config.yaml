@@ -1,6 +1,7 @@
 # NEXUS-Swing 全部可調參數。程式碼內不放魔術數字。
 account:
   initial_cash: 100000        # 波段帳戶本金 (NT$)
+  scan_cash: 100000           # 全市場觀察帳戶本金
   daytrade_cash: 100000       # 當沖帳戶本金，與波段完全分開計算績效
 
 fees:
@@ -29,6 +30,15 @@ strategy:
   grid:                       # 每次策略檢討只能從這裡挑，避免過度擬合
     keep_score: [40, 60]
     atr_stop: [3.0, 5.0]
+
+scan:
+  # 全市場觀察帳戶：永遠是模擬。規則在開跑前就固定，不得看著結果調整（回測見 ANALYSIS.md）
+  enabled: true
+  min_price: 15
+  min_turnover: 50000000      # 60 日平均成交金額
+  prefilter: 0.3              # 前一日成交金額低於門檻的 30% 就不下載歷史
+  params: {keep_score: 40, atr_stop: 3.0}
+  budget_seconds: 480         # 掃描最長時間，超過就放棄，不影響主帳戶
 
 daytrade:
   enabled: true

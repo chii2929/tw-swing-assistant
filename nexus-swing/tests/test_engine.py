@@ -205,7 +205,7 @@ def test_holiday_and_handoff(eng, monkeypatch):
 def test_weekly_rotation(eng):
     e = eng
     e.step(); e.step(); held = set(e.book["positions"]); assert len(held) == 3
-    e.clock.set("13:32"); e.close(); assert e.book["week"] == e.iso_week()
+    e.clock.set("13:32"); e.close(); assert e.book["week"] == e.period()
     e.state["plan"]["picks"] = [r | {"veto": None} for r in e.state["plan"]["rank"][3:8]]
     e.clock.set("09:05", "2026-12-25"); e.step(); e.step(); assert set(e.book["positions"]) == held   # same week: no buys
     weak = sorted(held)[0]

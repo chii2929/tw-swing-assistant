@@ -53,5 +53,11 @@ def impacts(items: list[dict]) -> dict[str, float]:
     return {c: round(v, 2) for c, v in U.propagate(direct).items() if abs(v) >= 0.2}
 
 
+def severe_name(items: list[dict], name: str) -> str | None:
+    """Same check for stocks outside the hand-picked universe, matched by name."""
+    nm = name.split("-")[0].strip("*")
+    return next((i["title"] for i in items if nm in i["title"] and any(w in i["title"] for w in SEVERE)), None)
+
+
 def severe(items: list[dict], code: str) -> str | None:
     return next((i["title"] for i in items if code in i["codes"] and any(w in i["title"] for w in SEVERE)), None)

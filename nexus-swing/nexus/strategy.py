@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
 from . import universe as U
@@ -28,10 +29,10 @@ class Panel:
                        ("open", "high", "low", "close", "volume", "index", "anchors")))
 
 
-def make_panel(bars: dict[str, pd.DataFrame]) -> Panel:
+def make_panel(bars: dict[str, pd.DataFrame], codes: list[str] | None = None) -> Panel:
     idx = bars[U.INDEX]["close"]
     dates = idx.index
-    codes = [c for c in U.CODES if c in bars]
+    codes = [c for c in codes or U.CODES if c in bars]
     f = {k: pd.DataFrame({c: bars[c][k] for c in codes}).reindex(dates) for k in ("open", "high", "low", "close", "volume")}
     anc = pd.DataFrame({a: bars[a]["close"] for a in U.ANCHORS if a in bars})
     anc = anc.reindex(anc.index.union(dates)).ffill().reindex(dates) if len(anc.columns) else pd.DataFrame(index=dates)
@@ -72,6 +73,20 @@ def setups(p: Panel, f: dict, s: dict) -> pd.DataFrame:
     """Boolean eligibility: liquid and in an uptrend."""
     c = p.close
     return (c > f["ma60"]) & (f["ma20"] > f["ma60"]) & (f["turnover"] >= s["min_turnover"]) & (c >= s["min_price"])
+
+
+def scan_factors(p: Panel, sc: dict) -> dict[str, pd.DataFrame]:
+    """Full-market rule: half-year momentum (skipping the last week) combined with low volatility."""
+    c, h, l = p.close, p.high, p.low
+    turnover = (c * p.volume).rolling(60, min_periods=40).mean()
+    ok = (turnover >= sc["min_turnover"]) & (c >= sc["min_price"])
+    rank = lambda x: x.where(ok).rank(axis=1, pct=True) * 100
+    score = rank(rank(c.shift(5) / c.shift(126)) + rank(-c.pct_change(fill_method=None).rolling(60).std()))
+    ma20, ma60, prev = c.rolling(20).mean(), c.rolling(60).mean(), c.shift(1)
+    tr = np.fmax(np.fmax((h - l).to_numpy(), (h - prev).abs().to_numpy()), (l - prev).abs().to_numpy())
+    atr = pd.DataFrame(tr, c.index, c.columns).where(c.notna()).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    return dict(score=score.where(ok, 0), atr=atr, ma60=ma60, turnover=turnover, ok=ok,
+                setup=ok & (c > ma60) & (ma20 > ma60) & (score > 0))
 
 
 def regime(index: pd.Series) -> pd.Series:
