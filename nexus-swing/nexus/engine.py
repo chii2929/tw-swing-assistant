@@ -110,7 +110,7 @@ class Engine:
 
     # ---- planning ----
     def make_plan(self, premarket: bool = False) -> None:
-        hist = feeds.history([U.INDEX, U.BENCHMARK, *U.CODES, *U.ANCHORS], "1y")
+        hist = feeds.history([U.INDEX, U.BENCHMARK, *U.CODES, *U.ANCHORS], "5y")
         self.apply_history(hist)
         self._news = news.fetch()
         imp = news.impacts(self._news)
@@ -142,6 +142,7 @@ class Engine:
         t = self.clock()
         cut = pd.Timestamp(t.date()) if t.hour * 60 + t.minute < 13 * 60 + 40 else pd.Timestamp(t.date()) + timedelta(days=1)
         hist = {c: (d[d.index < cut] if c not in U.ANCHORS else d) for c, d in hist.items()}
+        full, hist = hist, {c: d.iloc[-250:] for c, d in hist.items()}      # factors keep using one year
         p = S.make_panel(hist)
         f, setup, reg = S.factors(p, st["weights"]), S.setups(p, S.factors(p, st["weights"]), st), S.regime(p.index)
         rank = []
@@ -161,9 +162,27 @@ class Engine:
                               "anchors": {a: round(float(hist[a]["close"].iloc[-1] / hist[a]["close"].iloc[-2] - 1), 4) for a in U.ANCHORS if a in hist and len(hist[a]) > 1}}
         self.hist = hist
         rnd = lambda s: [round(float(x), 2) for x in s]
-        store.write("daily", {c: {"d": [str(x.date()) for x in d.index], "o": rnd(d["raw_open"]), "h": rnd(d["raw_high"]),
-               "l": rnd(d["raw_low"]), "c": rnd(d["raw_close"]), "v": [int(v) if v == v else 0 for v in d["volume"]]}
-               for c, d in ((c, hist[c].iloc[-140:]) for c in [*U.CODES, U.BENCHMARK] if c in hist)})
+        self.write_charts(full)
+
+    def write_charts(self, hist: dict[str, pd.DataFrame]) -> None:
+        """Chart data: ~5 years per stock in k_<code>, rewritten monthly (or after a split), plus a small daily tail.
+
+        Encrypted files do not delta-compress in git, so rewriting all history every day would bloat the branch.
+        """
+        rnd = lambda s: [round(float(x), 2) for x in s]
+        pack = lambda d: {"d": [str(x.date()) for x in d.index], "o": rnd(d["raw_open"]), "h": rnd(d["raw_high"]), "l": rnd(d["raw_low"]),
+                          "c": rnd(d["raw_close"]), "v": [int(v) if v == v else 0 for v in d["volume"]]}
+        have, seen = self.state.setdefault("charts", {}), {}
+        for c in [*U.CODES, U.BENCHMARK]:
+            if c not in hist or hist[c].empty:
+                continue
+            d, old = hist[c].dropna(subset=["raw_close"]), have.get(c)
+            same = d["raw_close"][d.index == pd.Timestamp(old["d"])] if old else []
+            if not old or old["m"] != self.today[:7] or not len(same) or abs(float(same.iloc[0]) / old["c"] - 1) > 0.01:
+                store.write(f"k_{c}", pack(d))
+                have[c] = {"m": self.today[:7], "d": str(d.index[-1].date()), "c": float(d["raw_close"].iloc[-1])}
+            seen[c] = pack(d.iloc[-40:])
+        store.write("daily", seen)
 
     # ---- market data ----
     def watch(self) -> list[str]:
@@ -327,7 +346,7 @@ class Engine:
             for c, p in b["positions"].items():
                 if r := rank.get(c):
                     p["exit"] = p["exit"] or S.exit_reason(r["close"], r["ma60"], r["score"], plan["regime"], weekly, self.params)
-        b["day"] = {"date": self.today, "start": self.equity(), "halted": False, "dt": 0}
+        b["day"] = {"date": self.today, "start": self.prev_equity(), "halted": False, "dt": 0}
         b["settle"] = [s for s in b["settle"] if s["due"] > self.today]
         if self.broker.live:
             diff = self.broker.reconcile({c: p["shares"] for c, p in b["positions"].items()})
@@ -441,8 +460,7 @@ class Engine:
         for sleeve in KIND:
             with self.using(sleeve):
                 b, st = self.book, self.stats()
-                closed = [e for e in b["equity"] if e["date"] < self.today]
-                prev = closed[-1]["equity"] if closed else b["initial"]
+                prev = self.prev_equity()
                 eq = self.equity()
                 lines.append(f"【{KIND[sleeve]}{'觀察' if sleeve == 'daytrade' else ''}帳戶】NT${eq:,.0f}｜今日 {eq - prev:+,.0f}（{eq / prev - 1:+.2%}）｜累計 {eq / b['initial'] - 1:+.2%}")
                 today = [t["pnl"] for t in b["trades"] if t["out"].startswith(self.today)]
@@ -639,11 +657,16 @@ class Engine:
         self.write_diary("strategy", self.today)
 
     # ---- output for the app ----
+    def prev_equity(self) -> float:
+        """Previous close: overnight gaps must count toward today's result and the daily loss halt."""
+        closed = [e for e in self.book["equity"] if e["date"] < self.today]
+        return closed[-1]["equity"] if closed else self.book["initial"]
+
     def account(self) -> dict:
         b, eq = self.book, self.equity()
         return {"equity": round(eq), "initial": b["initial"], "cash": round(b["cash"]), "unsettled": sum(s["amount"] for s in b["settle"] if s["due"] > self.today),
                 "exposure": round(1 - b["cash"] / eq, 4) if eq else 0, "drawdown": round(self.drawdown(), 4), "stats": self.stats(), "curve": b["equity"][-250:],
-                "today": round(eq - b["day"]["start"]) if b["day"].get("date") == self.today else 0}
+                "today": round(eq - self.prev_equity())}
 
     def dashboard(self) -> dict:
         plan, acc, pos = self.state["plan"], {}, []
@@ -652,11 +675,14 @@ class Engine:
                 acc[sleeve] = self.account()
                 pos += [{**p, "price": self.price(c), "pnl": round(p["shares"] * self.price(c) * (1 - self.cfg["fees"]["rate"] * self.cfg["fees"]["discount"]
                          - self.cfg["fees"]["tax_daytrade" if sleeve == "daytrade" else "tax_swing"]) - p["cost"])} for c, p in self.book["positions"].items()]
+        with self.using("swing"):
+            eq = self.equity()
+        picks = [{**p, "shares": (n := S.size(eq, eq, p["close"], self.cfg)), "amount": round(n * p["close"])} for p in plan.get("picks", [])]
         return {
             "updated": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "mode": self.mode, "broker": self.broker.label, "feed": self.quotes.status,
             "paused": self.state["paused"], "stopped": self.state["stopped"], "blocked": self.blocked(), "accounts": acc, "positions": pos,
             "trades": self.both("trades")[:200], "fills": self.both("fills")[:200], "gate": self.gate(), "diary": self.state["diary"][:60], "ai_usage": self.state.get("ai_usage"),
-            "plan": {k: v for k, v in plan.items() if k != "rank"}, "rank": [{k: v for k, v in r.items() if k not in ("avg_volume", "turnover")} for r in plan.get("rank", [])],
+            "plan": {**{k: v for k, v in plan.items() if k != "rank"}, "picks": picks}, "rank": [{k: v for k, v in r.items() if k not in ("avg_volume", "turnover")} for r in plan.get("rank", [])],
             "quotes": {c: {k: q[k] for k in ("price", "prev", "open", "high", "low", "volume", "asks", "bids", "date", "ts", "source")} for c, q in self.q.items()},
             "news": self._news, "journal": self.state["journal"][:200], "risk": self.cfg["risk"], "params": self.params,
         }

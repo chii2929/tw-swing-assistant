@@ -178,4 +178,5 @@ def test_published_app_matches_source():
     src = Path(__file__).parent.parent / "app"
     pub = src.parent.parent / "frontend" / "public" / "nexus"
     if pub.exists():
-        assert {f.name: f.read_bytes() for f in src.iterdir()} == {f.name: f.read_bytes() for f in pub.iterdir()}
+        files = lambda d: {str(f.relative_to(d)): f.read_bytes() for f in d.rglob("*") if f.is_file()}
+        assert files(src) == files(pub)

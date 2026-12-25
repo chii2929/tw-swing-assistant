@@ -222,3 +222,30 @@ def test_stops_still_run_when_planning_fails(eng, monkeypatch):
     monkeypatch.setattr(E.time, "sleep", lambda s: setattr(e.clock, "t", e.clock.t + timedelta(minutes=2)))
     e.clock.set("08:55")
     assert e.session(lambda: None, 9e18) == "done" and not e.book["positions"] and e.book["equity"]
+
+
+def test_overnight_gap_counts_toward_today(cfg):
+    from nexus.engine import Engine
+    e = Engine(cfg)
+    with e.using("swing"):
+        b = e.book
+        b["equity"] = [{"date": "2000-01-03", "equity": 100_000, "bench": None}]
+        b["cash"] = 95_000                      # opened 5% lower than yesterday's close
+        assert e.prev_equity() == 100_000 and e.account()["today"] == -5_000
+
+
+def test_charts_keep_full_history_and_rewrite_after_split(cfg):
+    import numpy as np
+    import pandas as pd
+    from nexus import store
+    from nexus.engine import Engine
+    e = Engine(cfg)
+    px = np.linspace(50, 60, 700)
+    d = pd.DataFrame({k: px for k in ("raw_open", "raw_high", "raw_low", "raw_close")} | {"volume": 1000.0}, index=pd.bdate_range("2020-01-01", periods=700))
+    e.write_charts({"2330": d.iloc[:-1]})
+    assert len(store.read("k_2330", None)["d"]) == 699 and len(store.read("daily", None)["2330"]["d"]) == 40
+    e.write_charts({"2330": d})                 # same month: only the daily tail moves
+    assert len(store.read("k_2330", None)["d"]) == 699 and store.read("daily", None)["2330"]["d"][-1] == str(d.index[-1].date())
+    half = d.copy(); half[["raw_open", "raw_high", "raw_low", "raw_close"]] /= 2
+    e.write_charts({"2330": half})
+    assert store.read("k_2330", None)["c"][0] == 25
