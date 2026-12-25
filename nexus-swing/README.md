@@ -18,6 +18,7 @@
 
 1. 合併到 `main`。合併會自動啟動第一次執行，並把 App 發布到 `https://<帳號>.github.io/<repo>/nexus/`。
 2. 沿用既有 Secrets：`TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`、`GEMINI_API_KEY`。選用 `FUGLE_API_KEY`。
+   要和舊專案分開通知，另建一個 Telegram 機器人，把 token 存成 `NEXUS_TELEGRAM_BOT_TOKEN`，並先在新機器人按「開始」。沒設定時沿用舊機器人。
 3. 安裝到手機：iPhone 用 Safari 開啟網址 → 分享 → 加入主畫面；Android 用 Chrome → 選單 → 安裝應用程式。之後從主畫面圖示開啟就是獨立 App，沒有網址列，離線時會顯示最後一次的資料。
 
 手動執行：Actions → NEXUS Autopilot → Run workflow，`phase` 可填 `auto`、`plan`、`report`、`research`、`test-telegram`。
