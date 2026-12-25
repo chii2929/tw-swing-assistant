@@ -1,0 +1,44 @@
+from __future__ import annotations
+
+import os
+
+import requests
+
+
+class Bot:
+    def __init__(self) -> None:
+        self.token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+        self.chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.token and self.chat)
+
+    def _call(self, method: str, **body) -> dict:
+        # Never let the exception text escape: request URLs contain the token.
+        try:
+            return requests.post(f"https://api.telegram.org/bot{self.token}/{method}", json=body, timeout=12).json()
+        except Exception as e:
+            return {"ok": False, "description": type(e).__name__}
+
+    def send(self, text: str) -> bool:
+        if not self.ready:
+            print("[telegram 未設定]", flush=True)
+            return False
+        ok = all(self._call("sendMessage", chat_id=self.chat, text=text[i:i + 4000], disable_web_page_preview=True).get("ok")
+                 for i in range(0, len(text), 4000))
+        if not ok:
+            print("[telegram 傳送失敗]", flush=True)
+        return ok
+
+    def commands(self, offset: int) -> tuple[list[str], int]:
+        """New commands from the owner's chat only."""
+        if not self.ready:
+            return [], offset
+        out = []
+        for u in self._call("getUpdates", offset=offset, timeout=0).get("result") or []:
+            offset = max(offset, u["update_id"] + 1)
+            m = u.get("message") or {}
+            if str((m.get("chat") or {}).get("id")) == self.chat and str(m.get("text", "")).startswith("/"):
+                out.append(m["text"].split()[0].split("@")[0].lower())
+        return out, offset

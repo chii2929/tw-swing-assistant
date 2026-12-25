@@ -1,0 +1,75 @@
+name: NEXUS Autopilot
+
+# GitHub delays scheduled runs by hours (observed ~6h on this repo). So we tick all day and let
+# `nexus decide` work out what is due from the Taiwan clock; an idle tick ends in under a minute.
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  push:
+    branches: [main]
+    paths: ["nexus-swing/**", "!nexus-swing/app/**", "!nexus-swing/**/*.md", ".github/workflows/nexus-autopilot.yml"]
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "auto / plan / report / research / test-telegram"
+        default: auto
+
+permissions:
+  contents: write      # nexus-state branch only
+  actions: write       # hand a session over to a fresh runner before the 6h limit
+
+concurrency:
+  group: nexus-autopilot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: nexus-swing/requirements.txt
+      - run: pip install -q -r nexus-swing/requirements.txt
+      - name: Mount state branch
+        run: |
+          git config user.name nexus-autopilot
+          git config user.email nexus-autopilot@users.noreply.github.com
+          if git fetch -q --depth=2 origin nexus-state; then
+            git worktree add -q -B nexus-state ../state FETCH_HEAD
+          elif [ "$(git ls-remote --heads origin nexus-state | wc -l)" = "0" ]; then
+            git worktree add -q --orphan -b nexus-state ../state
+          else
+            echo "state branch exists but could not be fetched; refusing to start from an empty account" >&2
+            exit 1
+          fi
+      - name: Live broker SDK
+        if: vars.TRADING_MODE == 'live' || vars.TRADING_MODE == 'sandbox'
+        run: pip install -q "shioaji==1.8.1"
+      - name: Run
+        id: run
+        working-directory: nexus-swing
+        env:
+          DATA_DIR: ${{ github.workspace }}/../state
+          NEXUS_GIT: "1"
+          NEXUS_PASSPHRASE: ${{ secrets.NEXUS_PASSPHRASE }}
+          PHASE: ${{ inputs.phase || 'auto' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FUGLE_API_KEY: ${{ secrets.FUGLE_API_KEY }}
+          TRADING_MODE: ${{ vars.TRADING_MODE || 'paper' }}
+          LIVE_TRADING_CONFIRMED: ${{ vars.LIVE_TRADING_CONFIRMED }}
+          SHIOAJI_API_KEY: ${{ secrets.SHIOAJI_API_KEY }}
+          SHIOAJI_SECRET_KEY: ${{ secrets.SHIOAJI_SECRET_KEY }}
+          SHIOAJI_CA_BASE64: ${{ secrets.SHIOAJI_CA_BASE64 }}
+          SHIOAJI_CA_PASSWORD: ${{ secrets.SHIOAJI_CA_PASSWORD }}
+        run: python -m nexus "$PHASE"
+      - name: Hand over to a fresh runner
+        if: steps.run.outputs.result == 'handoff'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run nexus-autopilot.yml --ref main

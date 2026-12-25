@@ -1,0 +1,688 @@
+"""Autonomous engine: plan -> trade session -> close -> report -> weekly research."""
+from __future__ import annotations
+
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+
+import pandas as pd
+
+from . import ai, backtest as B, broker as BK, feeds, news, store, strategy as S, universe as U
+from .market import add_business_days, fee, floor_tick, hm, now, tax
+from .telegram import Bot
+
+TAIEX = "t00"
+KIND = {"swing": "波段", "daytrade": "當沖"}
+REGIME = {"bull": "多頭", "neutral": "震盪", "bear": "空頭"}
+
+
+def new_book(cfg: dict, sleeve: str = "swing") -> dict:
+    c = cfg["account"]["daytrade_cash" if sleeve == "daytrade" else "initial_cash"]
+    return {"initial": c, "cash": c, "peak": c, "halt": 0, "week": None, "positions": {}, "trades": [], "fills": [],
+            "equity": [], "settle": [], "last_close": {}, "day": {}, "stopped_out": {}}
+
+
+class Engine:
+    def __init__(self, cfg: dict, quotes=None, bot=None, broker=None, clock=now) -> None:
+        self.cfg, self.clock = cfg, clock
+        self.quotes, self.bot = quotes or feeds.Quotes(), bot or Bot()
+        self.state = store.read("state", {}) or {
+            "books": {}, "plan": {}, "done": {}, "journal": [], "diary": [], "paused": False, "stopped": False, "tg_offset": 0, "params": None, "research": {}}
+        self.bars: dict[str, list[dict]] = store.read("intraday", {})
+        self.q: dict[str, dict] = {}
+        self._cum: dict[str, int] = {}
+        self._news: list[dict] = store.read("dashboard", {}).get("news", [])
+        self.broker_error = self.plan_error = None
+        self.sleeve = "swing"
+        gate = self.gate()["passed"]
+        try:
+            self.broker = broker or BK.make(cfg, gate)
+        except Exception as e:      # never fall back to paper while real money was requested
+            self.broker, self.broker_error = BK.PaperBroker(), f"券商登入失敗 {type(e).__name__}"
+        self.mode = "live" if self.broker.live else "sandbox" if isinstance(self.broker, BK.ShioajiBroker) else "paper"
+        if self.broker_error:
+            self.mode = "live"
+        for s in KIND:
+            with self.using(s):
+                self.state["books"].setdefault(self.key, new_book(cfg, s))
+
+    # ---- helpers ----
+    @contextmanager
+    def using(self, sleeve: str):
+        """Swing and day trading are two separate accounts; everything below reads self.book."""
+        old, self.sleeve = self.sleeve, sleeve
+        try:
+            yield
+        finally:
+            self.sleeve = old
+
+    @property
+    def key(self) -> str:
+        return self.mode + ("_dt" if self.sleeve == "daytrade" else "")
+
+    @property
+    def book(self) -> dict:
+        return self.state["books"][self.key]
+
+    def both(self, field: str) -> list:
+        out = [x for s in KIND for x in self.state["books"][self.mode + ("_dt" if s == "daytrade" else "")][field]]
+        return sorted(out, key=lambda x: x.get("out") or x.get("t"), reverse=True)
+
+    @property
+    def params(self) -> dict:
+        return self.state.get("params") or self.cfg["strategy"]["params"]
+
+    @property
+    def today(self) -> str:
+        return self.clock().strftime("%Y-%m-%d")
+
+    def log(self, kind: str, text: str, notify: bool = False) -> None:
+        self.state["journal"].insert(0, {"t": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "kind": kind, "text": text})
+        del self.state["journal"][500:]
+        # Actions logs of a public repo are public: print the event type only.
+        print(f"[{kind}]" + ("" if store.on_public_host() else f" {text}"), flush=True)
+        if notify:
+            self.bot.send(text)
+
+    def is_done(self, day: str, phase: str) -> bool:
+        return phase in self.state["done"].get(day, [])
+
+    def mark(self, day: str, *phases: str) -> None:
+        d = self.state["done"].setdefault(day, [])
+        d += [p for p in phases if p not in d]
+        for k in sorted(self.state["done"])[:-15]:
+            del self.state["done"][k]
+
+    def price(self, code: str) -> float:
+        q = self.q.get(code)
+        return q["price"] if q else self.book["last_close"].get(code) or self.book["positions"].get(code, {}).get("entry", 0)
+
+    def equity(self) -> float:
+        return self.book["cash"] + sum(p["shares"] * self.price(c) for c, p in self.book["positions"].items())
+
+    def drawdown(self) -> float:
+        return max(0.0, 1 - self.equity() / self.book["peak"])
+
+    def save(self) -> None:
+        store.write("state", self.state)
+        store.write("intraday", self.bars)
+        store.write("dashboard", self.dashboard())
+
+    # ---- planning ----
+    def make_plan(self, premarket: bool = False) -> None:
+        hist = feeds.history([U.INDEX, U.BENCHMARK, *U.CODES, *U.ANCHORS], "5y")
+        self.apply_history(hist)
+        self._news = news.fetch()
+        imp = news.impacts(self._news)
+        inst = feeds.institutional()
+        for p in self.state["plan"]["rank"]:
+            p["news"], p["inst"] = imp.get(p["code"], 0), inst.get(p["code"])
+        picks = [p for p in self.state["plan"]["rank"] if p["setup"]][:self.cfg["risk"]["positions"] * 2]
+        self._news = (self._news + [n for n in news.fetch([p["name"] for p in picks]) if n["title"] not in {x["title"] for x in self._news}])[:80] if picks else self._news
+        for p in picks:
+            why = "負面新聞擴散分數過低" if p["news"] <= -2 else None
+            if s := news.severe(self._news, p["code"]):
+                why = f"重大利空: {s[:40]}"
+            p["veto"] = why
+        note = ""
+        if premarket:
+            veto = ai.premarket_veto(picks, self._news, self.state, self.cfg, self.today)
+            note = "；AI 審查未執行，僅套用規則否決" if veto is None else ""
+            for p in picks:
+                p["veto"] = p["veto"] or (f"AI：{veto[p['code']]}" if veto and p["code"] in veto else None)
+        self.state["plan"] |= {"picks": picks, "impacts": dict(sorted(imp.items(), key=lambda x: -abs(x[1]))[:30]),
+                               "made": self.clock().strftime("%Y-%m-%d %H:%M")}
+        self.log("計畫", f"更新選股：大盤{REGIME[self.state['plan']['regime']]}，{len(picks)} 檔通過，{sum(bool(p['veto']) for p in picks)} 檔遭否決{note}")
+
+    def apply_history(self, hist: dict[str, pd.DataFrame]) -> None:
+        st = self.cfg["strategy"]
+        if U.INDEX not in hist or sum(c in hist for c in U.CODES) < len(U.CODES) * 0.6:
+            raise RuntimeError("歷史行情不足，保留前一次計畫")
+        # During the session Yahoo already shows today's unfinished bar; never plan on it.
+        t = self.clock()
+        cut = pd.Timestamp(t.date()) if t.hour * 60 + t.minute < 13 * 60 + 40 else pd.Timestamp(t.date()) + timedelta(days=1)
+        hist = {c: (d[d.index < cut] if c not in U.ANCHORS else d) for c, d in hist.items()}
+        full, hist = hist, {c: d.iloc[-250:] for c, d in hist.items()}      # factors keep using one year
+        p = S.make_panel(hist)
+        f, setup, reg = S.factors(p, st["weights"]), S.setups(p, S.factors(p, st["weights"]), st), S.regime(p.index)
+        rank = []
+        for c in p.close.columns:
+            if pd.isna(f["score"][c].iloc[-1]) or pd.isna(p.close[c].iloc[-1]):
+                continue
+            px, atr = float(p.close[c].iloc[-1]), float(f["atr"][c].iloc[-1])
+            stop = S.initial_stop(px, atr, self.params)
+            rank.append({"code": c, "name": U.NAMES[c], "cluster": U.CLUSTER_OF[c], "close": round(px, 2), "atr": round(atr, 3), "ma60": round(float(f["ma60"][c].iloc[-1]), 2),
+                         "score": round(float(f["score"][c].iloc[-1]), 1), "setup": bool(setup[c].iloc[-1]),
+                         "factors": {k: round(float(f[k][c].iloc[-1])) for k in st["weights"]},
+                         "avg_volume": float(p.volume[c].iloc[-20:].mean()), "turnover": float(f["turnover"][c].iloc[-1]),
+                         "limit": floor_tick(px + self.cfg["risk"]["gap_atr_multiple"] * atr), "stop": floor_tick(stop)})
+        rank.sort(key=lambda x: -x["score"])
+        self.state["plan"] = {"asof": str(p.index.index[-1].date()), "regime": reg.iloc[-1], "index": round(float(p.index.iloc[-1]), 2),
+                              "index_ret": round(float(p.index.iloc[-1] / p.index.iloc[-2] - 1), 4), "rank": rank, "picks": [],
+                              "anchors": {a: round(float(hist[a]["close"].iloc[-1] / hist[a]["close"].iloc[-2] - 1), 4) for a in U.ANCHORS if a in hist and len(hist[a]) > 1}}
+        self.hist = hist
+        rnd = lambda s: [round(float(x), 2) for x in s]
+        self.write_charts(full)
+
+    def write_charts(self, hist: dict[str, pd.DataFrame]) -> None:
+        """Chart data: ~5 years per stock in k_<code>, rewritten monthly (or after a split), plus a small daily tail.
+
+        Encrypted files do not delta-compress in git, so rewriting all history every day would bloat the branch.
+        """
+        rnd = lambda s: [round(float(x), 2) for x in s]
+        pack = lambda d: {"d": [str(x.date()) for x in d.index], "o": rnd(d["raw_open"]), "h": rnd(d["raw_high"]), "l": rnd(d["raw_low"]),
+                          "c": rnd(d["raw_close"]), "v": [int(v) if v == v else 0 for v in d["volume"]]}
+        have, seen = self.state.setdefault("charts", {}), {}
+        for c in [*U.CODES, U.BENCHMARK]:
+            if c not in hist or hist[c].empty:
+                continue
+            d, old = hist[c].dropna(subset=["raw_close"]), have.get(c)
+            same = d["raw_close"][d.index == pd.Timestamp(old["d"])] if old else []
+            if not old or old["m"] != self.today[:7] or not len(same) or abs(float(same.iloc[0]) / old["c"] - 1) > 0.01:
+                store.write(f"k_{c}", pack(d))
+                have[c] = {"m": self.today[:7], "d": str(d.index[-1].date()), "c": float(d["raw_close"].iloc[-1])}
+            seen[c] = pack(d.iloc[-40:])
+        store.write("daily", seen)
+
+    # ---- market data ----
+    def watch(self) -> list[str]:
+        return [TAIEX, U.BENCHMARK, *U.CODES]
+
+    def poll(self) -> None:
+        prio = [*[c for s in KIND for c in self.state["books"][self.mode + ("_dt" if s == "daytrade" else "")]["positions"]], *[p["code"] for p in self.state["plan"].get("picks", [])], *self.day_candidates()]
+        self.q |= self.quotes.get(self.watch(), list(dict.fromkeys(prio)))
+        for c, q in self.q.items():
+            if q["date"] != self.today or q["volume"] <= 0:
+                continue
+            t = datetime.fromtimestamp(q["ts"], self.clock().tzinfo)
+            slot = f"{t.hour:02d}:{t.minute // 5 * 5:02d}"
+            bars = self.bars.setdefault(c, [])
+            if bars and bars[0]["d"] != self.today:
+                bars.clear()
+            dv = max(0, q["volume"] - self._cum.get(c, q["volume"] if bars else 0))
+            self._cum[c] = q["volume"]
+            px = q["price"]
+            if bars and slot <= bars[-1]["t"]:
+                b = bars[-1]
+                b["h"], b["l"], b["c"], b["v"] = max(b["h"], px), min(b["l"], px), px, b["v"] + dv
+            else:
+                bars.append({"d": self.today, "t": slot, "o": q["open"] if not bars and slot == "09:00" and q["open"] else px, "h": px, "l": px, "c": px, "v": dv})
+
+    def seed_bars(self) -> None:
+        """Backfill today's earlier 5m bars when a session starts late."""
+        codes = [c for c in self.day_candidates() if not (self.bars.get(c) and self.bars[c][0]["d"] == self.today)]
+        for c, res in feeds._pool(codes, lambda c: feeds.yahoo_chart(c, "1d", "5m")):
+            bars = feeds.intraday_bars(res) if res else []
+            if bars and bars[0]["d"] == self.today:
+                self.bars[c] = bars
+                self._cum[c] = sum(b["v"] for b in bars)
+
+    def fresh(self, code: str, kind: str) -> dict | None:
+        q = self.q.get(code)
+        if not q or q["date"] != self.today or q["volume"] <= 0:
+            return None
+        age = self.clock().timestamp() - q["ts"]
+        return q if age <= self.cfg["feeds"][f"max_age_{kind}"] else None
+
+    # ---- orders ----
+    def _fill(self, side: str, code: str, n: int, px: float, kind: str, why: str) -> None:
+        self.book["fills"].insert(0, {"t": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "side": side, "code": code, "name": U.NAMES[code],
+                                      "shares": n, "price": round(px, 2), "kind": kind, "why": why, "source": self.q[code]["source"]})
+        del self.book["fills"][400:]
+
+    def buy(self, code: str, kind: str, stop: float, limit: float, why: str, atr: float, n: int, target: float | None = None) -> bool:
+        q, b = self.fresh(code, kind), self.book
+        if not q or self.blocked():
+            return False
+        if not n or n * q["price"] * 1.005 > b["cash"]:
+            return False
+        self.announce("buy", code, f"📡 訊號觸發：{KIND[kind]}買進 {U.NAMES[code]}({code}) 現價 {q['price']:g}\n理由：{why}",
+                      f"📤 送出委託：買進 {U.NAMES[code]}({code}) {n:,} 股，限價 {limit:g}，停損 {stop:g} [{self.broker.label}]")
+        n, px = self.broker.execute("buy", code, n, q, limit)
+        if not n:
+            return False
+        amt = n * px
+        cost = amt + fee(amt, self.cfg)
+        b["cash"] -= cost
+        b["settle"].append({"due": add_business_days(self.clock(), 2), "amount": -round(cost), "code": code})
+        b["positions"][code] = {"code": code, "name": U.NAMES[code], "kind": kind, "shares": n, "entry": round(px, 3), "cost": cost, "stop": stop,
+                                "initial_stop": stop, "held": 0, "exit": None, "atr": atr, "target": target,
+                                "opened": self.today, "opened_at": self.clock().strftime("%H:%M:%S"), "why": why}
+        self._fill("buy", code, n, px, kind, why)
+        self.log("買進", f"🔴 {KIND[kind]}買進 {U.NAMES[code]}({code})\n{n:,} 股 @ {px:g}，成本 NT${cost:,.0f}\n停損 {stop:g}"
+                 + (f"｜目標 {target:.2f}" if target else "") + f"\n理由：{why}\n[{self.broker.label}｜{q['source']}]", True)
+        return True
+
+    def sell(self, code: str, why: str) -> bool:
+        p, q = self.book["positions"][code], self.q[code]
+        self.announce("sell", code, f"📡 訊號觸發：{KIND[p['kind']]}賣出 {p['name']}({code}) 現價 {q['price']:g}\n原因：{why}",
+                      f"📤 送出委託：賣出 {p['name']}({code}) {p['shares']:,} 股 [{self.broker.label}]")
+        n, px = self.broker.execute("sell", code, p["shares"], q)
+        if not n:
+            return False
+        b, amt = self.book, n * px
+        same_day = p["opened"] == self.today
+        net = amt - fee(amt, self.cfg) - tax(amt, self.cfg, "daytrade" if same_day else "swing")
+        cost = p["cost"] * n / p["shares"]
+        pnl = net - cost
+        b["cash"] += net
+        b["settle"].append({"due": add_business_days(self.clock(), 2), "amount": round(net), "code": code})
+        if n == p["shares"]:
+            del b["positions"][code]
+        else:
+            p["shares"] -= n
+            p["cost"] -= cost
+        b["stopped_out"][code] = self.today
+        b["trades"].insert(0, {"code": code, "name": p["name"], "kind": p["kind"], "shares": n, "entry": p["entry"], "exit": round(px, 2),
+                               "in": f"{p['opened']} {p['opened_at']}", "out": self.clock().strftime("%Y-%m-%d %H:%M:%S"),
+                               "pnl": round(pnl), "ret": round(pnl / cost, 4), "held": p["held"], "why": why})
+        self._fill("sell", code, n, px, p["kind"], why)
+        self.log("賣出", f"{'🎉' if pnl > 0 else '🟢'} {KIND[p['kind']]}賣出 {p['name']}({code})\n{n:,} 股 @ {px:g}（進價 {p['entry']:g}）\n"
+                 f"淨損益 NT${pnl:+,.0f}（{pnl / cost:+.2%}，已扣稅費）\n原因：{why}\n[{self.broker.label}｜{q['source']}]", True)
+        return True
+
+    def announce(self, side: str, code: str, signal: str, order: str) -> None:
+        """Push signal and order once per side/code/day; retries of an unfilled order stay silent."""
+        sent, key = self.book["day"].setdefault("sent", []), f"{side}{code}"
+        if key not in sent:
+            sent.append(key)
+            self.log("訊號", signal, True)
+            self.log("委託", order, True)
+
+    def blocked(self) -> str | None:
+        d = self.book["day"]
+        return (self.broker_error or ("已停機 /stop" if self.state["stopped"] else None) or ("使用者暫停" if self.state["paused"] else None)
+                or (self.book["halt"] and f"回撤熔斷，剩 {self.book['halt']} 個交易日") or self.plan_error or (d.get("halted") and "單日虧損上限") or None)
+
+    def day_candidates(self) -> list[str]:
+        d = self.cfg["daytrade"]
+        if not d["enabled"]:
+            return []
+        with self.using("daytrade"):
+            lot = self.equity() * d["position_pct"] / 1000
+        return [p["code"] for p in self.state["plan"].get("rank", []) if self.cfg["strategy"]["min_price"] <= p["close"] <= lot
+                and p["turnover"] >= self.cfg["strategy"]["min_turnover"]][:25]
+
+    # ---- one decision step ----
+    def step(self) -> None:
+        self.poll()
+        t = hm(self.clock())
+        if not any(q["date"] == self.today for q in self.q.values()):
+            return
+        fresh_day = self.book["day"].get("date") != self.today
+        for sleeve in KIND:
+            with self.using(sleeve):
+                if self.book["day"].get("date") != self.today:
+                    self.open_day()
+        if fresh_day or self.state["stopped"]:
+            return
+        for sleeve in KIND:
+            with self.using(sleeve):
+                d = self.book["day"]
+                if not d["halted"] and self.equity() < d["start"] * (1 - self.cfg["risk"]["daily_loss_halt"]):
+                    d["halted"] = True
+                    self.log("風控", f"🛑 {KIND[sleeve]}帳戶觸及單日虧損上限，今日停止開新倉（既有持倉照常停損）", True)
+                self.manage_exits(t)
+                if sleeve == "swing" and "09:01" <= t <= "10:30":
+                    self.swing_entries()
+                elif sleeve == "daytrade" and "09:15" <= t < "13:00":
+                    self.day_entries()
+
+    def open_day(self) -> None:
+        b, plan = self.book, self.state["plan"]
+        for c, p in b["positions"].items():     # ex-dividend: rebase stops and credit the value
+            q, last = self.q.get(c), b["last_close"].get(c)
+            if q and q["date"] == self.today and last and b.get("last_close_date") == plan.get("asof") and 0.5 < q["prev"] / last < 0.9995:
+                k = q["prev"] / last
+                credit = p["shares"] * (last - q["prev"])
+                b["cash"] += credit
+                p["cost"] -= credit
+                for key in ("entry", "stop", "initial_stop", "atr"):
+                    p[key] = round(p[key] * k, 3)
+                self.log("除權息", f"💰 {p['name']}({c}) 除權息參考價 {q['prev']:g}，入帳約 NT${credit:,.0f}，停損線同步調整", True)
+        if self.sleeve == "swing" and not self.plan_error:
+            rank = {r["code"]: r for r in plan["rank"]}
+            weekly = b["week"] != self.iso_week()
+            for c, p in b["positions"].items():
+                if r := rank.get(c):
+                    p["exit"] = p["exit"] or S.exit_reason(r["close"], r["ma60"], r["score"], plan["regime"], weekly, self.params)
+        b["day"] = {"date": self.today, "start": self.prev_equity(), "halted": False, "dt": 0}
+        b["settle"] = [s for s in b["settle"] if s["due"] > self.today]
+        if self.broker.live:
+            diff = self.broker.reconcile({c: p["shares"] for c, p in b["positions"].items()})
+            if diff:
+                self.broker_error = "帳務不符"
+                self.log("風控", f"🛑 券商庫存與系統紀錄不符，停止開新倉，請人工確認：{diff}", True)
+        if self.sleeve == "swing":
+            self.log("開盤", f"📈 {self.today} 開盤，開始自動巡檢（{self.broker.label}）｜權益 NT${self.equity():,.0f}｜大盤{REGIME[plan['regime']]}", True)
+
+    def manage_exits(self, t: str) -> None:
+        for c, p in list(self.book["positions"].items()):
+            q = self.q.get(c)
+            if not q or q["date"] != self.today or q["volume"] <= 0:
+                continue
+            px, why = q["price"], None
+            if p["kind"] == "daytrade":
+                if p["opened"] != self.today:
+                    why = "當沖留倉補平"
+                elif px <= p["stop"]:
+                    why = "當沖停損"
+                elif px >= p["target"]:
+                    why = "當沖停利"
+                elif t >= self.cfg["daytrade"]["flat_time"]:
+                    why = "收盤前平倉"
+            elif p["opened"] == self.today and p["shares"] % 1000:
+                if px <= p["stop"] and not p["exit"]:      # odd lots cannot be day-traded in Taiwan
+                    p["exit"] = "停損（零股不得當沖，次日出場）"
+                    self.log("風控", f"⚠️ {p['name']}({c}) 跌破停損 {p['stop']:g}，零股依規定明日開盤出場", True)
+            elif p["exit"]:
+                why = p["exit"]
+            elif px <= p["stop"]:
+                why = "停損"
+            if why and not self.sell(c, why):
+                self.log("風控", f"{p['name']}({c}) {why} 未成交（可能跌停鎖死），持續重試") if not p.get("retry") else None
+                p["retry"] = True
+
+    def iso_week(self) -> str:
+        return self.clock().strftime("%G-%V")
+
+    def swing_entries(self) -> None:
+        b, r = self.book, self.cfg["risk"]
+        slots = round(r["positions"] * r["exposure"][self.state["plan"].get("regime", "bear")])
+        if b["week"] == self.iso_week() or self.blocked():
+            return
+        b["day"]["tried"] = True
+        if any(p["exit"] for p in b["positions"].values()):
+            return                                      # sell first, then use the cash
+        for p in self.state["plan"].get("picks", []):
+            c = p["code"]
+            if len(b["positions"]) >= slots:
+                return
+            if p.get("veto") or c in b["positions"] or b["stopped_out"].get(c) == self.today:
+                continue
+            if sum(U.CLUSTER_OF[x] == p["cluster"] for x in b["positions"]) >= r["max_per_cluster"]:
+                continue
+            q = self.fresh(c, "swing")
+            if not q or q["price"] >= q["prev"] * 1.095 or q["price"] > p["limit"]:
+                continue
+            top = max(p["factors"], key=p["factors"].get)
+            label = dict(technical="技術", strength="相對強弱", network="聯絡網領先", flow="量能", stability="穩定度")[top]
+            self.buy(c, "swing", floor_tick(S.initial_stop(q["price"], p["atr"], self.params)), p["limit"],
+                     f"週輪動，綜合分 {p['score']}，{label}因子最強", p["atr"], S.size(self.equity(), b["cash"], q["price"], self.cfg))
+
+    def day_allowed(self) -> bool:
+        """Real money never trades the intraday sleeve until its own backtest shows an edge."""
+        r = (self.state["research"].get("daytrade") or {})
+        return not self.broker.live or (r.get("avg_ret", 0) > 0 and r.get("t_stat", 0) >= 2)
+
+    def day_entries(self) -> None:
+        d, b = self.cfg["daytrade"], self.book
+        if b["day"]["dt"] >= d["max_trades_per_day"] or not self.day_allowed():
+            return
+        meta = {p["code"]: p for p in self.state["plan"].get("rank", [])}
+        slot = self.clock()
+        cur = f"{slot.hour:02d}:{slot.minute // 5 * 5:02d}"
+        for c in self.day_candidates():
+            q = self.fresh(c, "daytrade")
+            done = [x for x in self.bars.get(c, []) if x["d"] == self.today and x["t"] < cur]
+            if not q or c in b["positions"] or b["stopped_out"].get(c) == self.today or not done or done[0]["t"] > "09:00":
+                continue
+            sig = S.orb_signal(done, q["prev"], meta[c]["avg_volume"], d)
+            if not sig:
+                continue
+            lots = int(min(self.equity() * d["position_pct"], b["cash"] * 0.99) // (q["price"] * 1000))
+            risk_lots = int(self.equity() * d["risk_per_trade"] // max(1e-9, (sig["entry"] - sig["stop"]) * 1000))
+            n = min(lots, risk_lots)
+            if n and self.buy(c, "daytrade", floor_tick(sig["stop"]), floor_tick(sig["entry"] * 1.005), "開盤區間帶量突破且站上均價線", meta[c]["atr"], n * 1000, sig["target"]):
+                b["day"]["dt"] += 1
+                return
+
+    # ---- phases ----
+    def close_day(self, day: str, bars: dict[str, float], bench: float | None) -> None:
+        b = self.book
+        if b["equity"] and b["equity"][-1]["date"] >= day:
+            return
+        for c, p in b["positions"].items():
+            p["held"] += 1
+            if c in bars:
+                b["last_close"][c] = bars[c]
+        b["last_close"] = {c: v for c, v in b["last_close"].items() if c in b["positions"]}
+        b["last_close_date"] = day
+        eq = b["cash"] + sum(p["shares"] * b["last_close"].get(c, p["entry"]) for c, p in b["positions"].items())
+        if b["day"].get("tried") and b["day"]["date"] == day:
+            b["week"] = self.iso_week()
+        if S.update_fuse(b, eq, self.cfg["risk"]):
+            self.log("風控", f"🛑 {KIND[self.sleeve]}帳戶回撤達 {self.cfg['risk']['dd_halt']:.0%}，熔斷停止買進 {b['halt']} 個交易日", True)
+        b["equity"].append({"date": day, "equity": round(eq), "bench": bench})
+
+    def summary(self) -> str:
+        lines = []
+        for sleeve in KIND:
+            with self.using(sleeve):
+                b, st = self.book, self.stats()
+                prev = self.prev_equity()
+                eq = self.equity()
+                lines.append(f"【{KIND[sleeve]}{'觀察' if sleeve == 'daytrade' else ''}帳戶】NT${eq:,.0f}｜今日 {eq - prev:+,.0f}（{eq / prev - 1:+.2%}）｜累計 {eq / b['initial'] - 1:+.2%}")
+                today = [t["pnl"] for t in b["trades"] if t["out"].startswith(self.today)]
+                lines.append(f"　已平倉 {st['n']} 筆｜勝率 {st['win_rate']:.0%}｜獲利因子 {st['pf'] or '—'}" + (f"｜今日 {len(today)} 筆 {sum(today):+,}" if today else ""))
+                for c, p in b["positions"].items():
+                    px = self.price(c)
+                    lines.append(f"　・{p['name']}({c}) {p['shares']:,}股 {p['entry']:g}→{px:g}（{px / p['entry'] - 1:+.1%}）停損 {p['stop']:g}" + (f"｜待出場：{p['exit']}" if p["exit"] else ""))
+        return "\n".join(lines)
+
+    def advice(self) -> str:
+        p = self.state["plan"]
+        cap = self.cfg["risk"]["exposure"][p["regime"]]
+        out = [f"大盤{REGIME[p['regime']]}（加權 {p['index']:,.0f}，{p['index_ret']:+.2%}），建議持股上限 {cap:.0%}", "換股時點：每週第一個交易日 09:01–10:30；其他日子只做出場。"]
+        if not cap:
+            out.append("大盤偏空，建議空手。以下只是轉強觀察名單，現在不買。")
+        if not p["picks"]:
+            out.append("沒有股票通過趨勢與流動性條件，建議空手觀望。")
+        for x in p["picks"][:self.cfg["risk"]["positions"]]:
+            out.append(f"{'⛔' if x['veto'] else '✅' if cap else '👀'} {x['name']}({x['code']}) 分數 {x['score']}｜{x['cluster']}\n   "
+                       + (f"否決：{x['veto']}" if x["veto"] else f"買進上限 {x['limit']:g}｜停損 {x['stop']:g}"))
+        return "\n".join(out)
+
+    def stats(self) -> dict:
+        ts = self.book["trades"]
+        w, l = [t["pnl"] for t in ts if t["pnl"] > 0], [t["pnl"] for t in ts if t["pnl"] <= 0]
+        return {"n": len(ts), "win_rate": len(w) / len(ts) if ts else 0, "pnl": sum(w) + sum(l), "pf": round(sum(w) / -sum(l), 2) if sum(l) else None}
+
+    def gate(self) -> dict:
+        """Always judged on the swing paper account plus out-of-sample evidence."""
+        g, b = self.cfg["go_live"], self.state["books"].get("paper") or new_book(self.cfg)
+        eq = pd.Series([b["initial"]] + [e["equity"] for e in b["equity"]], dtype=float)
+        mdd = float((1 - eq / eq.cummax()).max())
+        r = self.state["research"].get("swing") or {}
+        oos, bm = r.get("oos") or {}, r.get("benchmark_0050") or {}
+        checks = [
+            ("模擬交易天數", f"{len(b['equity'])} / {g['min_days']}", len(b["equity"]) >= g["min_days"]),
+            ("已平倉筆數", f"{len(b['trades'])} / {g['min_trades']}", len(b["trades"]) >= g["min_trades"]),
+            ("模擬最大回撤", f"{mdd:.1%} / {g['max_drawdown']:.0%}", mdd <= g["max_drawdown"]),
+            ("樣本外獲利因子", f"{oos.get('profit_factor') or '—'} / {g['min_backtest_pf']}", (oos.get("profit_factor") or 0) >= g["min_backtest_pf"]),
+        ]
+        if g["backtest_beats_0050"]:
+            checks.append(("樣本外 Sharpe 高於 0050", f"{oos.get('sharpe', '—')} / {bm.get('sharpe', '—')}", bool(oos) and oos["sharpe"] > bm.get("sharpe", 9)))
+        return {"checks": [{"label": a, "value": v, "ok": bool(o)} for a, v, o in checks], "passed": all(o for _, _, o in checks)}
+
+    def commands(self) -> None:
+        cmds, self.state["tg_offset"] = self.bot.commands(self.state["tg_offset"])
+        for c in cmds:
+            if c == "/pause":
+                self.state["paused"] = True
+                self.log("指令", "⏸ 已暫停開新倉（停損與平倉照常）。/resume 恢復", True)
+            elif c == "/resume":
+                self.state["paused"] = self.state["stopped"] = False
+                self.log("指令", "▶️ 已恢復自動交易", True)
+            elif c == "/stop":
+                self.state["stopped"] = True
+                n = sum(len(self.state["books"][self.mode + x]["positions"]) for x in ("", "_dt"))
+                self.log("指令", "🛑 已停機：不再送出任何委託，直到 /resume。" + (f"\n⚠️ 仍有 {n} 檔持倉，停機期間『不會』自動停損。要先出清請傳 /flat" if n else ""), True)
+            elif c == "/review":
+                if not self.write_diary("review", self.today):
+                    self.bot.send("今日 AI 額度已用完或未設定金鑰，以上為規則版摘要")
+            elif c == "/flat":
+                self.state["paused"] = True
+                for sleeve in KIND:
+                    with self.using(sleeve):
+                        for x, p in list(self.book["positions"].items()):
+                            q = self.q.get(x)
+                            sellable = q and q["date"] == self.today and "09:00" <= hm(self.clock()) < "13:25" and not (p["opened"] == self.today and p["shares"] % 1000)
+                            if not sellable or not self.sell(x, "緊急煞車"):
+                                p["exit"] = p["exit"] or "緊急煞車"
+                self.log("指令", "🛑 緊急煞車：已平倉或排入下次開盤平倉，並暫停開新倉", True)
+            elif c in ("/status", "/start"):
+                self.bot.send(f"🤖 {self.broker.label}{'（暫停中）' if self.state['paused'] else ''}｜{self.quotes.status}\n{self.summary()}")
+            elif c == "/advice":
+                self.bot.send("💡 投資建議\n" + self.advice() if self.state["plan"] else "尚無計畫")
+            elif c == "/trades":
+                ts = self.both("trades")[:10]
+                self.bot.send("🧾 最近交易\n" + ("\n".join(f"{t['out'][5:16]} {t['name']} {KIND[t['kind']]} {t['pnl']:+,}（{t['ret']:+.2%}）" for t in ts) or "尚無已平倉交易"))
+            else:
+                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/review AI 覆盤\n/pause 暫停買進（停損照常）\n/stop 完全停機（不送任何單）\n/flat 全部平倉並暫停\n/resume 恢復")
+
+    def session(self, publish, deadline: float) -> str:
+        """Run until the close. Returns 'handoff' when the host's time limit is near."""
+        day = self.today
+        if not self.is_done(day, "premarket") or not self.state["plan"]:
+            try:
+                self.make_plan(premarket=True)
+                self.mark(day, "premarket")
+            except Exception as e:                      # stops must still run without a fresh plan
+                if not self.state["plan"]:
+                    raise
+                self.plan_error = "今日選股計畫更新失敗"
+                self.log("錯誤", f"⚠️ {self.plan_error}（{type(e).__name__}），今日只執行停損，不買進", True)
+            self.bot.send(f"🌅 {day} 盤前計畫\n{self.advice()}\n\n以上為模型輸出，非投資顧問建議。")
+        publish()
+        while hm(self.clock()) < "08:59":
+            if time.time() > deadline:
+                return "handoff"
+            self.commands()
+            time.sleep(30)
+        self.seed_bars()
+        last_pub, warned, sent = 0.0, False, set()
+        while (t := hm(self.clock())) < "13:32":
+            began = time.time()
+            if began > deadline:
+                return "handoff"
+            try:
+                self.step()
+            except Exception as e:
+                msg = f"⚠️ 巡檢例外 {type(e).__name__}: {str(e)[:200]}"
+                self.log("錯誤", msg, msg not in sent)
+                sent.add(msg)
+            dates = {q["date"] for q in self.q.values()}
+            if t >= "09:10" and self.today not in dates:
+                if dates:
+                    self.log("休市", f"📴 {day} 無今日行情，判定休市", True)
+                    self.mark(day, "session", "close", "report")
+                    return "holiday"
+                if not warned:
+                    warned = True
+                    self.log("錯誤", "⚠️ 所有報價來源皆失敗，無法監控停損，系統持續重試", True)
+            for st in self.cfg["telegram"]["status_times"]:
+                if t == st and st not in sent:
+                    sent.add(st)
+                    self.bot.send(f"⏱ {t} 盤中回報\n{self.summary()}")
+            self.commands()
+            if time.time() - last_pub >= self.cfg["feeds"]["publish_seconds"]:
+                publish()
+                last_pub = time.time()
+            time.sleep(max(1, self.cfg["feeds"]["poll_seconds"] - (time.time() - began)))
+        self.mark(day, "session")
+        self.close()
+        return "done"
+
+    def close(self) -> None:
+        self.poll()
+        q = {c: x for c, x in self.q.items() if x["date"] == self.today}
+        if len(q) > len(U.CODES) // 2:
+            self.settle(self.today, {c: x["price"] for c, x in q.items()})
+            self.mark(self.today, "close")
+            self.log("收盤", f"🔔 {self.today} 收盤結算\n{self.summary()}", True)
+
+    def settle(self, day: str, closes: dict[str, float]) -> None:
+        for sleeve in KIND:
+            with self.using(sleeve):
+                self.close_day(day, closes, closes.get(U.BENCHMARK))
+
+    def report(self, day: str) -> None:
+        self.make_plan()
+        if self.state["plan"]["asof"] >= day and not (self.book["equity"] and self.book["equity"][-1]["date"] >= day):
+            # the session host died before the close: settle from official daily bars instead
+            self.settle(day, {c: float(d["raw_close"].iloc[-1]) for c, d in self.hist.items() if str(d.index[-1].date()) == day})
+        self.mark(day, "report")
+        self.bot.send(f"🌙 {day} 盤後報告與次日建議\n{self.advice()}\n\n帳戶\n{self.summary()}\n\n以上為模型輸出，非投資顧問建議。")
+        self.write_diary("review", day)
+        if datetime.fromisoformat(day).weekday() == 4:
+            self.weekly()
+
+    def write_diary(self, kind: str, day: str) -> bool:
+        """Append a diary entry: LLM text when available, otherwise the rule-based summary."""
+        data = {"日期": day, "帳戶": self.summary(), "最近交易": self.both("trades")[:12], "大盤": self.state["plan"].get("regime"),
+                "候選": [{k: p[k] for k in ("name", "score", "factors", "veto")} for p in self.state["plan"].get("picks", [])[:5]], "參數": self.params}
+        if kind == "strategy":
+            data["回測"] = self.state["research"]
+        else:
+            data["新聞"] = [n["title"] for n in self._news if n["codes"]][:12]
+        text = ai.write(kind, data, self.state, self.cfg, self.today)
+        title = {"review": "盤後覆盤", "strategy": "策略檢討"}[kind]
+        body = text or self.summary()
+        self.state["diary"].insert(0, {"date": day, "kind": title, "ai": bool(text), "text": body})
+        del self.state["diary"][120:]
+        self.log("日記", f"📔 {title}（{'AI' if text else '規則版'}）\n{body}", True)
+        return bool(text)
+
+    def weekly(self) -> None:
+        g = self.gate()
+        lines = [f"{'✅' if c['ok'] else '❌'} {c['label']}：{c['value']}" for c in g["checks"]]
+        self.log("週報", "📊 每週檢討與實盤門檻\n" + "\n".join(lines) + ("\n\n全部通過，可考慮小額實盤。" if g["passed"] else "\n\n尚未達標，維持模擬。"), True)
+
+    def research(self) -> None:
+        """Twice-weekly walk-forward: refresh evidence and re-select parameters by rule."""
+        hist = feeds.history([U.INDEX, U.BENCHMARK, *U.CODES, *U.ANCHORS], self.cfg["feeds"]["history_range"])
+        p = S.make_panel(hist)
+        wf = B.walk_forward(p, self.cfg, hist[U.BENCHMARK]["close"] if U.BENCHMARK in hist else None)
+        intra = {c: feeds.intraday_bars(r, False) for c, r in feeds._pool(U.CODES, lambda c: feeds.yahoo_chart(c, "60d", "5m")) if r}
+        dt = B.day_trade_test(intra, hist, self.cfg)
+        old, self.state["params"] = self.params, wf["params"]
+        self.state["research"] = {"swing": {k: wf[k] for k in ("oos", "benchmark_0050", "equal_weight_universe", "period")},
+                                  "daytrade": {k: v for k, v in dt.items() if k != "log"}, "at": self.clock().strftime("%Y-%m-%d %H:%M")}
+        store.write("backtest", {"swing": wf, "daytrade": dt, "at": self.state["research"]["at"]})
+        o, b0 = wf["oos"], wf["benchmark_0050"]
+        self.log("研究", f"🧪 策略檢討回測（樣本外 {wf['period'][0]}～{wf['period'][1]}）\n波段：年化 {o['cagr']:.1%}｜Sharpe {o['sharpe']}｜回撤 {o['max_drawdown']:.1%}｜勝率 {o['win_rate']:.0%}\n"
+                 f"0050：年化 {b0['cagr']:.1%}｜Sharpe {b0['sharpe']}｜回撤 {b0['max_drawdown']:.1%}\n當沖（{dt['days']} 日）：{dt['trades']} 筆｜每筆淨利 {dt['avg_ret']:+.2%}｜t={dt['t_stat']}\n"
+                 f"參數 {'沿用' if old == wf['params'] else '更新為'} {wf['params']}", True)
+        self.write_diary("strategy", self.today)
+
+    # ---- output for the app ----
+    def prev_equity(self) -> float:
+        """Previous close: overnight gaps must count toward today's result and the daily loss halt."""
+        closed = [e for e in self.book["equity"] if e["date"] < self.today]
+        return closed[-1]["equity"] if closed else self.book["initial"]
+
+    def account(self) -> dict:
+        b, eq = self.book, self.equity()
+        return {"equity": round(eq), "initial": b["initial"], "cash": round(b["cash"]), "unsettled": sum(s["amount"] for s in b["settle"] if s["due"] > self.today),
+                "exposure": round(1 - b["cash"] / eq, 4) if eq else 0, "drawdown": round(self.drawdown(), 4), "stats": self.stats(), "curve": b["equity"][-250:],
+                "today": round(eq - self.prev_equity())}
+
+    def dashboard(self) -> dict:
+        plan, acc, pos = self.state["plan"], {}, []
+        for sleeve in KIND:
+            with self.using(sleeve):
+                acc[sleeve] = self.account()
+                pos += [{**p, "price": self.price(c), "pnl": round(p["shares"] * self.price(c) * (1 - self.cfg["fees"]["rate"] * self.cfg["fees"]["discount"]
+                         - self.cfg["fees"]["tax_daytrade" if sleeve == "daytrade" else "tax_swing"]) - p["cost"])} for c, p in self.book["positions"].items()]
+        with self.using("swing"):
+            eq = self.equity()
+        picks = [{**p, "shares": (n := S.size(eq, eq, p["close"], self.cfg)), "amount": round(n * p["close"])} for p in plan.get("picks", [])]
+        return {
+            "updated": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "mode": self.mode, "broker": self.broker.label, "feed": self.quotes.status,
+            "paused": self.state["paused"], "stopped": self.state["stopped"], "blocked": self.blocked(), "accounts": acc, "positions": pos,
+            "trades": self.both("trades")[:200], "fills": self.both("fills")[:200], "gate": self.gate(), "diary": self.state["diary"][:60], "ai_usage": self.state.get("ai_usage"),
+            "plan": {**{k: v for k, v in plan.items() if k != "rank"}, "picks": picks}, "rank": [{k: v for k, v in r.items() if k not in ("avg_volume", "turnover")} for r in plan.get("rank", [])],
+            "quotes": {c: {k: q[k] for k in ("price", "prev", "open", "high", "low", "volume", "asks", "bids", "date", "ts", "source")} for c, q in self.q.items()},
+            "news": self._news, "journal": self.state["journal"][:200], "risk": self.cfg["risk"], "params": self.params,
+        }

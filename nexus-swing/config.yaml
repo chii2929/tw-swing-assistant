@@ -1,0 +1,69 @@
+# NEXUS-Swing 全部可調參數。程式碼內不放魔術數字。
+account:
+  initial_cash: 100000        # 波段帳戶本金 (NT$)
+  daytrade_cash: 100000       # 當沖帳戶本金，與波段完全分開計算績效
+
+fees:
+  rate: 0.001425
+  discount: 0.28              # 你的券商電子單折數；未確認前請填 1.0 做保守估計
+  min_fee: 1                  # 多數券商整股為 20，開戶後請改成實際值
+  tax_swing: 0.003
+  tax_daytrade: 0.0015        # 現股當沖減半稅率
+  tax_etf: 0.001
+
+risk:
+  positions: 8                # 波段等權持有檔數
+  max_per_cluster: 2
+  gap_atr_multiple: 1.0       # 開盤高於 昨收+1ATR 不追
+  daily_loss_halt: 0.03       # 單日虧損達 3% 停止開新倉
+  dd_halt: 0.20               # 回撤 20% 熔斷：停止買進 halt_days 個交易日後重新起算
+  halt_days: 20
+  exposure: {bull: 1.0, neutral: 1.0, bear: 0.0}
+
+strategy:
+  # 每週輪動：週初買進分數最高且趨勢向上的股票；跌破季線、排名掉落、大盤轉空或觸及停損時出場
+  min_price: 15
+  min_turnover: 50000000
+  weights: {technical: 0.25, strength: 0.30, network: 0.20, flow: 0.15, stability: 0.10}
+  params: {keep_score: 40, atr_stop: 3.0}
+  grid:                       # 每次策略檢討只能從這裡挑，避免過度擬合
+    keep_score: [40, 60]
+    atr_stop: [3.0, 5.0]
+
+daytrade:
+  enabled: true
+  opening_range_min: 15
+  last_entry: "11:30"
+  flat_time: "13:15"
+  max_trades_per_day: 3
+  position_pct: 0.9
+  risk_per_trade: 0.02
+  volume_pace: 1.5
+  max_gap: 0.04
+  max_stop_pct: 0.02
+  reward_r: 2.0
+  slippage_ticks: 1
+
+feeds:
+  poll_seconds: 20
+  publish_seconds: 180
+  max_age_daytrade: 90        # 報價超過 90 秒不得開當沖倉
+  max_age_swing: 1500         # 波段開倉可接受的最大延遲 (秒)
+  history_range: "5y"
+
+telegram:
+  status_times: ["10:30", "12:00"]
+
+ai:
+  # 大模型只用於：盤前否決審查(每日一次，只能否決)、盤後覆盤、每週兩次策略檢討、手機傳 /review。盯盤、下單、風控皆為 0 Token。
+  models: ["gemini-4-neon", "gemini-3.8-flash", "gemini-3.7-flash"]
+  max_calls_per_day: 5
+  max_input_chars: 12000
+  max_output_tokens: 4096
+
+go_live:                      # 模擬轉實盤門檻，全部通過才解鎖
+  min_days: 5                 # 一週模擬：驗證系統穩定，不足以證明獲利能力
+  min_trades: 5
+  max_drawdown: 0.08
+  min_backtest_pf: 1.3
+  backtest_beats_0050: true   # 樣本外 Sharpe 必須高於直接持有 0050
