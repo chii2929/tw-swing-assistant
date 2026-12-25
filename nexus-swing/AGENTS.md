@@ -1,0 +1,67 @@
+# 協作規則（Antigravity、Claude 共用）
+
+NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責；引擎、策略、風控、資料與部署由 Claude 負責。**
+
+| 範圍 | 負責 |
+|---|---|
+| `app/`（畫面、樣式、圖表、3D 關聯圖、圖示、`sw.js`） | Antigravity |
+| `nexus/`、`config.yaml`、`tests/`、`nexus-autopilot.yml`、`ANALYSIS.md` | Claude |
+| 本檔的「資料格式」 | 改之前兩邊都要同意，並同時更新 `tests/test_contract.py` |
+
+需要對方範圍內的改動時，開 issue 或 PR 說明，不要直接改。
+
+## 流程
+
+1. 先 `git fetch`，從最新的 `main` 開自己的分支：`ui/<主題>` 或 `claude/<主題>`。不要直接推 `main`，不要 force-push 別人的分支。
+2. 改過 `app/` 後同步發布副本（測試會檢查兩者一致）：
+   `rm -rf ../frontend/public/nexus && cp -r app ../frontend/public/nexus`
+3. `python -m pytest -q` 全過才開 PR，由使用者合併。
+4. `nexus-state` 分支只有雲端引擎能寫，任何人都不要動。
+
+只改 `app/` 或 `.md` 的合併不會觸發交易引擎，但會觸發舊專案的 `daily.yml` 來發布網頁。
+
+## 本機預覽
+
+`cp .env.example .env` 後執行 `python -m nexus serve`，開 http://localhost:8050 。沒有資料時先跑 `python -m nexus plan`（需要網路）。
+
+## App 不能破壞的事
+
+- 純靜態檔，沒有建置步驟；路徑一律相對（部署在 `/<repo>/nexus/`）。新增檔案時加進 `sw.js` 的 `SHELL`。
+- **資料外洩防線**：`app.js` 的「encrypted loading」區塊負責解密，金鑰只存在裝置的 IndexedDB 且不可匯出。不要把密碼、解密後的資料寫進 localStorage、網址、日誌或第三方服務，也不要加入外部腳本或分析工具。
+- `sw.js` 只能刪除 `nexus-app-` 開頭的快取，同網域還有舊 App。
+- App 只能看，不能下單。控制一律走 Telegram。
+- 外部文字（新聞、AI 日記、股票名稱）輸出前都要經過 `esc()`。
+- 圖表需保留 TradingView 標示（Lightweight Charts 授權要求）。
+
+## 使用者對介面的要求
+
+- 乾淨、直觀、好操作；不要黑底金色、超大獲利數字這類「投資詐騙 App」的樣子。
+- 台股慣例：紅漲綠跌。
+- 完整 K 線（5 分／日／週／月），正下方必須有對齊的成交量長條並標張數。
+- 持股、建議、交易紀錄都要看得到股數與投入金額。
+- 關聯圖是 3D 空間、低飽和的立體球，可以放大。
+- 模擬交易要清楚標示；不要隱藏「沒有贏過 0050」或當沖虧損這類結果。
+
+## 資料格式
+
+`load(名稱)` 會讀取並解密。金額為元，`shares` 與 `volume` 為**股**（1 張 = 1,000 股），比率為小數（0.05 = 5%），時間為台灣時間。
+
+| 名稱 | 內容 |
+|---|---|
+| `dashboard` | 主資料，盤中約每 3 分鐘更新，欄位見下 |
+| `k_<代號>` | 約 5 年日 K：`d` 日期、`o h l c` 價格、`v` 成交股數，皆為等長陣列。每月重寫一次 |
+| `daily` | `{代號: 同上格式}`，最近 40 日。與 `k_` 依日期合併，以 `daily` 為準 |
+| `intraday` | `{代號: [{d,t,o,h,l,c,v}]}`，當日 5 分 K |
+| `backtest` | `swing`、`daytrade` 回測結果 |
+
+`dashboard` 欄位：
+
+- `updated` `mode` `broker` `feed`、`paused` `stopped` `blocked`（不買進的原因或 null）
+- `accounts.swing`、`accounts.daytrade`：`equity initial cash unsettled exposure drawdown today`、`stats{n,win_rate,pnl,pf}`、`curve[{date,equity,bench}]`
+- `positions[]`：`code name kind shares entry cost stop price pnl exit why opened`（`cost` 是含手續費的投入金額，`pnl` 已扣預估賣出費用）
+- `trades[]`：`code name kind shares entry exit in out pnl ret why`
+- `fills[]`：`t side code name shares price kind why source`
+- `plan`：`asof regime index index_ret anchors impacts`、`picks[{code,name,cluster,score,limit,stop,veto,shares,amount}]`
+- `rank[]`：`code name cluster score factors limit stop`
+- `quotes{代號}`：`price prev open high low volume asks bids date ts source`（`asks`、`bids` 為 `[價格, 張數]`）
+- `news` `journal` `diary` `gate` `risk` `params` `ai_usage`

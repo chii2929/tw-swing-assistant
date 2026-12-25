@@ -7,7 +7,7 @@ on:
     - cron: "7,37 * * * *"
   push:
     branches: [main]
-    paths: ["nexus-swing/**", ".github/workflows/nexus-autopilot.yml"]
+    paths: ["nexus-swing/**", "!nexus-swing/app/**", "!nexus-swing/**/*.md", ".github/workflows/nexus-autopilot.yml"]
   workflow_dispatch:
     inputs:
       phase:

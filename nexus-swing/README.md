@@ -18,7 +18,7 @@
 
 1. 合併到 `main`。合併會自動啟動第一次執行，並把 App 發布到 `https://<帳號>.github.io/<repo>/nexus/`。
 2. 沿用既有 Secrets：`TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID`、`GEMINI_API_KEY`。選用 `FUGLE_API_KEY`。
-3. 用手機瀏覽器開啟網址並「加入主畫面」。
+3. 安裝到手機：iPhone 用 Safari 開啟網址 → 分享 → 加入主畫面；Android 用 Chrome → 選單 → 安裝應用程式。之後從主畫面圖示開啟就是獨立 App，沒有網址列，離線時會顯示最後一次的資料。
 
 手動執行：Actions → NEXUS Autopilot → Run workflow，`phase` 可填 `auto`、`plan`、`report`、`research`、`test-telegram`。
 
@@ -57,7 +57,9 @@ App 在 `http://主機:8050`，沒有登入機制，請放在 VPN 或反向代�
 pip install -r requirements.txt pytest && python -m pytest -q
 ```
 
-改過 `app/` 後要同步發布副本：`cp app/* ../frontend/public/nexus/`
+改過 `app/` 後要同步發布副本：`rm -rf ../frontend/public/nexus && cp -r app ../frontend/public/nexus`
+
+介面與引擎的分工、資料格式見 [AGENTS.md](AGENTS.md)。
 
 本系統輸出為模型結果，非投資顧問建議，不保證獲利。
 

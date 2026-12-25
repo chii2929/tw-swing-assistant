@@ -34,6 +34,8 @@ async function open(buf, k = key) {
   const gz = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b.slice(19, 31), additionalData: b.slice(0, 3) }, k, b.slice(31));
   return new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"))).json();
 }
+let offline = false;
+const store = () => (self.caches ? caches.open("nexus-app-data").catch(() => null) : null);
 async function fetchRaw(name) {
   const urls = gh ? [
     [`https://api.github.com/repos/${gh.owner}/${gh.repo}/contents/${name}.enc?ref=nexus-state`, { headers: { Accept: "application/vnd.github.raw+json" } }],
@@ -42,9 +44,16 @@ async function fetchRaw(name) {
   // api.github.com is fresh but limited to 60 calls/hour, so big files go to the CDN first.
   if (gh && name !== "dashboard") urls.reverse();
   for (const [u, o] of urls) {
-    try { const r = await fetch(u, { cache: "no-store", ...o }); if (r.ok) return { enc: u.includes(".enc"), buf: await r.arrayBuffer() }; } catch {}
+    try { const r = await fetch(u, { cache: "no-store", ...o }); if (r.ok) {
+      const enc = u.includes(".enc"), buf = await r.arrayBuffer();
+      if (name === "dashboard") offline = false;
+      if (enc) (await store())?.put(`data-${name}`, new Response(buf.slice(0))).catch(() => {});      // still encrypted on the device
+      return { enc, buf };
+    } } catch {}
   }
-  return null;
+  const old = await (await store())?.match(`data-${name}`);
+  if (old && name === "dashboard") { offline = true; if (D) $("#state").textContent = "離線　" + D.updated.slice(5, 16); }
+  return old ? { enc: true, buf: await old.arrayBuffer() } : null;
 }
 async function load(name) {
   const r = await fetchRaw(name);
@@ -206,7 +215,7 @@ function render() {
   $("#nav").innerHTML = Object.entries(NAV).map(([k, [t, i]]) => `<button data-tab="${k}" ${k === tab ? 'aria-current="page"' : ""}>${i}${t}</button>`).join("");
   $("#title").textContent = NAV[tab][0];
   if (!D) { $("#main").innerHTML = empty("正在讀取資料。若系統剛啟用，第一次執行完成後會自動出現。"); return; }
-  $("#state").textContent = `${D.stopped ? "已停機" : D.paused ? "暫停買進" : D.broker}　${D.updated.slice(5, 16)}`;
+  $("#state").textContent = `${offline ? "離線" : D.stopped ? "已停機" : D.paused ? "暫停買進" : D.broker}　${D.updated.slice(5, 16)}`;
   if (tab === "net") { if (net) net.update(netData(), netMode); else if ($("#stage").hidden) { $("#main").innerHTML = ""; enterNet(); } return; }
   if ($("#stock").open) return;
   charts.forEach((c) => c.remove()); charts = [];
@@ -349,7 +358,7 @@ document.addEventListener("click", async (e) => {
   else if (d.z === "reset") net ? net.reset() : card(null);
   else if (d.z) net?.zoom(d.z === "in" ? 0.68 : 1.47);
   else if (d.mode) { netMode = d.mode; paintMode(); net?.update(netData(), netMode); }
-  else if (t.id === "forget") { await idb("readwrite", (s) => s.delete("key")); location.reload(); }
+  else if (t.id === "forget") { await idb("readwrite", (s) => s.delete("key")); await self.caches?.delete("nexus-app-data"); location.reload(); }
   else openStock(d.code);
 });
 document.addEventListener("input", (e) => {
@@ -368,7 +377,9 @@ async function refresh() {
   if (document.hidden || $("#pw")) return;
   const d = await load("dashboard");
   if (d && d.updated !== D?.updated) { D = d; daily = intra = null; if (tab === "more") BT = (await load("backtest")) || BT; render(); }
+  else if (d && !offline && $("#state").textContent.startsWith("離線")) render();
 }
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 render(); refresh();
 setInterval(refresh, 90000);
 document.addEventListener("visibilitychange", refresh);
