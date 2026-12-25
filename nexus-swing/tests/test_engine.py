@@ -249,3 +249,12 @@ def test_charts_keep_full_history_and_rewrite_after_split(cfg):
     half = d.copy(); half[["raw_open", "raw_high", "raw_low", "raw_close"]] /= 2
     e.write_charts({"2330": half})
     assert store.read("k_2330", None)["c"][0] == 25
+
+
+def test_new_bot_starts_from_its_own_messages(eng):
+    e = eng
+    seen = []
+    e.bot.commands = lambda o: (seen.append(o) or [], 900)
+    e.bot.id = "111"; e.commands(); e.commands()
+    e.bot.id = "222"; e.commands()
+    assert seen[-2:] == [900, 0]

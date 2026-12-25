@@ -11,6 +11,11 @@ class Bot:
         self.chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
     @property
+    def id(self) -> str:
+        """Public bot id (the part before the colon), not a secret."""
+        return self.token.partition(":")[0]
+
+    @property
     def ready(self) -> bool:
         return bool(self.token and self.chat)
 

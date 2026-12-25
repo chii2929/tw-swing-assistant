@@ -506,6 +506,11 @@ class Engine:
         return {"checks": [{"label": a, "value": v, "ok": bool(o)} for a, v, o in checks], "passed": all(o for _, _, o in checks)}
 
     def commands(self) -> None:
+        # Update ids are per bot: keeping the old bot's offset would silently drop /stop sent to a new one.
+        bot = getattr(self.bot, "id", "")
+        if self.state.get("tg_bot", bot) != bot or ("tg_bot" not in self.state and self.state["tg_offset"]):
+            self.state["tg_offset"] = 0
+        self.state["tg_bot"] = bot
         cmds, self.state["tg_offset"] = self.bot.commands(self.state["tg_offset"])
         for c in cmds:
             if c == "/pause":
