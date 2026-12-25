@@ -258,3 +258,31 @@ def test_new_bot_starts_from_its_own_messages(eng):
     e.bot.id = "111"; e.commands(); e.commands()
     e.bot.id = "222"; e.commands()
     assert seen[-2:] == [900, 0]
+
+
+def test_no_telegram_when_market_is_closed(eng):
+    e = eng
+    e.state["holidays"] = {"2026-12-25": "行憲紀念日"}
+    e.clock.set("05:10", "2026-12-25"); e.bot.sent.clear()
+    assert e.session(lambda: None, 0) == "holiday" and e.is_done("2026-12-25", "report")
+    e.report("2026-12-25")
+    e.quiet = not e.is_open(e.today)
+    e.log("研究", "週末回測結果", True)
+    assert e.quiet and not e.bot.sent and e.state["held"] == ["週末回測結果"]
+    e.bot.queue = ["/pause"]; e.commands()                      # commands are still answered
+    assert len(e.bot.sent) == 1 and e.quiet and e.state["paused"]
+    assert not e.is_open("2026-12-26") and e.is_open("2026-12-28")
+
+
+def test_held_messages_arrive_on_the_next_trading_day(eng):
+    e = eng
+    e.state["held"] = ["週末回測結果"]; e.bot.sent.clear(); e.clock.set("05:10", "2026-12-28")
+    e.mark("2026-12-28", "premarket")
+    assert e.session(lambda: None, 0) == "handoff"
+    assert "週末回測結果" in e.bot.sent[0] and "held" not in e.state
+
+
+def test_holiday_calendar_keeps_trading_days_open(monkeypatch):
+    rows = [("1160101", "中華民國開國紀念日"), ("1160104", "國曆新年開始交易日"), ("1160201", "農曆春節前最後交易日"), ("1160202", "市場無交易，僅辦理結算交割作業。")]
+    monkeypatch.setattr(feeds, "_open_data", lambda url: [{"Date": d, "Name": n} for d, n in rows])
+    assert set(feeds.holidays()) == {"2027-01-01", "2027-02-02"}

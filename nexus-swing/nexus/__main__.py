@@ -61,6 +61,9 @@ def run_phase(phase: str, day: str) -> str:
             git_publish()
 
     result = "done"
+    e.refresh_holidays()
+    # a report belongs to its trading day even when it runs after midnight
+    e.quiet = phase != "test-telegram" and not e.is_open(day if phase in ("session", "close", "report") else e.today)
     try:
         if e.broker_error:
             e.log("錯誤", f"🛑 {e.broker_error}，本次不會開新倉", True)

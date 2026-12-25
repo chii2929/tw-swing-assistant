@@ -254,3 +254,13 @@ def restricted(today: str) -> dict[str, str]:
                 out[x[code]] = "處置股票"
     out |= {x["Code"]: "變更交易方法" for x in _open_data(TWSE + "exchangeReport/TWT85U")}
     return out | {x["SecuritiesCompanyCode"]: "變更交易方法" for x in _open_data(TPEX + "tpex_cmode")}
+
+
+def holidays() -> dict[str, str]:
+    """Weekday market closures announced by TWSE. The list also names first/last trading days, which are open."""
+    out = {}
+    for x in _open_data(TWSE + "holidaySchedule/holidaySchedule"):
+        d, name = x["Date"], x["Name"]
+        if "無交易" in name or "交易日" not in name:
+            out[f"{int(d[:-4]) + 1911}-{d[-4:-2]}-{d[-2:]}"] = name
+    return out

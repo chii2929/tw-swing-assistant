@@ -35,7 +35,7 @@ class Engine:
         self._news: list[dict] = store.read("dashboard", {}).get("news", [])
         self.broker_error = self.plan_error = None
         self.paper = BK.PaperBroker(cfg["daytrade"]["slippage_ticks"])
-        self.sleeve = "swing"
+        self.sleeve, self.quiet = "swing", False
         gate = self.gate()["passed"]
         try:
             self.broker = broker or BK.make(cfg, gate)
@@ -97,8 +97,31 @@ class Engine:
         del self.state["journal"][500:]
         # Actions logs of a public repo are public: print the event type only.
         print(f"[{kind}]" + ("" if store.on_public_host() else f" {text}"), flush=True)
-        if notify:
+        if notify and self.quiet:           # market closed: keep it for the next trading morning
+            self.state.setdefault("held", []).append(text)
+            del self.state["held"][:-10]
+        elif notify:
             self.bot.send(text)
+
+    def is_open(self, day: str) -> bool:
+        return datetime.fromisoformat(day).weekday() < 5 and day not in self.state.get("holidays", {})
+
+    def refresh_holidays(self) -> None:
+        """Once a day is plenty. On failure the known list stays, and session() still detects a closed market by its quotes."""
+        if self.state.get("holidays_at") == self.today:
+            return
+        try:
+            self.state["holidays"] = {d: n for d, n in (self.state.get("holidays", {}) | feeds.holidays()).items() if d >= f"{self.clock().year - 1}"}
+            self.state["holidays_at"] = self.today
+        except Exception as e:
+            self.log("錯誤", f"休市日曆更新失敗（{type(e).__name__}），沿用舊資料")
+
+    def closed(self, day: str) -> bool:
+        if self.is_open(day):
+            return False
+        self.log("休市", f"{day} 休市，不執行也不通知")
+        self.mark(day, "premarket", "session", "close", "report")
+        return True
 
     def is_done(self, day: str, phase: str) -> bool:
         return phase in self.state["done"].get(day, [])
@@ -625,6 +648,16 @@ class Engine:
             self.state["tg_offset"] = 0
         self.state["tg_bot"] = bot
         cmds, self.state["tg_offset"] = self.bot.commands(self.state["tg_offset"])
+        if cmds and self.quiet:             # the owner asked, so answer even on a holiday
+            self.quiet = False
+            try:
+                self._run_commands(cmds)
+            finally:
+                self.quiet = True
+        else:
+            self._run_commands(cmds)
+
+    def _run_commands(self, cmds: list[str]) -> None:
         for c in cmds:
             if c == "/pause":
                 self.state["paused"] = True
@@ -664,6 +697,10 @@ class Engine:
     def session(self, publish, deadline: float) -> str:
         """Run until the close. Returns 'handoff' when the host's time limit is near."""
         day = self.today
+        if self.closed(day):
+            return "holiday"
+        if held := self.state.pop("held", None):
+            self.bot.send("📬 休市期間的紀錄\n\n" + "\n\n".join(held))
         if not self.is_done(day, "premarket") or not self.state["plan"]:
             try:
                 self.make_plan(premarket=True)
@@ -697,7 +734,7 @@ class Engine:
             dates = {q["date"] for q in self.q.values()}
             if t >= "09:10" and self.today not in dates:
                 if dates:
-                    self.log("休市", f"📴 {day} 無今日行情，判定休市", True)
+                    self.log("休市", f"📴 {day} 無今日行情，判定休市")
                     self.mark(day, "session", "close", "report")
                     return "holiday"
                 if not warned:
@@ -730,6 +767,8 @@ class Engine:
                 self.close_day(day, closes, closes.get(U.BENCHMARK))
 
     def report(self, day: str) -> None:
+        if self.closed(day):
+            return
         self.make_plan()
         scanned = self.make_scan()
         if self.state["plan"]["asof"] >= day and not (self.book["equity"] and self.book["equity"][-1]["date"] >= day):
