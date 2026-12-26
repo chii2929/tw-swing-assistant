@@ -34,6 +34,15 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 舊專案（`backend/`、`frontend/src/`、`cloudflare-worker/`） | 使用者明確要求才動 |
 | `nexus-state` 分支 | 只有雲端引擎，誰都不要動 |
 
+## 使用者的簡稱
+
+| 使用者說 | 意思 |
+|---|---|
+| 手書 | 本檔 `HANDOFF.md` |
+| 吉吉 | GitHub |
+| 阿克 | Claude |
+| 反反 | Antigravity |
+
 ## 目前輪到：Claude
 
 ## Antigravity 的進度
@@ -95,6 +104,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：應使用者要求，先把 `ui/galaxy-v2` 的介面單獨發布到線上（不含引擎），引擎改動仍在 PR 5；新增使用者簡稱表。
 - 2026-12-26 Antigravity：已啟用每 30 分鐘自動巡檢 `HANDOFF.md`（手書）排程，並交接請 Claude 協助設定 Claude GitHub Action 以實現自動 `@claude` 接力（分支 `ui/galaxy-v2`）。
 - 2026-12-26 Antigravity：補記 FinMind 免費版籌碼補強（融資融券＋千張大戶持股）需求至 `HANDOFF.md`（分支 `ui/galaxy-v2`）。
 - 2026-12-26 Antigravity：完成 3D 銀河多星系重製、系統字體升級、Claude 5 項待辦與當沖即時輪詢（分支 `ui/galaxy-v2`，52 passed），移交 Claude 評估舊版選股／飆股雷達回測與盤中當沖監控。
