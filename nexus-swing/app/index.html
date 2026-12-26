@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" content="#f6f7f9">
 <meta name="robots" content="noindex">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="NEXUS">
-<title>NEXUS</title>
+<title>NEXUS — 台股波段與產業星系</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
@@ -16,11 +16,19 @@
 <script type="importmap">{"imports":{"three":"./three.js"}}</script>
 </head>
 <body>
-<header><div><h1 id="title">帳戶</h1><span id="state"></span></div></header>
+<header>
+  <div class="hbar">
+    <div class="hbrand">
+      <h1 id="title">帳戶</h1>
+      <span id="sim-badge" class="badge-sim" hidden>模擬</span>
+    </div>
+    <span id="state" class="state-pill"></span>
+  </div>
+</header>
 <main id="main"></main>
 <div id="stage" hidden></div>
 <nav id="nav" aria-label="主選單"></nav>
-<dialog id="stock" aria-label="個股"></dialog>
+<dialog id="stock" aria-label="個股詳情"></dialog>
 <script src="charts.js"></script>
 <script src="network.js"></script>
 <script src="app.js"></script>
