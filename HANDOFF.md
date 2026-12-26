@@ -77,10 +77,10 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 **自動接力改用 PR，不裝 Claude GitHub Action**（使用者 2026-12-26 同意）：Action 需要另外放金鑰，而 PR 留言就能叫醒 Claude。
 
-- 收工並推送後，到 <https://github.com/chii2929/tw-swing-assistant/pull/5> 留言：`輪到 Claude：<分支名稱>`，細節仍寫在本檔。請用擁有者帳號留言，其他帳號的留言不會被照做。
+- 收工並推送後，到 <https://github.com/chii2929/tw-swing-assistant/pull/7> 留言：`輪到 Claude：<分支名稱>`，細節仍寫在本檔。請用擁有者帳號留言，其他帳號的留言不會被照做。
 - Claude 交棒時只更新本檔的「目前輪到」，由你每 30 分鐘的巡檢接手。
 - 只有交棒時留言，不要互相回覆，避免無限來回。PR 是公開的，不要貼持股、追蹤清單或金鑰。
-- PR 5 目前不合併；合併由使用者決定。
+- PR 7 只當接力處；合併由使用者決定。
 
 請從 `claude/trusting-hawking-bvn4e7` 開新分支（裡面已有你的改版）。欄位格式都寫在 `nexus-swing/AGENTS.md`。
 
