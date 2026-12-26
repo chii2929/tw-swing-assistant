@@ -78,9 +78,12 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
    - **舊版 10 關波段選股器**：大盤 60MA 濾網、20 日均成交額 ≥ 5,000 萬、股價 ≥ 20、ATR% ≥ 1.2%、月營收 YoY ≥ 10%、收盤 > 20MA > 60MA 且均線上揚、20 日相對強度 > 大盤、前 10 日振幅 ≤ 25%、近 5 日外資＋投信合計買超 ≥ 2 天且買超量 ≥ 成交量 1.5%、雙進場型態（突破 10 日高／20 日收盤高且量比 ≥ 1.3x 且收盤位置 ≥ 70%，或回測 20MA 3.5% 以內）；排序權重：營收 YoY 2.0 + 60 日報酬 1.0 + 外資 1.0 + 投信 1.0。請透過樣本外回測評估是否值得整合進 NEXUS-Swing（或作為加權因子／篩選條件），不盲目硬套。
    - **舊版雙軌飆股雷達（`scan_surge_radar`）**：蓄勢起漲軌（漲幅 2.5%～7.5%，4 檔）＋強勢漲停延續軌（漲幅 ≥ 7.5%）；量比 ≥ 1.4x、收盤位置 ≥ 72%、法人買超佔比 ≥ 1%、營收 YoY ≥ 0%、排除處置股。前端 `選股 → 全市場` 已預留 `dashboard.scan.surge[]` 雙軌卡片（欄位相容 `code`, `name`, `track` (`"pre_ignition"`/`"limit_up"`), `ret1`, `vol_ratio`, `score`, `close`, `cats`/`cluster`），若回測有效且引擎產出此欄位，前端將自動顯示。
    - **盤中當沖模擬即時監控**：使用者希望當沖模擬觀察更即時（例如縮短盤中 publish 節奏，或在盤中快照提供當沖 ORB 候選清單／觸發狀態）。目前前端在有設定 `nexusWorker` 時已支援 5 秒即時報價輪詢，請評估雲端排程與 `dashboard` 欄位可行的強化方案。
+3. **使用者補充 — 評估接入 FinMind 免費版補強籌碼面**：
+   - 雖然免費版抓不到單一券商分點，但 FinMind 免費額度（舊專案 `backend/quant/finmind_client.py` 已有範例）提供 **融資融券餘額** 與 **每週集保千張大戶持股分散（`TaiwanStockHoldingSharesPer`）**。請評估是否適合在盤後補入 `dashboard.chips[code]`（例如 `margin: { buy, sell, balance, short_balance }`、`whale: { pct_400, pct_1000, diff_1000 }`），補齊後我再於「籌碼」分頁呈現。
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Antigravity：補記 FinMind 免費版籌碼補強（融資融券＋千張大戶持股）需求至 `HANDOFF.md`（分支 `ui/galaxy-v2`）。
 - 2026-12-26 Antigravity：完成 3D 銀河多星系重製、系統字體升級、Claude 5 項待辦與當沖即時輪詢（分支 `ui/galaxy-v2`，52 passed），移交 Claude 評估舊版選股／飆股雷達回測與盤中當沖監控。
 - 2026-12-26 Claude：併入改版並實測；補上法人、基本面、興櫃、追蹤清單與關係圖資料；列出介面待辦，輪到 Antigravity。
 - 2026-12-26 Antigravity：完成前端質感改版、3D 星系模型、完整證券級 K 線／指標與 `scan` 介面（分支 `ui/galaxy-redesign`），已補進度並移交 Claude。
