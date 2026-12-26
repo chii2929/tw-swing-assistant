@@ -4,6 +4,9 @@ Display only. Nothing here feeds scoring or trading; universe.EDGES remains the 
 """
 from __future__ import annotations
 
+import csv
+import io
+
 from datetime import datetime
 
 from . import feeds, universe as U
@@ -63,7 +66,14 @@ def _roc(s: str) -> str:
 def institutional() -> dict[str, dict[str, int]]:
     """Net buying in lots of 1,000 shares."""
     lots = lambda *v: dict(zip(("foreign", "trust", "dealer", "total"), (round(_num(x) / 1000) for x in v)))
-    j = feeds.requests.get("https://www.twse.com.tw/rwd/zh/fund/T86", headers=feeds.UA, timeout=30, params={"response": "json", "selectType": "ALLBUT0999"}).json()
+    for path in ("rwd/zh/fund/T86", "fund/T86"):      # the site sometimes answers one of the two with a security page
+        try:
+            j = feeds.requests.get("https://www.twse.com.tw/" + path, headers=feeds.UA, timeout=30, params={"response": "json", "selectType": "ALLBUT0999"}).json()
+            break
+        except ValueError:
+            continue
+    else:
+        raise RuntimeError("證交所法人資料暫時無法讀取")
     at = {k: j["fields"].index(k) for k in ("外陸資買賣超股數(不含外資自營商)", "外資自營商買賣超股數", "投信買賣超股數", "自營商買賣超股數", "三大法人買賣超股數")}
     out = {}
     for r in j["data"]:
@@ -72,6 +82,39 @@ def institutional() -> dict[str, dict[str, int]]:
     for x in _open_data(TPEX + "tpex_3insti_daily_trading"):
         out[x["SecuritiesCompanyCode"]] = lots(x["ForeignInvestorsInclude MainlandAreaInvestors-Difference"], x["SecuritiesInvestmentTrustCompanies-Difference"],
                                                x["Dealers-Difference"], x["TotalDifference"])
+    return out
+
+
+def margin() -> dict[str, dict[str, int]]:
+    """Margin and short balances in lots, with the change from the previous day."""
+    out = {}
+    for url, code, keys in ((TWSE + "exchangeReport/MI_MARGN", "股票代號", ("融資今日餘額", "融資前日餘額", "融券今日餘額", "融券前日餘額")),
+                            (TPEX + "tpex_mainboard_margin_balance", "SecuritiesCompanyCode",
+                             ("MarginPurchaseBalance", "MarginPurchaseBalancePreviousDay", "ShortSaleBalance", "ShortSaleBalancePreviousDay"))):
+        for x in _open_data(url):
+            m, m0, s, s0 = (int(_num(x[k])) for k in keys)
+            out[x[code].strip()] = {"balance": m, "change": m - m0, "short_balance": s, "short_change": s - s0}
+    return out
+
+
+def whale(old: dict[str, dict] | None = None) -> dict[str, dict]:
+    """Weekly share of stock held by accounts above 400 and 1,000 lots (central depository). `diff_1000` is against the week before."""
+    r = feeds.requests.get("https://opendata.tdcc.com.tw/getOD.ashx", headers=feeds.UA, timeout=60, params={"id": "1-5"})
+    r.raise_for_status()
+    out: dict[str, dict] = {}
+    for x in csv.DictReader(io.StringIO(r.content.decode("utf-8-sig"))):
+        lvl, code = int(x["持股分級"]), x["證券代號"].strip()
+        if 12 <= lvl <= 15:                          # 15 = more than 1,000 lots; 16 and 17 are adjustments and the total
+            w = out.setdefault(code, {"date": x["資料日期"].strip(), "pct_400": 0.0, "pct_1000": 0.0, "diff_1000": None})
+            pct = _num(x["占集保庫存數比例%"]) / 100
+            w["pct_400"] = round(w["pct_400"] + pct, 4)
+            if lvl == 15:
+                w["pct_1000"] = round(pct, 4)
+    if len(out) < 500:
+        raise RuntimeError("集保股權分散資料不完整")
+    for c, w in out.items():
+        if o := (old or {}).get(c):
+            w["diff_1000"] = o["diff_1000"] if o["date"] == w["date"] else round(w["pct_1000"] - o["pct_1000"], 4)
     return out
 
 

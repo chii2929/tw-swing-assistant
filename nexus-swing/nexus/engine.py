@@ -316,6 +316,8 @@ class Engine:
             except Exception as e:
                 self.log("錯誤", f"個股資料「{key}」更新失敗（{type(e).__name__}），沿用前次")
         part("chips", I.institutional)
+        part("margin", I.margin)
+        part("whale", lambda: I.whale(self.info.get("whale")))
         part("emerging", I.emerging)
         part("listed", lambda: {c: [x["name"], x["industry"]] for c, x in feeds.listing().items()})
         closes = {c: float(d["raw_close"].iloc[-1]) for c, d in getattr(self, "hist", {}).items() if len(d)}
@@ -639,6 +641,25 @@ class Engine:
                 b["day"]["dt"] += 1
                 return
 
+    def day_watch(self) -> list[dict]:
+        """What the intraday rules see right now, one row per candidate, so the app can show why nothing was bought."""
+        with self.using("daytrade"):
+            b = self.book
+        d, now = self.cfg["daytrade"], hm(self.clock())
+        meta, rows = {p["code"]: p for p in self.state["plan"].get("rank", [])}, []
+        slot = self.clock()
+        cur = f"{slot.hour:02d}:{slot.minute // 5 * 5:02d}"
+        for c in self.day_candidates():
+            q = self.q.get(c)
+            done = [x for x in self.bars.get(c, []) if x["d"] == self.today and x["t"] < cur]
+            s = S.orb_state(done, q["prev"], meta[c]["avg_volume"], d) if q else None
+            status = ("持有中" if c in b["positions"] else "今日已停損" if b["stopped_out"].get(c) == self.today else "等待開盤資料" if not s else
+                      "建立開盤區間" if not s["ready"] else "已過進場時間" if now > d["last_entry"] else "未突破" if s["last"] <= s["range_high"] else
+                      "突破但低於均價線" if s["last"] <= s["vwap"] else "突破但量不足" if s["pace"] < d["volume_pace"] else "突破成立")
+            rows.append({"code": c, "name": meta[c]["name"], "status": status, "need_pace": d["volume_pace"],
+                         **({k: round(s[k], 2) for k in ("range_high", "range_low", "vwap", "pace")} | {"bar": s["t"]} if s else {})})
+        return rows
+
     # ---- phases ----
     def close_day(self, day: str, bars: dict[str, float], bench: float | None) -> None:
         b = self.book
@@ -916,9 +937,9 @@ class Engine:
         need = {*U.CODES, *self.extra_codes()}
         board = {c: q for c, q in self.info.get("emerging", {}).items() if c in need}
         return {
-            "chips": {c: {"institutional": x, "top_buy": [], "top_sell": []} for c, x in self.info.get("chips", {}).items() if c in need},
+            "chips": {c: {"institutional": x, "margin": self.info.get("margin", {}).get(c), "whale": self.info.get("whale", {}).get(c), "top_buy": [], "top_sell": []} for c, x in self.info.get("chips", {}).items() if c in need},
             "fundamentals": {c: x for c, x in self.info.get("fundamentals", {}).items() if c in need}, "info_at": self.info.get("at"),
-            "watchlist": self.state.get("watch_rows", []), "graph": I.graph(self.state.get("watch_rows", [])),
+            "daytrade_watch": self.day_watch(), "watchlist": self.state.get("watch_rows", []), "graph": I.graph(self.state.get("watch_rows", [])),
             "updated": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "mode": self.mode, "broker": self.broker.label, "feed": self.quotes.status,
             "paused": self.state["paused"], "stopped": self.state["stopped"], "blocked": self.blocked(), "accounts": acc, "positions": [p for p in pos if p["kind"] != "scan"],
             "trades": self.both("trades")[:200], "fills": self.both("fills")[:200], "gate": self.gate(), "diary": self.state["diary"][:60], "ai_usage": self.state.get("ai_usage"),

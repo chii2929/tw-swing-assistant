@@ -54,10 +54,12 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## Claude 的進度
 
-- 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（已併入 `ui/galaxy-redesign`，未合併到 `main`）
+- 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（已併入 `ui/galaxy-v2`，未合併到 `main`）
+- **進行中**：舊版 10 關選股與飆股雷達的回測（下載歷史法人與營收中）。先不要動 `nexus/`。
 - 已完成：全市場掃描、分類與熱度、全市場觀察帳戶、休市日不傳 Telegram；三大法人、本益比／淨值比／EPS／月營收、興櫃行情、ETF 與興櫃 K 線、私人追蹤清單（`/watch`）、星系圖的新分類與關係。
 - 用真實資料開過新介面（手機尺寸），沒有程式錯誤，籌碼與基本面已能顯示。
-- 下一步：等使用者決定是否合併；Antigravity 有新的欄位需求再補。
+- 本輪新增：融資融券（`chips.margin`）、大戶持股（`chips.whale`）、當沖候選即時狀態（`daytrade_watch`）、盤中發布由 180 秒縮為 90 秒。
+- 下一步：完成回測、寫進 `ANALYSIS.md`，再把介面待辦交回 Antigravity。
 
 ## 給對方的問題
 

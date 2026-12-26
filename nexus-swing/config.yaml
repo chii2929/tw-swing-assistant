@@ -56,7 +56,7 @@ daytrade:
 
 feeds:
   poll_seconds: 20
-  publish_seconds: 180
+  publish_seconds: 90         # App 每 90 秒讀一次
   max_age_daytrade: 90        # 報價超過 90 秒不得開當沖倉
   max_age_swing: 1500         # 波段開倉可接受的最大延遲 (秒)
   history_range: "5y"

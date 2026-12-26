@@ -53,7 +53,7 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
 | `daily` | `{代號: 同上格式}`，最近 40 日。與 `k_` 依日期合併，以 `daily` 為準 |
 | `intraday` | `{代號: [{d,t,o,h,l,c,v}]}`，當日 5 分 K |
 | `scan` | 全市場掃描結果 `{asof, rows[]}`，約 600 檔，欄位同 `scan.picks[]`，可依 `cats`、`group` 篩選；入選與持有的股票另有 `k_` 與 `daily` |
-| `info` | 全部上市櫃的 `chips`（格式為 `{代號:{foreign,trust,dealer,total}}`）、`fundamentals`、`listed{代號:[名稱,產業代碼]}`、`emerging`（興櫃行情）。約 0.5 MB，需要核心池以外的股票時再載入 |
+| `info` | 全部上市櫃的 `chips`（格式為 `{代號:{foreign,trust,dealer,total}}`）、`margin`、`whale`（格式同上，直接以代號為鍵）、`fundamentals`、`listed{代號:[名稱,產業代碼]}`、`emerging`（興櫃行情）。約 0.5 MB，需要核心池以外的股票時再載入 |
 | `backtest` | `swing`、`daytrade` 回測結果 |
 
 `dashboard` 欄位：
@@ -70,6 +70,9 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
   `hot[{name,n,ret5,ret20,flow,heat,top[{code,name,ret20}]}]` 熱門分類、`groups[]` 電子／軟體資訊／金融／生技醫療／傳產其他（同 `hot` 格式）、
   `picks[{code,name,cluster,cats,group,score,close,limit,stop,ret5,ret20,veto}]`
 - `chips{代號}`：`institutional{foreign,trust,dealer,total}`（張，每日盤後）；`top_buy`、`top_sell` 目前永遠是空陣列，券商分點沒有可用的官方來源
+  - `margin{balance,change,short_balance,short_change}`：融資餘額、比前一日增減、融券餘額、比前一日增減（張，每日），可能為 null
+  - `whale{date,pct_400,pct_1000,diff_1000}`：400 張以上、1,000 張以上大戶持股比例（小數，每週），`diff_1000` 為比前一週增減，第一週為 null；整個欄位可能為 null
+- `daytrade_watch[]`：當沖候選的即時狀態，`code name status need_pace`，有資料時另有 `bar range_high range_low vwap pace`。`status` 是可直接顯示的中文（等待開盤資料、建立開盤區間、未突破、突破但低於均價線、突破但量不足、突破成立、持有中、今日已停損、已過進場時間）
 - `fundamentals{代號}`：`pe pb eps rev_yoy rev_month target`；虧損公司的 `pe`、`eps` 為 null，`eps` 為近四季（收盤價 ÷ 本益比），`target` 永遠是 null（沒有來源）
 - `watchlist[]`：使用者用 Telegram `/watch` 設定，只顯示、不交易。`code name market(上市櫃|興櫃|ETF) cats ret5 ret20 score restricted`（可為 null）。這是私人資料，不得寫進 repo
 - `graph`：`clusters{分類:{代號:名稱}}`、`links[{from,to,kind,note}]`（`kind`：供應、集團、合作、同業、追蹤、成分），要併入 `network.js` 的核心池一起畫。只收有公開來源的關係，不影響策略

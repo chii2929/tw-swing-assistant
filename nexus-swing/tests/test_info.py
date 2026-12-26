@@ -11,6 +11,8 @@ from test_engine import eng  # noqa: F401
 @pytest.fixture
 def ready(eng, monkeypatch):
     monkeypatch.setattr(I, "institutional", lambda: {"2330": {"foreign": 5, "trust": 1, "dealer": -1, "total": 5}, "9999": {}})
+    monkeypatch.setattr(I, "margin", lambda: {"2330": {"balance": 9, "change": 1, "short_balance": 2, "short_change": 0}})
+    monkeypatch.setattr(I, "whale", lambda old: {"2330": {"date": "20261225", "pct_400": .8, "pct_1000": .7, "diff_1000": None}})
     monkeypatch.setattr(I, "fundamentals", lambda closes: {"2330": {"pe": 20.0}})
     monkeypatch.setattr(I, "emerging", lambda: {"7000": dict(code="7000", name="興櫃甲", price=50, prev=40, open=None, high=51, low=39, volume=1, asks=[], bids=[], date="2026-12-24", ts=1, source="興櫃")})
     monkeypatch.setattr(feeds, "listing", lambda: {"6000": {"name": "上櫃乙", "industry": "30", "value": 1e8}})
@@ -29,6 +31,7 @@ def test_watchlist_is_shown_but_never_traded(ready):
     assert "7000" not in e.watch() and "6000" in e.watch() and store.read("k_7000", None)
     assert not {"6000", "7000"} & {p["code"] for p in e.state["plan"]["rank"]}
     assert d["graph"]["clusters"]["資訊服務"] == {"6000": "上櫃乙"}
+    assert d["chips"]["2330"]["margin"]["change"] == 1 and d["chips"]["2330"]["whale"]["pct_1000"] == .7
     assert set(d["chips"]) == {"2330"} and json.dumps(d)
     e.bot.queue = ["/unwatch 6000 7000 00685L"]; e.commands()
     assert e.state["watch"] == [] and e.dashboard()["watchlist"] == []
@@ -53,3 +56,33 @@ def test_command_arguments_survive(monkeypatch):
     b = Bot(); b.token, b.chat = "1:x", "7"
     monkeypatch.setattr(b, "_call", lambda *a, **k: {"result": [{"update_id": 1, "message": {"chat": {"id": 7}, "text": "/Watch@mybot 00685L 2330"}}]})
     assert b.commands(0) == (["/watch 00685L 2330"], 2)
+
+
+def test_weekly_whale_share_and_change(monkeypatch):
+    head = "資料日期,證券代號,持股分級,人數,股數,占集保庫存數比例%\n"
+    def reply(day, big):
+        rows = "".join(f"{day},{1000 + i}  ,{l},1,1,{p}\n" for i in range(600) for l, p in ((11, 9), (12, 2.5), (15, big), (16, 0), (17, 100)))
+        return type("R", (), {"content": ("\ufeff" + head + rows).encode(), "raise_for_status": lambda s: None})()
+    monkeypatch.setattr(feeds.requests, "get", lambda *a, **k: reply("20261218", 40))
+    a = I.whale({})
+    assert a["1000"] == {"date": "20261218", "pct_400": .425, "pct_1000": .4, "diff_1000": None}
+    monkeypatch.setattr(feeds.requests, "get", lambda *a, **k: reply("20261225", 41.5))
+    b = I.whale(a)
+    assert b["1000"]["diff_1000"] == .015 and I.whale(b)["1000"]["diff_1000"] == .015      # same week read twice
+
+
+def test_daytrade_watch_explains_each_candidate(eng):
+    e = eng
+    c = e.day_candidates()[0]
+    meta = next(p for p in e.state["plan"]["rank"] if p["code"] == c)
+    e.clock.set("09:30")
+    bar = lambda t, hi, cl, v: {"d": e.today, "t": t, "o": 100, "h": hi, "l": 99, "c": cl, "v": v}
+    e.q[c] = {"code": c, "prev": 100, "price": 100, "date": e.today}
+    first = [bar(t, 101, 100, 10) for t in ("09:00", "09:05", "09:10")]
+    row = lambda: next(r for r in e.day_watch() if r["code"] == c)
+    e.bars[c] = []; assert row()["status"] == "等待開盤資料"
+    e.bars[c] = first[:2]; assert row()["status"] == "建立開盤區間"
+    e.bars[c] = [*first, bar("09:15", 101, 100.5, 10)]; assert row()["status"] == "未突破" and row()["range_high"] == 101
+    e.bars[c] = [*first, bar("09:15", 103, 102, 10)]; assert row()["status"] == "突破但量不足"
+    e.bars[c] = [*first, bar("09:15", 103, 102.9, meta["avg_volume"])]; assert row()["status"] == "突破成立"
+    e.clock.set("12:00"); assert row()["status"] == "已過進場時間"
