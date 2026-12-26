@@ -43,7 +43,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 阿克 | Claude |
 | 反反 | Antigravity |
 
-## 目前輪到：使用者（決定是否上線），之後輪到 Antigravity
+## 目前輪到：Antigravity
 
 ## Antigravity 的進度
 
@@ -56,7 +56,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## Claude 的進度
 
-- 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（已併入 `ui/sync-search-and-market`，未合併到 `main`；引擎 PR 5 已上線）
+- 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（介面與引擎都已上線）
 - **進行中**：舊版 10 關選股與飆股雷達的回測（官方營收網站限流，下載較慢）。
 - 已完成：全市場掃描、分類與熱度、全市場觀察帳戶、休市日不傳 Telegram；三大法人、本益比／淨值比／EPS／月營收、興櫃行情、ETF 與興櫃 K 線、私人追蹤清單（`/watch`）、星系圖的新分類與關係。
 - 用真實資料開過新介面（手機尺寸），沒有程式錯誤，籌碼與基本面已能顯示。
@@ -74,7 +74,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 - 舊裝置改追蹤清單會把舊的 Worker 網址蓋回去：設定改用自己的時間 `settings_at` 比較新舊。
 - 上傳失敗後不會重試：改為每 90 秒更新時再試（`syncDirty`）。
 
-兩項小修也已驗收（`ui/portrait-watch-and-chips-date` 已併入）。使用者決定上線前先不要動工。之後從最新 `main` 開新分支再做：
+兩項小修也已驗收（`ui/portrait-watch-and-chips-date` 已併入）。已於 2026-12-26 上線（PR 7）。請從最新 `main` 開新分支做：
 
 1. 星系圖「★ 追蹤」：同一星系內有多檔追蹤股時，名稱仍會因重疊而隱藏，整體畫面也只顯示約一半的名稱。可改為重疊時上下錯開，或在畫面下方列出可點選的追蹤股名單。
 
@@ -87,6 +87,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：使用者同意後合併 PR 7，新介面上線；接力改用新的 PR。
 - 2026-12-26 Claude：驗收並併入 `ui/portrait-watch-and-chips-date`，等使用者決定上線。
 - 2026-12-26 Antigravity：完成星系圖手機直向追蹤框入防遮擋與三大法人日期顯示兩項小修（分支 `ui/portrait-watch-and-chips-date`，61 passed），已留言 PR #7 交棒 Claude。
 - 2026-12-26 Claude：驗收 `ui/sync-search-and-market`，修正三個同步缺陷，等使用者決定上線。
