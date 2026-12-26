@@ -1,4 +1,4 @@
-"""Market data. Real-time chain: Fugle (key) -> TWSE MIS (official, ~5s) -> Yahoo (delayed).
+"""Market data. Real-time chain: TWSE MIS (official, ~5s) -> Fugle (key, backup) -> Yahoo (delayed).
 
 Every quote carries its exchange timestamp so callers can refuse stale data.
 """
@@ -112,16 +112,17 @@ class Quotes:
     def get(self, codes: list[str], priority: list[str] = ()) -> dict[str, dict]:
         out: dict[str, dict] = {}
         errors = []
-        if self.fugle_key and priority:
-            try:
-                out |= self.fugle(list(priority))
-            except Exception as e:
-                errors.append(f"Fugle {type(e).__name__}")
-        rest = [c for c in codes if c not in out]
         try:
-            out |= self.mis(rest)
+            out |= self.mis(list(codes))
         except Exception as e:
             errors.append(f"MIS {type(e).__name__}")
+        # The Fugle key is shared with the owner's other app (60 requests a minute in all), so it is only a backup here.
+        lack = [c for c in priority if c not in out]
+        if self.fugle_key and lack:
+            try:
+                out |= self.fugle(lack)
+            except Exception as e:
+                errors.append(f"Fugle {type(e).__name__}")
         rest = [c for c in codes if c not in out]
         if len(rest) > len(codes) // 2:
             out |= self.yahoo(rest)
@@ -133,8 +134,10 @@ class Quotes:
         return out
 
 
-def _pool(items, fn, workers: int = 6):
+def _pool(items, fn, workers: int = 6, deadline: float | None = None):
     def safe(x):
+        if deadline and time.time() > deadline:
+            return x, None
         try:
             return x, fn(x)
         except Exception:
@@ -195,9 +198,9 @@ def daily_frame(res: dict) -> pd.DataFrame:
     return df.drop(columns="adj")
 
 
-def history(codes: list[str], rng: str) -> dict[str, pd.DataFrame]:
+def history(codes: list[str], rng: str, deadline: float | None = None) -> dict[str, pd.DataFrame]:
     out = {}
-    for c, res in _pool(codes, lambda c: yahoo_chart(c, rng, "1d")):
+    for c, res in _pool(codes, lambda c: yahoo_chart(c, rng, "1d"), deadline=deadline):
         if res:
             out[c] = daily_frame(res)
     return out
@@ -212,3 +215,53 @@ def institutional() -> dict[str, int]:
         return {r[0].strip(): int(_num(r[k])) for r in j["data"]}
     except Exception:
         return {}
+
+
+TWSE, TPEX = "https://openapi.twse.com.tw/v1/", "https://www.tpex.org.tw/openapi/v1/"
+
+
+def _open_data(url: str) -> list[dict]:
+    r = requests.get(url, headers=UA, timeout=40)
+    r.raise_for_status()
+    return r.json()
+
+
+def listing() -> dict[str, dict]:
+    """Every listed (TWSE) and OTC (TPEx) common stock: name, official industry code, last day's traded value."""
+    out = {}
+    for ref, day, c, n, i, qc, amt, suf in (
+            ("opendata/t187ap03_L", "exchangeReport/STOCK_DAY_ALL", "公司代號", "公司簡稱", "產業別", "Code", "TradeValue", ".TW"),
+            ("mopsfin_t187ap03_O", "tpex_mainboard_quotes", "SecuritiesCompanyCode", "CompanyAbbreviation", "SecuritiesIndustryCode",
+             "SecuritiesCompanyCode", "TransactionAmount", ".TWO")):
+        base = TWSE if suf == ".TW" else TPEX
+        value = {x[qc]: _num(x[amt]) for x in _open_data(base + day)}
+        rows = {x[c]: {"name": x[n].strip().rstrip("*"), "industry": x[i], "value": value[x[c]]} for x in _open_data(base + ref)
+                if len(x[c]) == 4 and x[c] in value}
+        if len(rows) < 500:
+            raise RuntimeError("上市櫃清單不完整")
+        _suffix.update({k: suf for k in rows})
+        out |= rows
+    return out
+
+
+def restricted(today: str) -> dict[str, str]:
+    """Stocks under disposition or altered trading. Raises on failure: without this list nothing new may be bought."""
+    roc = lambda s: f"{int(s[:-4]) + 1911}-{s[-4:-2]}-{s[-2:]}"
+    out = {}
+    for url, code, sep in ((TWSE + "announcement/punish", "Code", "～"), (TPEX + "tpex_disposal_information", "SecuritiesCompanyCode", "~")):
+        for x in _open_data(url):
+            span = [roc(d.replace("/", "").strip()) for d in x["DispositionPeriod"].split(sep) if d.strip()]
+            if span and span[-1] >= today:
+                out[x[code]] = "處置股票"
+    out |= {x["Code"]: "變更交易方法" for x in _open_data(TWSE + "exchangeReport/TWT85U")}
+    return out | {x["SecuritiesCompanyCode"]: "變更交易方法" for x in _open_data(TPEX + "tpex_cmode")}
+
+
+def holidays() -> dict[str, str]:
+    """Weekday market closures announced by TWSE. The list also names first/last trading days, which are open."""
+    out = {}
+    for x in _open_data(TWSE + "holidaySchedule/holidaySchedule"):
+        d, name = x["Date"], x["Name"]
+        if "無交易" in name or "交易日" not in name:
+            out[f"{int(d[:-4]) + 1911}-{d[-4:-2]}-{d[-2:]}"] = name
+    return out

@@ -15,6 +15,10 @@ class Bot:
         """Public bot id (the part before the colon), not a secret."""
         return self.token.partition(":")[0]
 
+    def username(self) -> str | None:
+        """Public @name, so the app can open this chat with a command filled in."""
+        return (self._call("getMe").get("result") or {}).get("username")
+
     @property
     def ready(self) -> bool:
         return bool(self.token and self.chat)
@@ -37,7 +41,7 @@ class Bot:
         return ok
 
     def commands(self, offset: int) -> tuple[list[str], int]:
-        """New commands from the owner's chat only."""
+        """New commands (with their arguments) from the owner's chat only."""
         if not self.ready:
             return [], offset
         out = []
@@ -45,5 +49,6 @@ class Bot:
             offset = max(offset, u["update_id"] + 1)
             m = u.get("message") or {}
             if str((m.get("chat") or {}).get("id")) == self.chat and str(m.get("text", "")).startswith("/"):
-                out.append(m["text"].split()[0].split("@")[0].lower())
+                head, *args = m["text"].split()
+                out.append(" ".join([head.split("@")[0].lower(), *args]))
         return out, offset

@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
 from . import universe as U
@@ -28,10 +29,10 @@ class Panel:
                        ("open", "high", "low", "close", "volume", "index", "anchors")))
 
 
-def make_panel(bars: dict[str, pd.DataFrame]) -> Panel:
+def make_panel(bars: dict[str, pd.DataFrame], codes: list[str] | None = None) -> Panel:
     idx = bars[U.INDEX]["close"]
     dates = idx.index
-    codes = [c for c in U.CODES if c in bars]
+    codes = [c for c in codes or U.CODES if c in bars]
     f = {k: pd.DataFrame({c: bars[c][k] for c in codes}).reindex(dates) for k in ("open", "high", "low", "close", "volume")}
     anc = pd.DataFrame({a: bars[a]["close"] for a in U.ANCHORS if a in bars})
     anc = anc.reindex(anc.index.union(dates)).ffill().reindex(dates) if len(anc.columns) else pd.DataFrame(index=dates)
@@ -72,6 +73,20 @@ def setups(p: Panel, f: dict, s: dict) -> pd.DataFrame:
     """Boolean eligibility: liquid and in an uptrend."""
     c = p.close
     return (c > f["ma60"]) & (f["ma20"] > f["ma60"]) & (f["turnover"] >= s["min_turnover"]) & (c >= s["min_price"])
+
+
+def scan_factors(p: Panel, sc: dict) -> dict[str, pd.DataFrame]:
+    """Full-market rule: half-year momentum (skipping the last week) combined with low volatility."""
+    c, h, l = p.close, p.high, p.low
+    turnover = (c * p.volume).rolling(60, min_periods=40).mean()
+    ok = (turnover >= sc["min_turnover"]) & (c >= sc["min_price"])
+    rank = lambda x: x.where(ok).rank(axis=1, pct=True) * 100
+    score = rank(rank(c.shift(5) / c.shift(126)) + rank(-c.pct_change(fill_method=None).rolling(60).std()))
+    ma20, ma60, prev = c.rolling(20).mean(), c.rolling(60).mean(), c.shift(1)
+    tr = np.fmax(np.fmax((h - l).to_numpy(), (h - prev).abs().to_numpy()), (l - prev).abs().to_numpy())
+    atr = pd.DataFrame(tr, c.index, c.columns).where(c.notna()).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    return dict(score=score.where(ok, 0), atr=atr, ma60=ma60, turnover=turnover, ok=ok,
+                setup=ok & (c > ma60) & (ma20 > ma60) & (score > 0))
 
 
 def regime(index: pd.Series) -> pd.Series:
@@ -123,21 +138,30 @@ def size(equity: float, cash: float, price: float, cfg: dict) -> int:
 
 # ---- day trade: opening range breakout, long only ----
 
+def orb_state(bars: list[dict], prev_close: float, avg_volume: float, d: dict) -> dict | None:
+    """Where a day-trade candidate stands against the opening-range rule, for display and for `orb_signal`."""
+    n = d["opening_range_min"] // 5
+    if not bars or prev_close <= 0 or avg_volume <= 0:
+        return None
+    last, vol = bars[-1], sum(b["v"] for b in bars)
+    # Taiwan volume is front-loaded: roughly 25% in the first 20 min, then linear.
+    expected = avg_volume * min(1.0, 0.15 + 0.85 * len(bars) / 54)
+    return {"t": last["t"], "last": last["c"], "range_high": max(b["h"] for b in bars[:n]), "range_low": min(b["l"] for b in bars[:n]), "ready": len(bars) > n,
+            "vwap": sum((b["h"] + b["l"] + b["c"]) / 3 * b["v"] for b in bars) / vol if vol else last["c"], "pace": vol / expected}
+
+
 def orb_signal(bars: list[dict], prev_close: float, avg_volume: float, d: dict) -> dict | None:
     """Evaluate the last completed 5m bar of today's `bars`. avg_volume = 20d mean daily shares."""
     n = d["opening_range_min"] // 5
-    if len(bars) <= n or prev_close <= 0 or avg_volume <= 0:
+    s = orb_state(bars, prev_close, avg_volume, d)
+    if not s or not s["ready"]:
         return None
     last = bars[-1]
     if last["t"] > d["last_entry"]:
         return None
-    hi, lo = max(b["h"] for b in bars[:n]), min(b["l"] for b in bars[:n])
-    vol = sum(b["v"] for b in bars)
-    vwap = sum((b["h"] + b["l"] + b["c"]) / 3 * b["v"] for b in bars) / vol if vol else last["c"]
-    # Taiwan volume is front-loaded: roughly 25% in the first 20 min, then linear.
-    expected = avg_volume * min(1.0, 0.15 + 0.85 * len(bars) / 54)
+    hi, lo, vwap = s["range_high"], s["range_low"], s["vwap"]
     first_break = last["c"] > hi and all(b["c"] <= hi for b in bars[n:-1])
-    if not (first_break and last["c"] > vwap and vol >= d["volume_pace"] * expected):
+    if not (first_break and last["c"] > vwap and s["pace"] >= d["volume_pace"]):
         return None
     if not 0 <= last["c"] / prev_close - 1 <= 0.07 or bars[0]["o"] / prev_close - 1 > d["max_gap"]:
         return None

@@ -2,7 +2,7 @@
 from nexus.engine import Engine
 
 TOP = {"updated", "mode", "broker", "feed", "paused", "stopped", "blocked", "accounts", "positions", "trades", "fills", "plan", "rank", "quotes",
-       "news", "journal", "diary", "gate", "risk", "params", "ai_usage"}
+       "news", "journal", "diary", "gate", "risk", "params", "ai_usage", "scan", "chips", "fundamentals", "info_at", "watchlist", "graph", "daytrade_watch", "index_night", "bot", "watch_at", "sync"}
 ACCOUNT = {"equity", "initial", "cash", "unsettled", "exposure", "drawdown", "today", "stats", "curve"}
 
 
@@ -11,6 +11,14 @@ def test_dashboard_fields(cfg):
     assert TOP <= set(d)
     for a in ("swing", "daytrade"):
         assert ACCOUNT <= set(d["accounts"][a]) and {"n", "win_rate", "pnl", "pf"} <= set(d["accounts"][a]["stats"])
+
+
+def test_scan_sleeve_stays_out_of_main_lists(cfg):
+    e = Engine(cfg)
+    e.state["books"]["paper_scan"]["trades"] = [{"code": "9999", "name": "x", "kind": "scan", "out": "2026-12-24 09:05:00", "pnl": 1, "ret": 0.1}]
+    d = e.dashboard()
+    assert set(d["accounts"]) == {"swing", "daytrade"} and not d["trades"]      # the app has no label for kind "scan" there
+    assert {"account", "positions", "trades", "fills"} <= set(d["scan"]) and ACCOUNT <= set(d["scan"]["account"]) and len(d["scan"]["trades"]) == 1
 
 
 def test_offline_shell_lists_every_app_file():

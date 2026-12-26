@@ -8,7 +8,7 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
 | `nexus/`、`config.yaml`、`tests/`、`nexus-autopilot.yml`、`ANALYSIS.md` | Claude |
 | 本檔的「資料格式」 | 改之前兩邊都要同意，並同時更新 `tests/test_contract.py` |
 
-需要對方範圍內的改動時，開 issue 或 PR 說明，不要直接改。
+需要對方範圍內的改動時，寫進根目錄的 `HANDOFF.md`，不要直接改。每次開工前先讀它，收工前更新。
 
 ## 流程
 
@@ -52,6 +52,10 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
 | `k_<代號>` | 約 5 年日 K：`d` 日期、`o h l c` 價格、`v` 成交股數，皆為等長陣列。每月重寫一次 |
 | `daily` | `{代號: 同上格式}`，最近 40 日。與 `k_` 依日期合併，以 `daily` 為準 |
 | `intraday` | `{代號: [{d,t,o,h,l,c,v}]}`，當日 5 分 K |
+| `scan` | 全市場掃描結果 `{asof, rows[]}`，約 600 檔，欄位同 `scan.picks[]`，可依 `cats`、`group` 篩選；入選與持有的股票另有 `k_` 與 `daily` |
+| （gist）`nexus-sync.enc` | 手機寫、引擎只讀。內容是 base64，解開後與其他 `.enc` 同格式（`NX1`＋salt 16＋nonce 12＋密文，gzip JSON，AAD 為 `NX1`），金鑰也用同一組。JSON：`{kind:"nexus-sync", v:1, at:毫秒, watch:{代號:{on:bool,at:毫秒}}, settings:{…}}`。引擎只採用 `watch`，每檔以時間較新者為準；`settings` 只供手機之間同步 |
+| `names` | 搜尋用：`{代號:[名稱,分類,收盤價,漲跌幅]}`，包含上市櫃、ETF、興櫃，約 0.12 MB |
+| `info` | 全部上市櫃的 `chips`（格式為 `{代號:{foreign,trust,dealer,total}}`）、`margin`、`whale`（格式同上，直接以代號為鍵）、`fundamentals`、`listed{代號:[名稱,產業代碼]}`、`emerging`（興櫃行情）。約 0.5 MB，需要核心池以外的股票時再載入 |
 | `backtest` | `swing`、`daytrade` 回測結果 |
 
 `dashboard` 欄位：
@@ -63,5 +67,21 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
 - `fills[]`：`t side code name shares price kind why source`
 - `plan`：`asof regime index index_ret anchors impacts`、`picks[{code,name,cluster,score,limit,stop,veto,shares,amount}]`
 - `rank[]`：`code name cluster score factors limit stop`
-- `quotes{代號}`：`price prev open high low volume asks bids date ts source`（`asks`、`bids` 為 `[價格, 張數]`）
+- `quotes{代號}`：`name price prev open high low volume asks bids limit_up limit_down date ts source`；`limit_up`、`limit_down` 為 null 代表沒有漲跌幅限制（興櫃），不要自行用 10% 推算（槓桿 ETF 是 20%）（`asks`、`bids` 為 `[價格, 張數]`）
+- `scan`（全市場觀察帳戶，永遠是模擬；第一次掃描前只有帳戶欄位）：`asof made listed scored`、`account`（同 `accounts.swing`）、`positions[]` `trades[]` `fills[]`（同上，`kind` 為 `scan`）、
+  `hot[{name,n,ret5,ret20,flow,heat,top[{code,name,ret20}]}]` 熱門分類、`groups[]` 電子／軟體資訊／金融／生技醫療／傳產其他（同 `hot` 格式）、
+  `picks[{code,name,cluster,cats,group,score,close,limit,stop,ret5,ret20,veto}]`
+- `chips{代號}`：`institutional{foreign,trust,dealer,total}`（張，每日盤後）；`top_buy`、`top_sell` 目前永遠是空陣列，券商分點沒有可用的官方來源
+  - `margin{balance,change,short_balance,short_change}`：融資餘額、比前一日增減、融券餘額、比前一日增減（張，每日），可能為 null
+  - `whale{date,pct_400,pct_1000,diff_1000}`：400 張以上、1,000 張以上大戶持股比例（小數，每週），`diff_1000` 為比前一週增減，第一週為 null；整個欄位可能為 null
+- `daytrade_watch[]`：當沖候選的即時狀態，`code name status need_pace`，有資料時另有 `bar range_high range_low vwap pace`。`status` 是可直接顯示的中文（等待開盤資料、建立開盤區間、未突破、突破但低於均價線、突破但量不足、突破成立、持有中、今日已停損、已過進場時間）
+- `fundamentals{代號}`：`pe pb eps rev_yoy rev_month target`；虧損公司的 `pe`、`eps` 為 null，`eps` 為近四季（收盤價 ÷ 本益比），`target` 永遠是 null（沒有來源）
+- `watchlist[]`：使用者用 Telegram `/watch` 設定，只顯示、不交易。`code name market(上市櫃|興櫃|ETF) cats ret5 ret20 score restricted`（可為 null）。這是私人資料，不得寫進 repo
+- `graph`：`clusters{分類:{代號:名稱}}`、`links[{from,to,kind,note}]`（`kind`：供應、集團、合作、同業、追蹤、成分），要併入 `network.js` 的核心池一起畫。只收有公開來源的關係，不影響策略
+- `quotes.TWII`（加權指數，盤中即時）、`quotes.TXF`（台指期近月，`volume` 單位是口、只有每日收盤、`ts` 為 null）；K 線在 `k_TWII`、`k_TXF`。台指期換月沒有還原，換月日會有跳空
+- `index_night`：台指期當日早上結束的夜盤收盤價，可能為 null
+- `bot`：Telegram 機器人帳號名稱，可能為 null。`https://t.me/<bot>?start=watch_2330` 會打開對話，使用者按「開始」就加入追蹤；`unwatch_2330` 是移除；多檔用底線相連（總長 64 字元內）
+- `watch_at{代號:{on,at}}`：引擎目前採用的每檔最後一次異動（毫秒時間），手機用它和自己的紀錄比新舊
+- `sync`：`{at, error}`，引擎最近讀到的手機同步時間與錯誤訊息
+- `info_at`：以上盤後資料的更新時間
 - `news` `journal` `diary` `gate` `risk` `params` `ai_usage`

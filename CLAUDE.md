@@ -9,6 +9,10 @@
 | 設定 | `backend/config.yaml` | `nexus-swing/config.yaml` |
 | 排程 | `.github/workflows/daily.yml`（也負責發布兩個 App 的網頁） | `.github/workflows/nexus-autopilot.yml` |
 
+## NEXUS-Swing 交接（每次都要）
+
+與 Antigravity 共用同一個 repo。開工前先 `git fetch origin` 後讀最新的 `HANDOFF.md`（可能在對方未合併的分支上，讀法寫在該檔開頭）；收工前更新自己那一節並推上自己的分支。沒輪到自己時不動工。
+
 ## 動手前先讀（需要時才讀）
 
 - 改 NEXUS-Swing：`nexus-swing/AGENTS.md`（分工、資料格式、App 不能破壞的事）
