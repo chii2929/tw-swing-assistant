@@ -1,4 +1,4 @@
-"""Weekly export for the independent referee (its input spec v1): full history, append-only, sealed with age.
+"""Weekly export for the independent referee (its input spec v2): full history, append-only, sealed with age.
 
 Only the referee's public key is here, so nobody else can open the files, this program included. Plain text never
 touches the disk. The ledger is separate from the app's lists, which are trimmed.
@@ -12,7 +12,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-IDS = {"paper": "nexus-swing", "paper_scan": "nexus-scan"}      # never rename; new rules need a new id. Day trades are outside the spec.
+IDS = {"paper": "nexus-swing", "paper_scan": "nexus-scan", "paper_dt": "nexus-daytrade"}      # never rename; new rules need a new id
 
 
 def ledger(state: dict, key: str, book: dict, day: str) -> dict | None:

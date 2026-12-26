@@ -82,7 +82,8 @@ pip install -r requirements.txt pytest && python -m pytest -q
 ## 獨立裁判
 
 - 裁判在另一個 repo，由另外的人維護。這裡只負責交紀錄，不看也不改它的評分程式。
-- 每週五盤後（最晚週六中午前）把 `nexus-swing`、`nexus-scan` 兩個模擬帳戶的完整交易與每日淨值加密，由雲端引擎提交到 `main` 的 `judge-export/`。只有裁判的私鑰能解密，不用設定任何新的 Secret。
-- 當沖帳戶不在裁判的支援範圍，不匯出。
+- 每週五盤後（最晚週六中午前）把 `nexus-swing`、`nexus-scan`、`nexus-daytrade` 三個模擬帳戶的完整交易與每日淨值加密，由雲端引擎提交到 `main` 的 `judge-export/`。只有裁判的私鑰能解密，不用設定任何新的 Secret。
+- 當沖每週都要準時交，漏交會使那個帳戶整份紀錄無法評分（裁判只拿得到約 30 天的盤中資料）。
+- 模擬單的買進與賣出不會落在同一分鐘；實盤停損不受這條限制。
 - 紀錄只能往後加，不得修改。改了策略規則就要換新的 id，並增加 `config.yaml` 的 `judge.prior_trials`。
 - 每次策略檢討會自動把看過績效的組數加進 `trials`。

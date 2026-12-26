@@ -618,6 +618,8 @@ class Engine:
                 why = p["exit"]
             elif px <= p["stop"]:
                 why = "停損"
+            if why and not self.desk.live and f"{p['opened']} {p['opened_at'][:5]}" == f"{self.today} {t}":
+                continue            # the referee cannot price a round trip inside one minute; the next look is 20 s away
             if why and not self.sell(c, why):
                 self.log("風控", f"{p['name']}({c}) {why} 未成交（可能跌停鎖死），持續重試") if not p.get("retry") else None
                 p["retry"] = True
