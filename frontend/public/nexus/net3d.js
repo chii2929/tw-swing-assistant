@@ -932,8 +932,13 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
       let pr = -1;
       let yOut = y;
 
-      if (z < 1 && x > 14 && x < W - 14 && y > 64 && y < H - 18) {
-        const n = t.node ? nodes.get(t.node) : null;
+      const n = t.node ? nodes.get(t.node) : null;
+      const isWatchNode = filterKind === "watch" && n?.watched;
+      const inBounds = isWatchNode
+        ? z < 1 && x > 4 && x < W - 4 && y > 54 && y < H - 14
+        : z < 1 && x > 14 && x < W - 14 && y > 64 && y < H - 18;
+
+      if (inBounds) {
         if (n) {
           const s = screenRad(n.r, d);
           yOut = y + Math.max(9, s + 8);
@@ -981,16 +986,41 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
     items.sort((a, b) => b.pr - a.pr);
 
     const rightSafe = !selected && tall ? 62 : 12;
+    const bottomSafe = !selected && filterKind === "watch" ? 72 : 20;
+    const STAGGER_Y = [0, 15, -15, 30, -30, 45, -45, 60, -60, 75, -75];
+    const collides = (b) => boxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+
     for (const { t, x, y, pr } of items) {
       const isWatchFocus = filterKind === "watch" && t.node && nodes.get(t.node)?.watched;
       const hw = (isWatchFocus ? t.w * 0.78 : t.w) / 2;
       const hh = isWatchFocus ? 7 : 9;
-      const lx = isWatchFocus ? THREE.MathUtils.clamp(x, hw + 8, W - rightSafe - hw) : x;
-      const box = [lx - hw, y - hh, lx + hw, y + hh];
-      const show = pr >= 0 && !boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
+      let lx = isWatchFocus ? THREE.MathUtils.clamp(x, hw + 8, W - rightSafe - hw) : x;
+      let ly = isWatchFocus ? THREE.MathUtils.clamp(y, 96, H - bottomSafe) : y;
+      let placedBox = [lx - hw, ly - hh, lx + hw, ly + hh];
+      let show = pr >= 0 && !collides(placedBox);
+
+      if (!show && pr >= 0 && isWatchFocus) {
+        // Stagger vertically (and lightly horizontally if dense) so all tracked stocks in the same galaxy remain legible
+        const xTries = [0, hw * 1.45, -hw * 1.45];
+        outer: for (const dx of xTries) {
+          const cx = THREE.MathUtils.clamp(x + dx, hw + 8, W - rightSafe - hw);
+          for (const dy of STAGGER_Y) {
+            const cy = THREE.MathUtils.clamp(y + dy, 96, H - bottomSafe);
+            const cand = [cx - hw, cy - hh, cx + hw, cy + hh];
+            if (!collides(cand)) {
+              lx = cx;
+              ly = cy;
+              placedBox = cand;
+              show = true;
+              break outer;
+            }
+          }
+        }
+      }
+
       if (show) {
-        boxes.push(box);
-        t.d.style.transform = `translate(${lx.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
+        boxes.push(placedBox);
+        t.d.style.transform = `translate(${lx.toFixed(1)}px,${ly.toFixed(1)}px) translate(-50%,-50%)`;
       }
       t.d.style.opacity = show ? "1" : "0";
       t.d.classList.toggle("sel", !!selected && t.node === selected);
