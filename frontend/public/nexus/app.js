@@ -250,6 +250,7 @@ async function toggleWatch(code) {
     btn.textContent = nextOn ? "已追蹤" : "+ 追蹤";
   });
   if (tab === "pick" && seg.pick === "watch" && !$("#stock").open) render();
+  if (tab === "net") paintWatchBar();
   if ($("#market-res") && marketQuery.trim()) $("#market-res").innerHTML = marketSearchHTML();
   syncGist(patch).catch(() => {});
 }
@@ -915,7 +916,7 @@ function paintWatchBar() {
   el.innerHTML = wl.map((x) => {
     const r = chg(x.code);
     const attr = g.clusterOf[x.code] || NET.anchors[x.code] ? `data-n="${esc(x.code)}"` : `data-code="${esc(x.code)}"`;
-    return `<button ${attr}><i class="${cls(r)}"></i>${esc(x.name || stockName(x.code))}</button>`;
+    return `<button ${attr}><i class="${cls(r)}"></i>${esc(x.name || stockName(x.code))}${r != null ? `<b class="${cls(r)}">${pct(r)}</b>` : ""}</button>`;
   }).join("");
 }
 const paintFilter = () => { document.querySelectorAll("[data-nf]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.nf === netFilter)); paintWatchBar(); };
