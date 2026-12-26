@@ -905,7 +905,20 @@ const netData = (g = mergedGraph()) => Object.fromEntries(Object.keys(g.names).m
   return [c, { ret: NET.anchors[c] ? D?.plan?.anchors?.[c] ?? null : chg(c), turnover: q ? q.price * q.volume : 0 }];
 }));
 const paintMode = () => document.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-selected", b.dataset.mode === netMode));
-const paintFilter = () => document.querySelectorAll("[data-nf]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.nf === netFilter));
+function paintWatchBar() {
+  const el = $("#nwatch");
+  if (!el) return;
+  const wl = effectiveWatchlist();
+  if (netFilter !== "watch" || !wl.length) { el.hidden = true; el.innerHTML = ""; return; }
+  const g = mergedGraph();
+  el.hidden = false;
+  el.innerHTML = wl.map((x) => {
+    const r = chg(x.code);
+    const attr = g.clusterOf[x.code] || NET.anchors[x.code] ? `data-n="${esc(x.code)}"` : `data-code="${esc(x.code)}"`;
+    return `<button ${attr}><i class="${cls(r)}"></i>${esc(x.name || stockName(x.code))}</button>`;
+  }).join("");
+}
+const paintFilter = () => { document.querySelectorAll("[data-nf]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.nf === netFilter)); paintWatchBar(); };
 function showNetToast(msg) {
   const el = $("#ntoast");
   if (!el) return;
@@ -947,6 +960,7 @@ async function enterNet(focusCode = null) {
       <div class="nchips">${filters.map(([k, l]) => `<button class="nchip" data-nf="${k}" aria-pressed="${k === netFilter}">${l}</button>`).join("")}</div>
     </div>
     <div id="ntoast" class="ntoast" hidden></div>
+    <div id="nwatch" class="nwatch-bar" hidden></div>
     <div class="nlegend"><span><i style="background:#93c5fd"></i>系統持股</span><span><i style="background:#fde68a"></i>追蹤</span><span><i style="background:#38bdf8"></i>上游領先</span><span><i style="background:#f59e0b"></i>下游連動</span></div>
     <div class="nctl">${[["in", "放大", '<path d="M12 5v14M5 12h14"/>'], ["out", "縮小", '<path d="M5 12h14"/>'], ["reset", "回到全景", '<path d="M4 11l8-7 8 7M6 10v9h12v-9"/>'], ["full", "全螢幕", '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>']].map(([k, l, d]) => `<button class="ic" data-z="${k}" aria-label="${l}">${I(d)}</button>`).join("")}</div>
     <div id="ncard"></div>`;
