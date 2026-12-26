@@ -77,3 +77,8 @@ go_live:                      # 模擬轉實盤門檻，全部通過才解鎖
   max_drawdown: 0.08
   min_backtest_pf: 1.3
   backtest_beats_0050: true   # 樣本外 Sharpe 必須高於直接持有 0050
+
+judge:                        # 獨立裁判：每週五盤後加密匯出，只有裁判能解密
+  author: chii2929-nexus
+  recipient: age15epyaacz4tavrxxfzfxs7hjgyw56q00spvk5t7gu0x9r6f5w0d8sptnyxh   # 裁判的公鑰，只能加密，可以公開
+  prior_trials: 300           # 開跑前看過績效的組數，取估計上限；之後每次策略檢討自動累加
