@@ -21,6 +21,14 @@ def _data(tmp_path, monkeypatch):
         monkeypatch.delenv(k, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _offline(monkeypatch):
+    """Tests must never depend on, or slow down for, a real site."""
+    def refuse(*a, **k):
+        raise OSError("network disabled in tests")
+    monkeypatch.setattr("requests.sessions.Session.request", refuse)
+
+
 def make_hist(n=300, end="2026-12-23", drift=0.0008, seed=1, noise=0.018):
     rng = np.random.default_rng(seed)
     idx = pd.bdate_range(end=end, periods=n)

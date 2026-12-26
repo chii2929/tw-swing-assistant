@@ -1,6 +1,7 @@
 """Autonomous engine: plan -> trade session -> close -> report -> weekly research."""
 from __future__ import annotations
 
+import re
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -8,6 +9,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 
 from . import ai, backtest as B, broker as BK, feeds, news, store, strategy as S, themes, universe as U
+from . import info as I
 from .market import add_business_days, fee, floor_tick, hm, now, tax
 from .telegram import Bot
 
@@ -29,6 +31,7 @@ class Engine:
         self.quotes, self.bot = quotes or feeds.Quotes(), bot or Bot()
         self.state = store.read("state", {}) or {
             "books": {}, "plan": {}, "done": {}, "journal": [], "diary": [], "paused": False, "stopped": False, "tg_offset": 0, "params": None, "research": {}}
+        self.info: dict = store.read("info", {})
         self.bars: dict[str, list[dict]] = store.read("intraday", {})
         self.q: dict[str, dict] = {}
         self._cum: dict[str, int] = {}
@@ -224,7 +227,7 @@ class Engine:
             if s := news.severe_name(items, r["name"]):
                 r["veto"] = r["veto"] or f"重大利空: {s[:40]}"
         self.state["scan"] = {"asof": asof, "made": self.clock().strftime("%Y-%m-%d %H:%M"), "listed": len(listed), "scored": len(rows), "picks": picks,
-                              "rank": [r for r in rows if r["code"] in held], "hot": themes.heat(rows)[:12], "groups": themes.heat(rows, "group")}
+                              "rank": [r for r in rows if r["code"] in held], "hot": [h for i, h in enumerate(themes.heat(rows)) if i < 12 or h["name"] == "資安"], "groups": themes.heat(rows, "group")}
         store.write("scan", {"asof": asof, "rows": rows})
         self.hist = {**hist, **self.hist}       # report() may have to settle from these closes
         self.write_charts(hist, [*held, *[r["code"] for r in picks]])
@@ -278,11 +281,11 @@ class Engine:
         rnd = lambda s: [round(float(x), 2) for x in s]
         pack = lambda d: {"d": [str(x.date()) for x in d.index], "o": rnd(d["raw_open"]), "h": rnd(d["raw_high"]), "l": rnd(d["raw_low"]),
                           "c": rnd(d["raw_close"]), "v": [int(v) if v == v else 0 for v in d["volume"]]}
-        # the two callers (plan, full-market scan) each refresh their own stocks and keep the other's tail
+        # the callers (plan, full-market scan, watchlist) each refresh their own stocks and keep the others' tails
         base = [*U.CODES, U.BENCHMARK]
         have, old_tail = self.state.setdefault("charts", {}), store.read("daily", {})
         codes = base if extra is None else [c for c in dict.fromkeys(extra) if c not in base]
-        seen = {c: v for c, v in old_tail.items() if (c in base) == (extra is not None)}
+        seen = {c: v for c, v in old_tail.items() if c in {*base, *self.extra_codes()}}
         for c in codes:
             if c not in hist or hist[c].empty:
                 continue
@@ -296,8 +299,71 @@ class Engine:
 
     # ---- market data ----
     def watch(self) -> list[str]:
-        scan = [*self.state["books"]["paper_scan"]["positions"], *[p["code"] for p in (self.state.get("scan") or {}).get("picks", [])]]
-        return list(dict.fromkeys([TAIEX, U.BENCHMARK, *U.CODES, *scan]))
+        board = self.info.get("emerging", {})       # not on the MIS feed
+        return list(dict.fromkeys([TAIEX, U.BENCHMARK, *U.CODES, *[c for c in self.extra_codes() if c not in board]]))
+
+    def extra_codes(self) -> list[str]:
+        """Stocks outside the core universe that the app still needs prices and charts for."""
+        return list(dict.fromkeys([*self.state["books"]["paper_scan"]["positions"], *[p["code"] for p in (self.state.get("scan") or {}).get("picks", [])],
+                                   *self.state.get("watch", [])]))
+
+    # ---- owner's watchlist and per-stock facts (display only, never traded because of it) ----
+    def make_info(self) -> None:
+        """Each source is independent: one failing keeps yesterday's data for that part only."""
+        def part(key: str, fn):
+            try:
+                self.info[key] = fn()
+            except Exception as e:
+                self.log("錯誤", f"個股資料「{key}」更新失敗（{type(e).__name__}），沿用前次")
+        part("chips", I.institutional)
+        part("emerging", I.emerging)
+        part("listed", lambda: {c: [x["name"], x["industry"]] for c, x in feeds.listing().items()})
+        closes = {c: float(d["raw_close"].iloc[-1]) for c, d in getattr(self, "hist", {}).items() if len(d)}
+        part("fundamentals", lambda: I.fundamentals(closes))
+        self.info["at"] = self.clock().strftime("%Y-%m-%d %H:%M")
+        self.refresh_watch()
+        store.write("info", self.info)
+
+    def refresh_watch(self) -> None:
+        codes = self.state.get("watch", [])
+        if not codes:
+            self.state["watch_rows"] = []
+            return
+        hist, cut = feeds.history(codes, "5y"), self.cut()
+        hist = {c: d for c, x in hist.items() if len(d := x[x.index < cut])}
+        self.write_charts(hist, list(hist))
+        quotes = self.quotes.get([c for c in codes if c not in self.info.get("emerging", {})])
+        ranked = {r["code"]: r for r in store.read("scan", {}).get("rows", [])}
+        rows = []
+        for c in codes:
+            name, ind = self.info.get("listed", {}).get(c, [None, ""])
+            em = self.info.get("emerging", {}).get(c)
+            d = hist.get(c)
+            ret = lambda n: round(float(d["close"].iloc[-1] / d["close"].iloc[-1 - n] - 1), 4) if d is not None and len(d) > n else None
+            r = ranked.get(c, {})
+            etf = c.startswith("00")
+            rows.append({"code": c, "name": name or (em or quotes.get(c) or {}).get("name", c), "market": "ETF" if etf else "興櫃" if em else "上市櫃",
+                         "cats": ["指數ETF"] if etf else r.get("cats") or list(dict.fromkeys([*[k for k, m in I.CLUSTERS.items() if c in m], *themes.cats_of(c, ind)])),
+                         "ret5": ret(5), "ret20": ret(20), "score": r.get("score"), "restricted": r.get("veto")})
+        self.state["watch_rows"] = rows
+
+    def watch_command(self, args: list[str], add: bool) -> None:
+        codes = list(dict.fromkeys(a.upper() for a in " ".join(args).replace(",", " ").replace("、", " ").split()))
+        good = [c for c in codes if re.fullmatch(r"\d{4,6}[A-Z]?", c)]
+        cur = self.state.setdefault("watch", [])
+        self.state["watch"] = [*cur, *[c for c in good if c not in cur]][:60] if add else [c for c in cur if c not in good]
+        if good:
+            try:
+                self.refresh_watch()
+            except Exception as e:
+                self.log("錯誤", f"追蹤清單資料更新失敗（{type(e).__name__}），下次盤後重試")
+        rows = {r["code"]: r for r in self.state.get("watch_rows", [])}
+        bad = [c for c in codes if c not in good]
+        pc = lambda v: "—" if v is None else f"{v:+.1%}"
+        self.bot.send(f"👁 追蹤清單（{len(self.state['watch'])} 檔，只顯示，不會因此買賣）\n"
+                      + ("\n".join(f"・{rows[c]['name']}({c}) {rows[c]['market']}｜近5日 {pc(rows[c]['ret5'])}｜近20日 {pc(rows[c]['ret20'])}" + (f"｜{rows[c]['restricted']}" if rows[c]["restricted"] else "")
+                                   if c in rows else f"・{c}（尚無資料）" for c in self.state["watch"]) or "目前是空的。用法：/watch 2330 2317")
+                      + (f"\n看不懂的代號：{'、'.join(bad)}" if bad else ""))
 
     def poll(self) -> None:
         prio = [*[c for s in KIND for c in self.state["books"][self.book_key(s)]["positions"]], *[p["code"] for p in self.state["plan"].get("picks", [])], *self.day_candidates()]
@@ -658,7 +724,8 @@ class Engine:
             self._run_commands(cmds)
 
     def _run_commands(self, cmds: list[str]) -> None:
-        for c in cmds:
+        for line in cmds:
+            c, *args = line.split()
             if c == "/pause":
                 self.state["paused"] = True
                 self.log("指令", "⏸ 已暫停開新倉（停損與平倉照常）。/resume 恢復", True)
@@ -686,13 +753,15 @@ class Engine:
                 self.bot.send(f"🤖 {self.broker.label}{'（暫停中）' if self.state['paused'] else ''}｜{self.quotes.status}\n{self.summary()}")
             elif c == "/advice":
                 self.bot.send("💡 投資建議\n" + self.advice() if self.state["plan"] else "尚無計畫")
+            elif c in ("/watch", "/unwatch"):
+                self.watch_command(args, c == "/watch")
             elif c in ("/scan", "/hot"):
                 self.bot.send(self.scan_text())
             elif c == "/trades":
                 ts = self.both("trades", KIND)[:10]
                 self.bot.send("🧾 最近交易\n" + ("\n".join(f"{t['out'][5:16]} {t['name']} {KIND[t['kind']]} {t['pnl']:+,}（{t['ret']:+.2%}）" for t in ts) or "尚無已平倉交易"))
             else:
-                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/scan 全市場與熱門分類　/review AI 覆盤\n/pause 暫停買進（停損照常）\n/stop 完全停機（不送任何單）\n/flat 全部平倉並暫停\n/resume 恢復")
+                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/scan 全市場與熱門分類\n/watch 代號… 加入追蹤　/unwatch 代號… 移除　/review AI 覆盤\n/pause 暫停買進（停損照常）\n/stop 完全停機（不送任何單）\n/flat 全部平倉並暫停\n/resume 恢復")
 
     def session(self, publish, deadline: float) -> str:
         """Run until the close. Returns 'handoff' when the host's time limit is near."""
@@ -713,6 +782,7 @@ class Engine:
             self.bot.send(f"🌅 {day} 盤前計畫\n{self.advice()}\n\n以上為模型輸出，非投資顧問建議。")
             if not self.plan_error and (self.state.get("scan") or {}).get("asof") != self.state["plan"]["asof"] and hm(self.clock()) < "08:45":
                 self.make_scan()
+                self.make_info()
         publish()
         while hm(self.clock()) < "08:59":
             if time.time() > deadline:
@@ -771,6 +841,7 @@ class Engine:
             return
         self.make_plan()
         scanned = self.make_scan()
+        self.make_info()
         if self.state["plan"]["asof"] >= day and not (self.book["equity"] and self.book["equity"][-1]["date"] >= day):
             # the session host died before the close: settle from official daily bars instead
             self.settle(day, {c: float(d["raw_close"].iloc[-1]) for c, d in self.hist.items() if str(d.index[-1].date()) == day})
@@ -842,12 +913,17 @@ class Engine:
         with self.using("swing"):
             eq = self.equity()
         picks = [{**p, "shares": (n := S.size(eq, eq, p["close"], self.cfg)), "amount": round(n * p["close"])} for p in plan.get("picks", [])]
+        need = {*U.CODES, *self.extra_codes()}
+        board = {c: q for c, q in self.info.get("emerging", {}).items() if c in need}
         return {
+            "chips": {c: {"institutional": x, "top_buy": [], "top_sell": []} for c, x in self.info.get("chips", {}).items() if c in need},
+            "fundamentals": {c: x for c, x in self.info.get("fundamentals", {}).items() if c in need}, "info_at": self.info.get("at"),
+            "watchlist": self.state.get("watch_rows", []), "graph": I.graph(self.state.get("watch_rows", [])),
             "updated": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "mode": self.mode, "broker": self.broker.label, "feed": self.quotes.status,
             "paused": self.state["paused"], "stopped": self.state["stopped"], "blocked": self.blocked(), "accounts": acc, "positions": [p for p in pos if p["kind"] != "scan"],
             "trades": self.both("trades")[:200], "fills": self.both("fills")[:200], "gate": self.gate(), "diary": self.state["diary"][:60], "ai_usage": self.state.get("ai_usage"),
             "plan": {**{k: v for k, v in plan.items() if k != "rank"}, "picks": picks}, "rank": [{k: v for k, v in r.items() if k not in ("avg_volume", "turnover")} for r in plan.get("rank", [])],
-            "quotes": {c: {k: q[k] for k in ("price", "prev", "open", "high", "low", "volume", "asks", "bids", "date", "ts", "source")} for c, q in self.q.items()},
+            "quotes": {c: {k: q.get(k) for k in ("name", "price", "prev", "open", "high", "low", "volume", "asks", "bids", "limit_up", "limit_down", "date", "ts", "source")} for c, q in (board | self.q).items()},
             "scan": {**{k: v for k, v in (self.state.get("scan") or {}).items() if k != "rank"}, "account": acc.pop("scan"), "positions": [p for p in pos if p["kind"] == "scan"],
                      "trades": self.both("trades", ("scan",))[:200], "fills": self.both("fills", ("scan",))[:200]},
             "news": self._news, "journal": self.state["journal"][:200], "risk": self.cfg["risk"], "params": self.params,

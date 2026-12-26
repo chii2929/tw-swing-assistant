@@ -25,7 +25,8 @@
 
 ## Telegram 指令
 
-`/status` 帳戶　`/advice` 建議　`/trades` 紀錄　`/scan` 全市場與熱門分類　`/review` AI 覆盤
+`/status` 帳戶　`/advice` 建議　`/trades` 紀錄　`/scan` 全市場與熱門分類
+`/watch 2330 00685L` 加入追蹤　`/unwatch 2330` 移除　`/watch` 查看（可放上市櫃、興櫃、ETF，只顯示不交易；清單存在加密資料裡）　`/review` AI 覆盤
 
 休市日（週末與證交所公告的假日）不主動傳訊息，只回覆指令；期間的紀錄留到下一個交易日早上一次送出。
 `/pause` 暫停買進，停損照常

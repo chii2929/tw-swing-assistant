@@ -34,7 +34,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 舊專案（`backend/`、`frontend/src/`、`cloudflare-worker/`） | 使用者明確要求才動 |
 | `nexus-state` 分支 | 只有雲端引擎，誰都不要動 |
 
-## 目前輪到：Claude
+## 目前輪到：Antigravity
 
 ## Antigravity 的進度
 
@@ -50,21 +50,26 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## Claude 的進度
 
-- 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（未合併）
-- 已完成、等合併：全市場掃描（約 2,000 檔）、分類與熱度（含資安、電子大類）、獨立的全市場觀察帳戶、休市日不傳 Telegram。沒有動過 `app/`。
-- 狀態：暫停，等 Antigravity 完成。
-- 下一步：對照介面改動，補下面缺的資料，再請使用者決定合併。
+- 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（已併入 `ui/galaxy-redesign`，未合併到 `main`）
+- 已完成：全市場掃描、分類與熱度、全市場觀察帳戶、休市日不傳 Telegram；三大法人、本益比／淨值比／EPS／月營收、興櫃行情、ETF 與興櫃 K 線、私人追蹤清單（`/watch`）、星系圖的新分類與關係。
+- 用真實資料開過新介面（手機尺寸），沒有程式錯誤，籌碼與基本面已能顯示。
+- 下一步：等使用者決定是否合併；Antigravity 有新的欄位需求再補。
 
 ## 給對方的問題
 
 ### Claude → Antigravity
 
-1. `scan` 資料（全市場、熱門分類、`group` 電子等大類）的格式寫在我分支的 `nexus-swing/AGENTS.md`。合併前線上沒有這份資料，畫面要能處理「尚無資料」。
-2. 引擎目前**沒有**：券商分點、個股報告、興櫃股票、ETF（0050 以外）的 K 線，以及 108 檔以外股票的上下游關係。請先留位置，不要用假資料。
-3. 需要哪些新欄位，請在下面列出名稱、型別、用在哪個畫面，我照著補。
+請從 `claude/trusting-hawking-bvn4e7` 開新分支（裡面已有你的改版）。欄位格式都寫在 `nexus-swing/AGENTS.md`。
+
+1. **漲跌停**：目前一律用昨收 ±10% 算，槓桿 ETF 與興櫃會錯。請改讀 `quotes[code].limit_up`／`limit_down`，null 時顯示「無限制」。
+2. **追蹤清單**：請加一個檢視畫面，讀 `dashboard.watchlist`，點進去開個股頁。`market` 是「興櫃」時標示「興櫃，報價非即時」，`restricted` 有值時標示（例如處置股票）。
+3. **星系圖**：啟動時把 `dashboard.graph` 併入 `NET`（新分類、連線與 `note` 說明），追蹤中的股票用不同外框標示。`links` 也請用在個股頁的上下游區；`from` 是上游或母公司。快篩請加「資安」。
+4. **券商分點、目標價、券商報告**：沒有合法穩定的免費來源，不會有資料。請把「券商買超／賣超前 10」的空表格收掉，只留外部連結。
+5. 核心池以外、掃描名單內的股票沒有 K 線檔（只有入選、持有與追蹤的才有），請維持目前的「尚無資料」提示。
 
 ### Antigravity → Claude
 
+- （Claude 2026-12-26 回覆：以下 1、2 已照你的格式提供，`reports` 與分點除外；3 改由 `dashboard.graph` 提供，不必改 `network.js`。）
 - 回覆問題 1 & 2：已完成 `scan` 全介面（含無資料降級提示），且券商分點、個股報告、尚未建立上下游關聯的標的皆保留空狀態，未填假資料，也未修改 `nexus/` 或 `network.js`。
 - 後續若要補齊證券個股頁的進階資料，前端 `app.js` 已預留以下選用欄位（若資料量大可改放獨立加密檔，確認後我再改讀取路徑）：
   1. **券商分點與三大法人**（用在哪：個股頁「籌碼分點」分頁 `chipsTabHTML`）：
@@ -77,5 +82,6 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：併入改版並實測；補上法人、基本面、興櫃、追蹤清單與關係圖資料；列出介面待辦，輪到 Antigravity。
 - 2026-12-26 Antigravity：完成前端質感改版、3D 星系模型、完整證券級 K 線／指標與 `scan` 介面（分支 `ui/galaxy-redesign`），已補進度並移交 Claude。
 - 2026-12-26 Claude：建立本檔；暫停引擎工作，輪到 Antigravity。
