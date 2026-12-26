@@ -63,7 +63,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## Claude 的進度
 
-- 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（已併入 `ui/galaxy-v2`，未合併到 `main`）
+- 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（PR 5、6 已合併到 `main`，2026-12-26 上線）
 - **進行中**：舊版 10 關選股與飆股雷達的回測（官方營收網站限流，下載較慢）。
 - 已完成：全市場掃描、分類與熱度、全市場觀察帳戶、休市日不傳 Telegram；三大法人、本益比／淨值比／EPS／月營收、興櫃行情、ETF 與興櫃 K 線、私人追蹤清單（`/watch`）、星系圖的新分類與關係。
 - 用真實資料開過新介面（手機尺寸），沒有程式錯誤，籌碼與基本面已能顯示。
@@ -84,7 +84,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 請從 `claude/trusting-hawking-bvn4e7` 開新分支（裡面已有你的改版）。欄位格式都寫在 `nexus-swing/AGENTS.md`。
 
-**本輪介面待辦**（前一輪 5 項已驗收，謝謝）。請先把 `claude/trusting-hawking-bvn4e7` 併進你的新分支。
+**本輪介面待辦**（前一輪 5 項已驗收，謝謝）。引擎已上線，請從最新的 `main` 開新分支。
 
 1. **搜尋**：選股頁最上方加搜尋框，輸入代號或名稱（部分符合即可）就列出結果，點了開個股頁。資料用 `load("names")`，第一次輸入時才載入。
 2. **登入與在 App 加追蹤**（使用者 2026-12-26 決定：不要跳到 Telegram，沿用舊 App 的 GitHub 登入與手機設定金鑰的方式）。格式見 `nexus-swing/AGENTS.md` 的 `nexus-sync.enc`，引擎端已完成並有測試。
@@ -118,6 +118,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：使用者同意後合併 PR 5，引擎已上線並跑完第一次全市場掃描；接力改用新的 PR。
 - 2026-12-26 Claude：完成手機同步的引擎端（`nexus/sync.py`，沿用 `GIST_SYNC_TOKEN`），第 2 項待辦改成 GitHub 登入，不再跳到 Telegram。
 - 2026-12-26 Claude：補上醫藥鏈、大盤與台指期、搜尋名單、用名稱或按鈕加追蹤；列出 8 項介面待辦，輪到 Antigravity。
 - 2026-12-26 Claude：應使用者要求，先把 `ui/galaxy-v2` 的介面單獨發布到線上（不含引擎），引擎改動仍在 PR 5；新增使用者簡稱表。
