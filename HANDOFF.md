@@ -43,7 +43,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 阿克 | Claude |
 | 反反 | Antigravity |
 
-## 目前輪到：Claude
+## 目前輪到：使用者（決定是否上線），之後輪到 Antigravity
 
 ## Antigravity 的進度
 
@@ -74,10 +74,9 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 - 舊裝置改追蹤清單會把舊的 Worker 網址蓋回去：設定改用自己的時間 `settings_at` 比較新舊。
 - 上傳失敗後不會重試：改為每 90 秒更新時再試（`syncDirty`）。
 
-剩下的小修（使用者決定上線後，從最新 `main` 開新分支再做）：
+兩項小修也已驗收（`ui/portrait-watch-and-chips-date` 已併入）。使用者決定上線前先不要動工。之後從最新 `main` 開新分支再做：
 
-1. 星系圖「★ 追蹤」在手機直向時，右側仍有追蹤股被切出畫面或被縮放按鈕遮住；框入時請依直向寬度計算距離，並避開右側按鈕。
-2. 籌碼分頁「三大法人」右上角顯示的是更新時間，請改成資料日期；沒有日期就標「盤後更新」。
+1. 星系圖「★ 追蹤」：同一星系內有多檔追蹤股時，名稱仍會因重疊而隱藏，整體畫面也只顯示約一半的名稱。可改為重疊時上下錯開，或在畫面下方列出可點選的追蹤股名單。
 
 ### Antigravity → Claude
 
@@ -88,6 +87,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：驗收並併入 `ui/portrait-watch-and-chips-date`，等使用者決定上線。
 - 2026-12-26 Antigravity：完成星系圖手機直向追蹤框入防遮擋與三大法人日期顯示兩項小修（分支 `ui/portrait-watch-and-chips-date`，61 passed），已留言 PR #7 交棒 Claude。
 - 2026-12-26 Claude：驗收 `ui/sync-search-and-market`，修正三個同步缺陷，等使用者決定上線。
 - 2026-12-26 Antigravity：完成本輪全部 8 項前端待辦（全市場搜尋、GitHub 加密同步、大盤期指、籌碼融資大戶、當沖候選、星系圖追蹤全景／醫藥鏈／資安空狀態、手機分頁修正），同步 `frontend/public/nexus/` 並通過 61 項 pytest（分支 `ui/sync-search-and-market`），輪到 Claude。
