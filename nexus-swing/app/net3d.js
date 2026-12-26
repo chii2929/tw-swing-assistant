@@ -930,13 +930,12 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
       const [x, y, z] = project(t.pos);
       const d = camPos.distanceTo(worldV);
       let pr = -1;
-      let yOut = y;
+      let s = 0;
 
-      if (z < 1 && x > 14 && x < W - 14 && y > 64 && y < H - 18) {
+      if (z < 1 && x > 14 && x < W - 14 && y > 48 && y < H - 14) {
         const n = t.node ? nodes.get(t.node) : null;
         if (n) {
-          const s = screenRad(n.r, d);
-          yOut = y + Math.max(9, s + 8);
+          s = screenRad(n.r, d);
           if (t.node === selected) {
             pr = 1e6;
           } else if (selected && n.on) {
@@ -975,22 +974,70 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
           }
         }
       }
-      items.push({ t, x, y: yOut, pr });
+      items.push({ t, x, y, s, pr });
     }
 
     items.sort((a, b) => b.pr - a.pr);
 
     const rightSafe = !selected && tall ? 62 : 12;
-    for (const { t, x, y, pr } of items) {
-      const isWatchFocus = filterKind === "watch" && t.node && nodes.get(t.node)?.watched;
+    const bottomLimit = filterKind === "watch" ? H - 56 : H - 18;
+    const topLimit = 64;
+
+    for (const { t, x, y, s, pr } of items) {
+      if (pr < 0) {
+        t.d.style.opacity = "0";
+        continue;
+      }
+      const n = t.node ? nodes.get(t.node) : null;
+      const isWatchFocus = filterKind === "watch" && n?.watched;
       const hw = (isWatchFocus ? t.w * 0.78 : t.w) / 2;
       const hh = isWatchFocus ? 7 : 9;
       const lx = isWatchFocus ? THREE.MathUtils.clamp(x, hw + 8, W - rightSafe - hw) : x;
-      const box = [lx - hw, y - hh, lx + hw, y + hh];
-      const show = pr >= 0 && !boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
+
+      // Vertical offset staggering to avoid collisions when multiple stars share the same cluster
+      let candidateYs;
+      if (t.node) {
+        const baseBelow = y + Math.max(9, s + 8);
+        const baseAbove = y - Math.max(9, s + 8);
+        const step = hh * 2 + 3;
+        if (isWatchFocus) {
+          // Tracked stocks: test alternating vertical staggered offsets (down, up, down 2, up 2, etc.)
+          candidateYs = [
+            baseBelow,
+            baseAbove,
+            baseBelow + step,
+            baseAbove - step,
+            baseBelow + step * 2,
+            baseAbove - step * 2,
+            baseBelow + step * 3,
+            baseAbove - step * 3,
+          ];
+        } else if (n?.watched || n?.held || t.node === selected) {
+          candidateYs = [baseBelow, baseAbove, baseBelow + step, baseAbove - step];
+        } else {
+          candidateYs = [baseBelow, baseAbove];
+        }
+      } else {
+        candidateYs = [y];
+      }
+
+      let chosenY = null;
+      let chosenBox = null;
+      for (const candY of candidateYs) {
+        if (candY - hh < topLimit || candY + hh > bottomLimit) continue;
+        const box = [lx - hw, candY - hh, lx + hw, candY + hh];
+        const collides = boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
+        if (!collides) {
+          chosenY = candY;
+          chosenBox = box;
+          break;
+        }
+      }
+
+      const show = chosenY !== null;
       if (show) {
-        boxes.push(box);
-        t.d.style.transform = `translate(${lx.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
+        boxes.push(chosenBox);
+        t.d.style.transform = `translate(${lx.toFixed(1)}px,${chosenY.toFixed(1)}px) translate(-50%,-50%)`;
       }
       t.d.style.opacity = show ? "1" : "0";
       t.d.classList.toggle("sel", !!selected && t.node === selected);

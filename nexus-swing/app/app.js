@@ -250,6 +250,7 @@ async function toggleWatch(code) {
     btn.textContent = nextOn ? "已追蹤" : "+ 追蹤";
   });
   if (tab === "pick" && seg.pick === "watch" && !$("#stock").open) render();
+  if (tab === "net") paintWatchBar();
   if ($("#market-res") && marketQuery.trim()) $("#market-res").innerHTML = marketSearchHTML();
   syncGist(patch).catch(() => {});
 }
@@ -906,6 +907,38 @@ const netData = (g = mergedGraph()) => Object.fromEntries(Object.keys(g.names).m
 }));
 const paintMode = () => document.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-selected", b.dataset.mode === netMode));
 const paintFilter = () => document.querySelectorAll("[data-nf]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.nf === netFilter));
+function paintWatchBar(selCode = null) {
+  const bar = $("#nwatch-bar");
+  const leg = $(".nlegend");
+  if (!bar) return;
+  if (netFilter !== "watch") {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    if (leg) leg.style.display = "";
+    return;
+  }
+  const wl = effectiveWatchlist();
+  if (!wl.length) {
+    bar.hidden = true;
+    bar.innerHTML = "";
+    if (leg) leg.style.display = "";
+    return;
+  }
+  if (leg) leg.style.display = "none";
+  bar.hidden = false;
+  const qMap = netData();
+  bar.innerHTML = `<span class="nwatch-label">★ 追蹤名單</span>` +
+    wl.map((x) => {
+      const c = x.code;
+      const r = qMap[c]?.ret ?? (D?.quotes?.[c]?.price && D?.quotes?.[c]?.prev ? (D.quotes[c].price - D.quotes[c].prev) / D.quotes[c].prev : null);
+      const isSel = c === selCode;
+      return `<button class="nwatch-item${isSel ? " sel" : ""}" data-n="${esc(c)}" aria-label="${esc(stockName(c))} ${esc(c)}">` +
+        `<span class="nwatch-name">${esc(stockName(c))}</span>` +
+        `<span class="nwatch-code">${esc(c)}</span>` +
+        `${r != null ? `<span class="nwatch-ret ${cls(r)}">${pct(r)}</span>` : ""}` +
+      `</button>`;
+    }).join("");
+}
 function showNetToast(msg) {
   const el = $("#ntoast");
   if (!el) return;
@@ -948,9 +981,10 @@ async function enterNet(focusCode = null) {
     </div>
     <div id="ntoast" class="ntoast" hidden></div>
     <div class="nlegend"><span><i style="background:#93c5fd"></i>系統持股</span><span><i style="background:#fde68a"></i>追蹤</span><span><i style="background:#38bdf8"></i>上游領先</span><span><i style="background:#f59e0b"></i>下游連動</span></div>
+    <div id="nwatch-bar" class="nwatch-bar" hidden></div>
     <div class="nctl">${[["in", "放大", '<path d="M12 5v14M5 12h14"/>'], ["out", "縮小", '<path d="M5 12h14"/>'], ["reset", "回到全景", '<path d="M4 11l8-7 8 7M6 10v9h12v-9"/>'], ["full", "全螢幕", '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>']].map(([k, l, d]) => `<button class="ic" data-z="${k}" aria-label="${l}">${I(d)}</button>`).join("")}</div>
     <div id="ncard"></div>`;
-  paintMode(); paintFilter();
+  paintMode(); paintFilter(); paintWatchBar();
   const known = new Set(SECTOR.flatMap(([, gs]) => gs.split(" ")));
   const extra = Object.keys(g.clusters).filter((k) => !known.has(k));
   const groups = [
@@ -967,13 +1001,14 @@ async function enterNet(focusCode = null) {
     if (focusCode) net.select(focusCode);
     else if (netFilter !== "all") {
       const cnt = net.filter(netFilter);
-      if (cnt === 0) { netFilter = "all"; paintFilter(); showNetToast("目前尚無此分類資料"); }
+      if (cnt === 0) { netFilter = "all"; paintFilter(); paintWatchBar(); showNetToast("目前尚無此分類資料"); }
     }
   } catch (e) { console.warn(e); if ($("#view")) $("#view").innerHTML = `<p class="lock">這台裝置無法顯示 3D 星系畫面，可用上方搜尋查看個股上下游關聯。</p>`; }
 }
 
 function card(c) {
   const el = $("#ncard"); if (!el) return;
+  paintWatchBar(c);
   if (!c) { el.innerHTML = ""; return; }
   const g = mergedGraph();
   const r = netData(g)[c]?.ret, q = D?.quotes?.[c], cl = g.clusterOf[c] || (NET.anchors[c] ? "美股領先" : "");
@@ -1671,17 +1706,19 @@ document.addEventListener("click", async (e) => {
     if (cnt === 0) {
       netFilter = prevFilter;
       paintFilter();
+      paintWatchBar();
       showNetToast("目前尚無此分類資料");
     } else {
       netFilter = d.nf;
       paintFilter();
+      paintWatchBar();
       if ($("#ntoast")) $("#ntoast").hidden = true;
     }
   }
   else if (d.n) net ? net.select(d.n) : card(d.n);
   else if (d.z === "full") document.body.classList.toggle("full");
   else if (d.z === "clear") net ? net.select(null) : card(null);
-  else if (d.z === "reset") { netFilter = "all"; paintFilter(); if ($("#ntoast")) $("#ntoast").hidden = true; net ? net.reset() : card(null); }
+  else if (d.z === "reset") { netFilter = "all"; paintFilter(); paintWatchBar(); if ($("#ntoast")) $("#ntoast").hidden = true; net ? net.reset() : card(null); }
   else if (d.z) net?.zoom(d.z === "in" ? 0.68 : 1.47);
   else if (d.mode) { netMode = d.mode; paintMode(); net?.update(netData(), netMode); }
   else if (t.id === "gh-login") { await ghLogin($("#gh-pat")?.value); }

@@ -625,6 +625,43 @@ body.full .ntop{top:calc(12px + env(safe-area-inset-top))}
   box-shadow:0 8px 24px rgba(0,0,0,.35);pointer-events:none;white-space:nowrap;
 }
 
+/* Galaxy Tracked Stocks Bottom Bar */
+.nwatch-bar{
+  position:absolute;left:14px;bottom:14px;right:62px;z-index:4;
+  display:flex;align-items:center;gap:6px;
+  overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;
+  padding:4px 6px;border-radius:12px;
+  background:rgba(15,23,42,.78);border:1px solid rgba(148,163,184,.24);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  box-shadow:0 8px 24px rgba(0,0,0,.35);
+}
+.nwatch-bar::-webkit-scrollbar{display:none}
+.nwatch-label{
+  flex:none;font-size:11px;font-weight:600;letter-spacing:.04em;
+  color:#fde68a;padding:0 6px 0 4px;white-space:nowrap;
+}
+.nwatch-item{
+  flex:none;display:inline-flex;align-items:center;gap:5px;
+  padding:4px 9px;border-radius:8px;font-size:12px;
+  background:rgba(255,255,255,.07);border:1px solid rgba(148,163,184,.2);
+  color:#e2e8f0;white-space:nowrap;cursor:pointer;
+  transition:all .14s ease;
+}
+.nwatch-item:hover{
+  background:rgba(147,197,253,.2);border-color:rgba(147,197,253,.45);color:#fff;
+}
+.nwatch-item.sel{
+  background:rgba(253,230,138,.22);border-color:#fde68a;color:#fff;font-weight:600;
+  box-shadow:0 0 10px rgba(253,230,138,.35);
+}
+.nwatch-name{font-weight:500}
+.nwatch-code{font-size:10.5px;color:rgba(148,163,184,.9)}
+.nwatch-ret{font-size:11px;font-weight:600}
+#stage:has(.ncard) .nwatch-bar{display:none}
+@media(min-width:760px){
+  .nwatch-bar{max-width:680px;right:auto}
+}
+
 /* Market Bar (TWII / TXF / Night) */
 .mkt-bar{
   display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;
