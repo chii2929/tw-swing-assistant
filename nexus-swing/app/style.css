@@ -196,10 +196,11 @@ small{display:block;font-size:12.5px;color:var(--dim);line-height:1.4}
   display:flex;gap:4px;
   background:var(--surface-2);
   padding:4px;border-radius:12px;
-  margin-bottom:14px;overflow-x:auto;scrollbar-width:none;
+  margin-bottom:14px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;
 }
+.tabs::-webkit-scrollbar{display:none}
 .tabs button{
-  flex:1;min-height:36px;padding:0 12px;
+  flex:1 0 auto;min-height:36px;padding:0 13px;
   border-radius:9px;color:var(--dim);
   font-size:13.5px;font-weight:500;white-space:nowrap;
   transition:all .16s ease;
@@ -613,3 +614,72 @@ body.full header,body.full nav{display:none}
 body.full #stage{inset:0}
 body.full .ntop{top:calc(12px + env(safe-area-inset-top))}
 @media(min-width:760px){.ncard{inset:auto auto 16px 16px;width:420px}}
+
+/* Galaxy subtle toast */
+.ntoast{
+  position:absolute;left:50%;top:112px;transform:translateX(-50%);z-index:6;
+  padding:8px 16px;border-radius:999px;font-size:13px;font-weight:500;
+  color:#f8fafc;background:rgba(15,23,42,.86);
+  border:1px solid rgba(148,163,184,.28);
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
+  box-shadow:0 8px 24px rgba(0,0,0,.35);pointer-events:none;white-space:nowrap;
+}
+
+/* Market Bar (TWII / TXF / Night) */
+.mkt-bar{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;
+  margin-bottom:12px;
+}
+.mkt-tile{
+  display:flex;flex-direction:column;gap:3px;text-align:left;
+  background:var(--surface);border:1px solid var(--line);border-radius:13px;
+  padding:10px 13px;box-shadow:var(--shadow-sm);
+  transition:border-color .14s,background .14s;
+}
+button.mkt-tile:hover{border-color:rgba(30,58,95,.25);background:rgba(30,58,95,.02)}
+.mkt-tile-h{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;color:var(--dim)}
+.mkt-tile-h b{font-weight:600;color:var(--ink-2)}
+.mkt-tile-v{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.mkt-tile-v strong{font-size:17px;font-weight:600;letter-spacing:-.01em}
+.mkt-tile-sub{font-size:11.5px;color:var(--dim);display:flex;justify-content:space-between;gap:6px}
+
+/* Full-market Search (Pick top) */
+.msearch-wrap{position:relative;margin-bottom:12px}
+.msearch-list{
+  margin-top:6px;background:var(--surface);border:1px solid var(--line-strong);
+  border-radius:14px;box-shadow:var(--shadow-card);
+  max-height:360px;overflow-y:auto;
+}
+.msearch-row{
+  display:flex;align-items:center;gap:8px;padding:9px 12px;
+  border-bottom:1px solid var(--line);transition:background .12s;
+}
+.msearch-row:last-child{border-bottom:0}
+.msearch-row:hover{background:rgba(30,58,95,.03)}
+.msearch-main{
+  flex:1;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;
+}
+.msearch-id{display:flex;flex-direction:column;gap:2px;min-width:0}
+.msearch-id-top{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.msearch-id-top b{font-size:14px;font-weight:600;color:var(--ink)}
+.msearch-id-top span.code{font-size:12px;color:var(--dim)}
+.msearch-price{text-align:right;flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:1px}
+.msearch-price b{font-size:13.5px;font-weight:600}
+.msearch-price small{font-size:11.5px}
+.msearch-empty{padding:14px;text-align:center;font-size:13px;color:var(--dim)}
+
+/* Watchlist toggle button */
+.watch-btn{
+  flex:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  min-height:30px;padding:0 10px;border-radius:8px;font-size:12px;font-weight:600;
+  border:1px solid var(--line-strong);background:var(--surface);color:var(--ink-2);
+  white-space:nowrap;transition:all .14s;
+}
+.watch-btn:hover{border-color:var(--accent);color:var(--accent)}
+.watch-btn.on{background:var(--amber-bg);border-color:rgba(180,105,14,.32);color:var(--amber)}
+
+/* Settings form rows */
+.row-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+.sync-msg{font-size:12.5px;color:var(--dim);margin-top:8px}
+.sync-msg.warn{color:var(--up)}
+

@@ -35,16 +35,23 @@ const ARMS = [
   ["晶圓代工", "IC設計", "封測", "半導體設備", "記憶體"],
   ["AI伺服器", "散熱機殼", "PCB載板", "網通光通訊", "資安軟體"],
   ["蘋果光學", "面板", "電源重電", "機器人軍工"],
-  ["航運", "金融", "生技醫療", "傳產內需"],
+  ["原料藥", "新藥研發", "生技代工", "製藥", "醫藥通路", "生技醫療"],
+  ["航運", "金融", "傳產內需"],
 ];
+
+// Explicit cluster-name filter sets
+const FILTER_CLUSTERS = {
+  pharma: ["原料藥", "新藥研發", "生技代工", "製藥", "醫藥通路", "生技醫療"],
+};
 
 // Dynamic cluster filter matchers (supports both built-in and runtime dashboard.graph clusters)
 const FILTER_RE = {
   semi: /晶圓|IC|封測|半導體|記憶/i,
   ai: /AI|伺服器|散熱|機殼|PCB|載板|網通|光通訊/i,
-  cyber: /資安|網通|光通訊|軟體|雲端/i,
+  cyber: /資安/i,
+  pharma: /原料藥|新藥|生技|製藥|醫藥|醫療/i,
   elec: /晶圓|IC|封測|半導體|記憶|AI|伺服器|散熱|機殼|PCB|載板|網通|光通訊|蘋果|光學|面板|資安|軟體|電子/i,
-  trad: /電源|重電|機器人|軍工|航運|金融|傳產|內需|生技|醫療|鋼鐵|塑化|食品|紡織/i,
+  trad: /電源|重電|機器人|軍工|航運|金融|傳產|內需|生技|醫療|原料藥|新藥|製藥|醫藥|鋼鐵|塑化|食品|紡織/i,
 };
 
 // Deterministic PRNG (Mulberry32) for consistent, balanced cosmic geometry
@@ -289,12 +296,13 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
     const cWarm = new THREE.Color("#d8ccb8");
     const tmp = new THREE.Color();
 
+    const armCount = ARMS.length;
     for (let i = 0; i < dustCount; i++) {
-      const arm = i % 4;
+      const arm = i % armCount;
       const t = Math.pow(rand(), 0.78);
       const r = 8 + t * 228;
       const spread = 0.28 + t * 0.58;
-      const angle = (arm * Math.PI) / 2 + 0.2 + t * 2.15 + (rand() - 0.5) * spread * 2;
+      const angle = (arm * Math.PI * 2) / armCount + 0.2 + t * 2.15 + (rand() - 0.5) * spread * 2;
       const waveY = Math.sin(angle * 2 + arm) * 14 * t;
       const thick = (1 - t * 0.55) * 16 + 3.5;
       dPos[i * 3] = Math.cos(angle) * r;
@@ -400,11 +408,12 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
   for (const g of all) {
     if (placed.has(g.name)) continue;
     placed.add(g.name);
-    // Slot cyber/tech clusters toward arm 1, bio/trad toward arm 3, else balance shortest arm
+    // Slot cyber/tech clusters toward arm 1, pharma toward arm 3, trad toward arm 4, else balance shortest arm
     let targetArm = dynIdx++ % armBuckets.length;
     if (FILTER_RE.cyber.test(g.name)) targetArm = 1;
     else if (FILTER_RE.semi.test(g.name)) targetArm = 0;
-    else if (FILTER_RE.trad.test(g.name)) targetArm = 3;
+    else if (FILTER_RE.pharma.test(g.name)) targetArm = 3;
+    else if (FILTER_RE.trad.test(g.name)) targetArm = 4;
     else {
       let minLen = Infinity;
       armBuckets.forEach((b, i) => { if (b.length < minLen) { minLen = b.length; targetArm = i; } });
@@ -420,7 +429,7 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
       assignTilt(g, armIdx, false);
       const frac = (idx + 0.85) / (count + 0.35);
       let r = 52 + frac * 145;
-      const baseAngle = (armIdx * Math.PI) / 2 + 0.24;
+      const baseAngle = (armIdx * Math.PI * 2) / Math.max(1, armBuckets.length) + 0.24;
       let angle = baseAngle + frac * 1.72;
       let y = Math.sin(angle * 2.1 + armIdx * 1.3) * (14 + frac * 15);
       const cand = new THREE.Vector3(Math.cos(angle) * r, y, Math.sin(angle) * r);
@@ -691,7 +700,7 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
     enableZoom: true,
     enableRotate: true,
     minDistance: 14,
-    maxDistance: 620,
+    maxDistance: 760,
     minPolarAngle: 0.05,
     maxPolarAngle: Math.PI - 0.05,
     rotateSpeed: 0.65,
@@ -724,6 +733,9 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
     if (filterKind === "all") return true;
     if (filterKind === "watch") return n.watched;
     const gname = n.group.name || "";
+    if (FILTER_CLUSTERS[filterKind] && FILTER_CLUSTERS[filterKind].includes(gname)) {
+      return true;
+    }
     if (FILTER_RE[filterKind]) {
       if (filterKind === "trad") {
         return !n.group.core && (FILTER_RE.trad.test(gname) || !FILTER_RE.elec.test(gname));
@@ -811,6 +823,13 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
     } else if (filterKind !== "all") {
       keep = new Set();
       for (const [c, n] of nodes) if (matchesFilter(n)) keep.add(c);
+      if (filterKind === "watch") {
+        const watchPrimary = new Set(keep);
+        for (const [a, b] of validEdges) {
+          if (watchPrimary.has(a)) keep.add(b);
+          if (watchPrimary.has(b)) keep.add(a);
+        }
+      }
     }
 
     const activeGroups = keep ? new Set() : null;
@@ -873,6 +892,14 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
           addConstellationArc(a, b, w, a === selected, false);
         }
       }
+    } else if (filterKind === "watch" && keep) {
+      for (const [a, b, w] of validEdges) {
+        const aWatch = nodes.get(a)?.watched;
+        const bWatch = nodes.get(b)?.watched;
+        if (aWatch || bWatch) {
+          addConstellationArc(a, b, w * 0.85, !!aWatch, false);
+        }
+      }
     } else if (filterKind !== "all" && keep) {
       for (const [a, b, w] of validEdges) {
         if (keep.has(a) && keep.has(b)) {
@@ -916,6 +943,12 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
             pr = 1e5 - d;
           } else if (n.off) {
             pr = -1;
+          } else if (filterKind === "watch" && n.watched) {
+            // Always show all tracked stocks clearly in watch filter (no minimum size/distance cutoff)
+            pr = 9.5e4 - d;
+          } else if (filterKind === "watch" && n.on) {
+            // 1-hop neighbors stay below tracked stock labels
+            if (d < 240) pr = 1.5e4 - d;
           } else if (filterKind !== "all" && n.on) {
             // In filtered view, show matching stars once reasonably close or watched/held
             if (n.watched || n.held || d < 260) pr = (n.watched ? 5e4 : 2.5e4) - d;
@@ -931,6 +964,9 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
           // Galaxy cluster title: crisp when zoomed out, steps aside when zoomed deep inside a single galaxy
           if (selected) {
             pr = -1;
+          } else if (filterKind === "watch") {
+            const hasWatched = t.group.stars.some((st) => nodes.get(st.code)?.watched);
+            if (hasWatched && d > 58) pr = 2e4 - d;
           } else if (filterKind !== "all") {
             const hasActive = t.group.stars.some((st) => nodes.get(st.code)?.on);
             if (hasActive && d > 58) pr = 3e4 - d;
@@ -944,12 +980,17 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
 
     items.sort((a, b) => b.pr - a.pr);
 
+    const rightSafe = !selected && tall ? 62 : 12;
     for (const { t, x, y, pr } of items) {
-      const box = [x - t.w / 2, y - 9, x + t.w / 2, y + 9];
+      const isWatchFocus = filterKind === "watch" && t.node && nodes.get(t.node)?.watched;
+      const hw = (isWatchFocus ? t.w * 0.78 : t.w) / 2;
+      const hh = isWatchFocus ? 7 : 9;
+      const lx = isWatchFocus ? THREE.MathUtils.clamp(x, hw + 8, W - rightSafe - hw) : x;
+      const box = [lx - hw, y - hh, lx + hw, y + hh];
       const show = pr >= 0 && !boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
       if (show) {
         boxes.push(box);
-        t.d.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
+        t.d.style.transform = `translate(${lx.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
       }
       t.d.style.opacity = show ? "1" : "0";
       t.d.classList.toggle("sel", !!selected && t.node === selected);
@@ -991,7 +1032,9 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
   }
 
   const view = () => {
-    camera.setViewOffset(W, H, 0, selected && tall ? H * 0.14 : tall ? H * 0.02 : -H * 0.02, W, H);
+    const xOff = !selected && filterKind === "watch" && tall ? W * 0.07 : 0;
+    const yOff = selected && tall ? H * 0.14 : tall ? H * 0.02 : -H * 0.02;
+    camera.setViewOffset(W, H, xOff, yOff, W, H);
   };
 
   const resize = () => {
@@ -1076,17 +1119,19 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
     },
 
     filter(kind) {
-      filterKind = kind || "all";
-      selected = null;
-      onSelect(null);
-      paint();
-
-      if (filterKind === "all") {
+      const nextKind = kind || "all";
+      if (nextKind === "all") {
+        filterKind = "all";
+        selected = null;
+        onSelect(null);
+        paint();
         const [t, d] = home();
         warpTo(t, camFrom(t, d));
-        return;
+        return nodes.size;
       }
 
+      const prevKind = filterKind;
+      filterKind = nextKind;
       galaxyGroup.updateMatrixWorld();
       const pts = [];
       const wp = new THREE.Vector3();
@@ -1096,18 +1141,44 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
           pts.push(wp.clone());
         }
       }
-      if (pts.length) {
+      const matchedCount = pts.length;
+      if (matchedCount === 0) {
+        filterKind = prevKind;
+        return 0;
+      }
+
+      selected = null;
+      onSelect(null);
+      paint();
+
+      if (filterKind === "watch") {
+        const box = new THREE.Box3();
+        for (const p of pts) box.expandByPoint(p);
+        const center = box.getCenter(new THREE.Vector3());
+        const t = 0.9;
+        const halfX = (box.max.x - box.min.x) / 2;
+        const halfY = (box.max.y - box.min.y) / 2;
+        const halfZ = (box.max.z - box.min.z) / 2;
+        const vTan = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+        const hTan = Math.max(0.15, vTan * camera.aspect);
+        const depthPad = halfZ * Math.sin(t) + halfY * Math.cos(t);
+        const needH = (halfX + 20) / (hTan * (tall ? 0.68 : 0.84)) + depthPad;
+        const needV = (halfY * Math.sin(t) + halfZ * Math.cos(t) + 20) / (vTan * 0.74) + depthPad;
+        const dist = Math.min(760, Math.max(120, needH, needV));
+        warpTo(center, camFrom(center, dist, t));
+      } else {
         const center = pts.reduce((acc, p) => acc.add(p), new THREE.Vector3()).divideScalar(pts.length);
         const span = Math.max(24, ...pts.map((p) => p.distanceTo(center)));
         const dist = THREE.MathUtils.clamp(span * (tall ? 2.35 : 1.85), 42, home()[1]);
         warpTo(center, camFrom(center, dist, 0.9));
       }
+      return matchedCount;
     },
 
     zoom(k) {
       const t = controls.target.clone();
       const d = camera.position.clone().sub(t);
-      const nextLen = THREE.MathUtils.clamp(d.length() * k, 14, 620);
+      const nextLen = THREE.MathUtils.clamp(d.length() * k, 14, 760);
       warpTo(t, t.clone().add(d.setLength(nextLen)));
     },
 
