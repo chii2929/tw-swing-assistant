@@ -1373,9 +1373,10 @@ function chipsTabHTML(code, loadingInfo = false) {
     <a class="ext-btn" href="https://www.cnyes.com/twstock/${encodeURIComponent(code)}/institution/investors" target="_blank" rel="noopener"><b>鉅亨網法人</b><span>三大法人與融資券</span></a>
     <a class="ext-btn" href="https://norway.twsthr.info/StockHolders.aspx?stock=${encodeURIComponent(code)}" target="_blank" rel="noopener"><b>神秘金字塔</b><span>千張大戶股權分散</span></a>
   </div>`;
+  const instDate = inst?.date || D?.chips?.[code]?.date || "";
   const instCard = inst
     ? `<section class="card">
-        <div class="hero-label"><h3>三大法人買賣超（張）</h3>${D?.info_at ? `<span class="dim">${esc(D.info_at)}</span>` : ""}</div>
+        <div class="hero-label"><h3>三大法人買賣超（張）</h3><span class="dim">${instDate ? esc(instDate) : "盤後更新"}</span></div>
         <div style="margin-top:8px">${list([
           ["外資", sg(inst.foreign || 0), cls(inst.foreign)],
           ["投信", sg(inst.trust || 0), cls(inst.trust)],

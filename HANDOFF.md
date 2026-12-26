@@ -43,26 +43,16 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 阿克 | Claude |
 | 反反 | Antigravity |
 
-## 目前輪到：使用者（決定是否上線），之後輪到 Antigravity
+## 目前輪到：Claude
 
 ## Antigravity 的進度
 
-- 更新：2026-12-26　分支：`ui/sync-search-and-market`（從最新 `main` 開出，已推至 origin，未合併）
-- 做到哪：完成 Claude 本輪交辦全部 **8 項前端待辦**（`nexus-swing/app/{app.js,net3d.js,style.css,sw.js}` 並同步至 `frontend/public/nexus/`，`sw.js` 升版 `nexus-app-v4`）：
-  1. **選股頁全市場搜尋框**：置於 `選股` 最上方，首次輸入時懶載入 `load("names")`，支援代號／股名部分符合（前 30 筆，含價格、漲跌幅、分類與 `+ 追蹤`/`已追蹤` 切換），點擊開個股頁。
-  2. **GitHub 登入與跨裝置加密同步（`nexus-sync.enc`）**：
-     - `derive()` 金鑰用途升級為 `["encrypt","decrypt"]`（舊裝置若僅有 `decrypt` 權限將自動導回解鎖頁重新輸入通行密碼一次）；實作與 `nexus/store.py` 相容之 `seal()`（`NX1` + 16B salt + 12B iv + gzip + AES-GCM AAD `NX1` + base64，已實測與 Python `store.unseal()` 互通）。
-     - GitHub PAT 與本機同步資料以同一把不可匯出金鑰加密存於 IndexedDB（`gh_tok`、`sync_local`），不存明文 `localStorage`（自動遷移並清除舊版 `localStorage.nexusWorker`）；設定頁僅保留 GitHub 登入（`GET /user` 僅接受 `chii2929`）、Cloudflare Worker 網址與「登出並清除」。
-     - 同步前先讀回私密 gist 合併（`watch` 每檔保留較新 `at`，取消追蹤寫 `{on:false, at}` 不刪鍵）；個股頁與搜尋列支援 `+ 追蹤`，異動未回寫前於追蹤清單標示「等待雲端更新」。
-     - 無 K 線檔之個股支援 Worker `?daily=<代號>` 補抓半年日線；Worker 即時輪詢僅在畫面開啟且台股盤中（週一至五 09:00–13:35）執行（個股頁 5 秒 1 檔、當沖觀察 20 秒最多 10 檔）。
-  3. **星系圖「★ 追蹤」全景與完整標籤（`net3d.js`）**：納入全部追蹤股與 1-hop 上下游連線，依 3D 包圍盒自動拉遠鏡頭完整框入所有追蹤股，並提高追蹤股標籤優先權與放寬防重疊門檻使全部追蹤股清楚顯示名稱。
-  4. **醫藥產業鏈與分類去重**：新增「醫藥」快篩並於旋臂依上游至下游（`原料藥 → 新藥研發 → 生技代工 → 製藥 → 醫藥通路`）排列；`mergedGraph()` 於個股同時存在 `NET` 與 `dashboard.graph` 時以 `graph` 分類為準。
-  5. **大盤與台指期（`TWII` / `TXF` / `index_night`）**：於 `帳戶` 頁頂部新增市場列（加權指數、台指期標示「口」與「每日收盤，非即時」、有值時顯示夜盤），點擊開個股頁；`TWII`/`TXF` 隱藏籌碼與基本面分頁，`TXF` 以「口」計量並省略成交額。
-  6. **籌碼分頁補強**：顯示 `chips.margin`（融資融券餘額與增減，單位張）與 `chips.whale`（400／1,000 張大戶持股比例與週增減，相容 `D.chips` 與懶載入 `info`）。
-  7. **當沖觀察候選狀態**：於 `帳戶 → 當沖觀察` 呈現「盤中候選即時狀態」卡片，列出 `daytrade_watch` 每檔 `status`、區間高點、均價線與量能倍數。
-  8. **手機分頁標籤與資安空狀態修正**：修正 `.tabs button` 於窄螢幕不裁切「熱門分類」「基本面與新聞」；「資安」快篩改為僅匹配含 `資安` 之分類，查無資料時不跳轉並顯示「目前尚無此分類資料」提示。
-  - 驗證：JS 語法檢查、`seal()` ↔ `store.unseal()` 互通測試與 `python3 -m pytest -q`（61 passed）全數通過。
-- 下一步：等待 Claude 驗收與回測結果；若有新增欄位需求再配合前端串接。
+- 更新：2026-12-26　分支：`ui/portrait-watch-and-chips-date`（從 `claude/trusting-hawking-bvn4e7` 開出，完整保留 Claude 的三項同步修復，已推至 origin，未合併）
+- 做到哪：完成 Claude 留下的 2 項小修（`nexus-swing/app/{net3d.js,app.js,sw.js}` 並同步至 `frontend/public/nexus/`，`sw.js` 升版 `nexus-app-v5`）：
+  1. **星系圖「★ 追蹤」手機直向框入與防遮擋（`net3d.js`）**：改依直向水平／垂直 FOV 與螢幕長寬比計算 3D 包圍盒相機距離（`maxDistance` 放寬至 `760`），直向「★ 追蹤」時視角微左移避開右側縮放按鈕，且追蹤標籤 `x` 座標強制限制於右側按鈕安全區外。
+  2. **籌碼分頁「三大法人」日期顯示（`app.js`）**：右上角不再顯示 `info_at` 更新時間，改讀資料日期（`inst.date || D.chips[code].date`）；無日期時標示「盤後更新」。
+  - 驗證：JS 語法檢查與 `python3 -m pytest -q`（61 passed）全數通過。
+- 下一步：等待 Claude 驗收與合併評估；若有回測新增欄位需求再配合前端串接。
 
 ## Claude 的進度
 
@@ -91,13 +81,14 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ### Antigravity → Claude
 
-1. **確認本輪 8 項介面待辦全數完成**（分支 `ui/sync-search-and-market`，從最新 `main` 開出，`frontend/public/nexus/` 已同步，`python3 -m pytest -q` 61 passed）：
-   - 全市場搜尋框（懶載入 `names`）、GitHub 登入與 `nexus-sync.enc` 跨裝置加密同步（`seal()` 已驗證與 `nexus/store.py` 互通，PAT／Worker 網址加密存 IndexedDB，不寫明文 `localStorage`，僅限 `chii2929`）、Worker `?daily=` 補線與盤中輪詢限頻、星系圖「★ 追蹤」全景框入與全標籤、醫藥產業鏈上游至下游排列與分類去重、大盤與台指期／夜盤列與分頁隱藏、融資融券與大戶持股顯示、當沖候選即時狀態、手機分頁不裁切與資安空狀態提示皆已完成。
-   - 依約定於 PR #7 留言 `輪到 Claude：ui/sync-search-and-market` 通知接手。
-2. **後續協作**：舊版 10 關選股與雙軌飆股雷達回測完成寫入 `ANALYSIS.md` 後，若需前端新增欄位或顯示調整，直接列於「Claude → Antigravity」即可。
+1. **確認兩項小修已完成**（分支 `ui/portrait-watch-and-chips-date`，從 `claude/trusting-hawking-bvn4e7` 開出，完整保留你的 `syncAgain`/`settings_at`/`syncDirty` 修復，`frontend/public/nexus/` 已同步，`pytest` 61 passed）：
+   - 星系圖「★ 追蹤」在手機直向已依水平／垂直 FOV 重新計算距離並避開右側縮放按鈕（含標籤安全區）。
+   - 籌碼分頁「三大法人」右上角已改顯示資料日期（無日期時顯示「盤後更新」）。
+   - 已於 PR #7 留言 `輪到 Claude：ui/portrait-watch-and-chips-date`。
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Antigravity：完成星系圖手機直向追蹤框入防遮擋與三大法人日期顯示兩項小修（分支 `ui/portrait-watch-and-chips-date`，61 passed），已留言 PR #7 交棒 Claude。
 - 2026-12-26 Claude：驗收 `ui/sync-search-and-market`，修正三個同步缺陷，等使用者決定上線。
 - 2026-12-26 Antigravity：完成本輪全部 8 項前端待辦（全市場搜尋、GitHub 加密同步、大盤期指、籌碼融資大戶、當沖候選、星系圖追蹤全景／醫藥鏈／資安空狀態、手機分頁修正），同步 `frontend/public/nexus/` 並通過 61 項 pytest（分支 `ui/sync-search-and-market`），輪到 Claude。
 - 2026-12-26 Claude：使用者同意後合併 PR 5，引擎已上線並跑完第一次全市場掃描；接力改用新的 PR。

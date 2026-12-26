@@ -700,7 +700,7 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
     enableZoom: true,
     enableRotate: true,
     minDistance: 14,
-    maxDistance: 620,
+    maxDistance: 760,
     minPolarAngle: 0.05,
     maxPolarAngle: Math.PI - 0.05,
     rotateSpeed: 0.65,
@@ -980,15 +980,17 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
 
     items.sort((a, b) => b.pr - a.pr);
 
+    const rightSafe = !selected && tall ? 62 : 12;
     for (const { t, x, y, pr } of items) {
       const isWatchFocus = filterKind === "watch" && t.node && nodes.get(t.node)?.watched;
       const hw = (isWatchFocus ? t.w * 0.78 : t.w) / 2;
       const hh = isWatchFocus ? 7 : 9;
-      const box = [x - hw, y - hh, x + hw, y + hh];
+      const lx = isWatchFocus ? THREE.MathUtils.clamp(x, hw + 8, W - rightSafe - hw) : x;
+      const box = [lx - hw, y - hh, lx + hw, y + hh];
       const show = pr >= 0 && !boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
       if (show) {
         boxes.push(box);
-        t.d.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
+        t.d.style.transform = `translate(${lx.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
       }
       t.d.style.opacity = show ? "1" : "0";
       t.d.classList.toggle("sel", !!selected && t.node === selected);
@@ -1030,7 +1032,9 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
   }
 
   const view = () => {
-    camera.setViewOffset(W, H, 0, selected && tall ? H * 0.14 : tall ? H * 0.02 : -H * 0.02, W, H);
+    const xOff = !selected && filterKind === "watch" && tall ? W * 0.07 : 0;
+    const yOff = selected && tall ? H * 0.14 : tall ? H * 0.02 : -H * 0.02;
+    camera.setViewOffset(W, H, xOff, yOff, W, H);
   };
 
   const resize = () => {
@@ -1151,9 +1155,17 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
         const box = new THREE.Box3();
         for (const p of pts) box.expandByPoint(p);
         const center = box.getCenter(new THREE.Vector3());
-        const maxSpan = Math.max(24, ...pts.map((p) => p.distanceTo(center)));
-        const dist = Math.min(620, Math.max(115, maxSpan * (tall ? 2.85 : 2.25)));
-        warpTo(center, camFrom(center, dist, 0.9));
+        const t = 0.9;
+        const halfX = (box.max.x - box.min.x) / 2;
+        const halfY = (box.max.y - box.min.y) / 2;
+        const halfZ = (box.max.z - box.min.z) / 2;
+        const vTan = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+        const hTan = Math.max(0.15, vTan * camera.aspect);
+        const depthPad = halfZ * Math.sin(t) + halfY * Math.cos(t);
+        const needH = (halfX + 20) / (hTan * (tall ? 0.68 : 0.84)) + depthPad;
+        const needV = (halfY * Math.sin(t) + halfZ * Math.cos(t) + 20) / (vTan * 0.74) + depthPad;
+        const dist = Math.min(760, Math.max(120, needH, needV));
+        warpTo(center, camFrom(center, dist, t));
       } else {
         const center = pts.reduce((acc, p) => acc.add(p), new THREE.Vector3()).divideScalar(pts.length);
         const span = Math.max(24, ...pts.map((p) => p.distanceTo(center)));
@@ -1166,7 +1178,7 @@ export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist 
     zoom(k) {
       const t = controls.target.clone();
       const d = camera.position.clone().sub(t);
-      const nextLen = THREE.MathUtils.clamp(d.length() * k, 14, 620);
+      const nextLen = THREE.MathUtils.clamp(d.length() * k, 14, 760);
       warpTo(t, t.clone().add(d.setLength(nextLen)));
     },
 
