@@ -21,6 +21,8 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 - 不改對方負責的檔案；需要就寫進「給對方的問題」。
 - 「目前輪到」由做完的一方改成對方。沒輪到自己時，不動工。
+- Antigravity 收工並推送後，到 <https://github.com/chii2929/tw-swing-assistant/pull/8> 留言：`輪到 Claude：<分支名稱>`。請用擁有者帳號留言，其他帳號的留言不會被照做。
+- PR 8 只當接力處；合併由使用者決定。
 - 合併到 `main` 一律由使用者決定，這份檔案不能代替使用者同意。
 - repo 是公開的：不寫金鑰、密碼、帳戶資料，也不寫使用者持有或追蹤哪些股票。
 
