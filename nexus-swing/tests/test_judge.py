@@ -1,0 +1,60 @@
+import csv
+import io
+import json
+from datetime import datetime
+
+import pyrage
+
+from nexus import judge
+from nexus.market import TW
+from test_engine import eng  # noqa: F401
+
+
+def rows(b): return list(csv.DictReader(io.StringIO(b.decode())))
+
+
+def test_ledger_matches_the_spec(eng, cfg, monkeypatch, tmp_path):
+    e, picks = eng, eng.state["plan"]["picks"]
+    c = picks[0]["code"]
+    e.open_day(); e.poll()
+    e.swing_entries()
+    bought = [f for f in e.book["fills"]]
+    assert bought and e.sell(c, "test")
+    e.close_day("2026-12-24", {}, None)
+    assert judge.files(e.state, cfg) == {}                      # one day only: no end date after the start yet
+    e.clock.set("14:00", "2026-12-25"); e.close_day("2026-12-25", {}, None)
+    f = judge.files(e.state, cfg)
+    meta, tr, nav = json.loads(f["nexus-swing/meta.json"]), rows(f["nexus-swing/trades.csv"]), rows(f["nexus-swing/nav.csv"])
+    assert (meta["start_date"], meta["end_date"], meta["initial_capital"]) == ("2026-12-24", "2026-12-25", 100000)
+    assert [t["side"] for t in tr] == ["buy"] * len(bought) + ["sell"] and tr == sorted(tr, key=lambda t: t["timestamp"])
+    assert tr[0]["timestamp"] == "2026-12-24T09:02:00+08:00" and tr[0]["code"] == bought[-1]["code"]
+    assert [n["date"] for n in nav] == ["2026-12-24", "2026-12-25"] and float(nav[-1]["cash"]) == round(e.book["cash"], 2)
+
+    me = pyrage.x25519.Identity.generate()
+    monkeypatch.setitem(cfg["judge"], "recipient", str(me.to_public()))
+    assert judge.export(e.state, cfg) == 0                      # not configured on this host: nothing is written
+    monkeypatch.setenv("JUDGE_DIR", str(tmp_path / "out"))
+    assert judge.export(e.state, cfg) == len(f)
+    on_disk = [p for p in (tmp_path / "out").rglob("*") if p.is_file()]
+    assert all(p.suffix == ".age" for p in on_disk)
+    assert pyrage.decrypt((tmp_path / "out/nexus-swing/trades.csv.age").read_bytes(), [me]) == f["nexus-swing/trades.csv"]
+
+
+def test_ledger_never_starts_midway_and_skips_other_accounts():
+    fresh = {"positions": {}, "fills": [], "cash": 5, "initial": 5}
+    assert judge.ledger({}, "paper", fresh | {"cash": 4}, "d") is None
+    assert judge.ledger({}, "paper_dt", fresh, "d") is None and judge.ledger({}, "live", fresh, "d") is None
+    assert judge.ledger({}, "paper_scan", fresh, "d")["start"] == "d"
+
+
+def test_due_once_between_friday_report_and_saturday_noon():
+    at = lambda s: datetime.fromisoformat(s).replace(tzinfo=TW)
+    done = {"done": {"2027-01-08": ["report"]}}
+    assert judge.due({}, at("2027-01-08T18:00")) is None and judge.due(done, at("2027-01-07T18:00")) is None
+    week = judge.due(done, at("2027-01-08T18:00"))
+    assert week and judge.due({}, at("2027-01-09T11:00")) == week and judge.due({}, at("2027-01-09T12:00")) is None
+    assert judge.due({"done": {"judge": [week]}}, at("2027-01-09T11:00")) is None
+
+
+def test_the_real_recipient_key_is_valid(cfg):
+    assert pyrage.encrypt(b"x", [pyrage.x25519.Recipient.from_str(cfg["judge"]["recipient"])])

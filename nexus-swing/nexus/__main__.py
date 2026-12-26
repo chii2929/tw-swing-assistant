@@ -89,6 +89,8 @@ def run_phase(phase: str, day: str) -> str:
             pass                    # still answers Telegram commands below
         elif phase == "test-telegram":
             print("ok" if e.bot.send("✅ NEXUS-Swing 連線測試成功。輸入 /status 查看帳戶。") else "failed")
+        if phase != "session":
+            e.judge_export()
         e.commands()
     except Exception as ex:
         e.log("錯誤", f"⚠️ {phase} 執行失敗：{type(ex).__name__}: {ex}", True)

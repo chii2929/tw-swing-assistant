@@ -15,7 +15,7 @@ on:
         default: auto
 
 permissions:
-  contents: write      # nexus-state branch only
+  contents: write      # nexus-state branch, and judge-export/ on main
   actions: write       # hand a session over to a fresh runner before the 6h limit
 
 concurrency:
@@ -55,6 +55,7 @@ jobs:
         env:
           DATA_DIR: ${{ github.workspace }}/../state
           NEXUS_GIT: "1"
+          JUDGE_DIR: ${{ runner.temp }}/judge-export
           NEXUS_PASSPHRASE: ${{ secrets.NEXUS_PASSPHRASE }}
           PHASE: ${{ inputs.phase || 'auto' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.NEXUS_TELEGRAM_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
@@ -69,6 +70,23 @@ jobs:
           SHIOAJI_CA_BASE64: ${{ secrets.SHIOAJI_CA_BASE64 }}
           SHIOAJI_CA_PASSWORD: ${{ secrets.SHIOAJI_CA_PASSWORD }}
         run: python -m nexus "$PHASE"
+      - name: Publish the sealed weekly record for the referee
+        if: always() && steps.run.outcome != 'skipped'
+        run: |
+          [ -d "$RUNNER_TEMP/judge-export" ] || exit 0
+          for i in 1 2 3 4 5; do
+            git fetch -q --depth=1 origin main
+            git worktree remove --force ../judge 2>/dev/null || true
+            git worktree add -q --detach ../judge FETCH_HEAD
+            mkdir -p ../judge/judge-export
+            cp -r "$RUNNER_TEMP/judge-export/." ../judge/judge-export/
+            git -C ../judge add -- 'judge-export/*.age'
+            git -C ../judge diff --cached --quiet && exit 0
+            git -C ../judge commit -q -m "judge export"
+            git -C ../judge push -q origin HEAD:main && exit 0
+            sleep 10
+          done
+          exit 1
       - name: Hand over to a fresh runner
         if: steps.run.outputs.result == 'handoff'
         env:

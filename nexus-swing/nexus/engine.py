@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 
-from . import ai, backtest as B, broker as BK, feeds, news, store, strategy as S, sync, themes, universe as U
+from . import ai, backtest as B, broker as BK, feeds, judge, news, store, strategy as S, sync, themes, universe as U
 from . import info as I
 from .market import add_business_days, fee, floor_tick, hm, now, tax
 from .telegram import Bot
@@ -444,7 +444,9 @@ class Engine:
         pos = self.book["positions"].get(code)
         return U.NAMES.get(code) or (pos or next((r for r in self.source.get("picks", []) if r["code"] == code), {})).get("name", code)
 
-    def _fill(self, side: str, code: str, n: int, px: float, kind: str, why: str, name: str) -> None:
+    def _fill(self, side: str, code: str, n: int, px: float, kind: str, why: str, name: str, sent: datetime) -> None:
+        if (rec := self.state.get("judge", {}).get("books", {}).get(self.key)) is not None:
+            rec["trades"].append([sent.strftime("%Y-%m-%dT%H:%M:%S+08:00"), code, side, n, round(px, 4)])
         self.book["fills"].insert(0, {"t": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "side": side, "code": code, "name": name,
                                       "shares": n, "price": round(px, 2), "kind": kind, "why": why, "source": self.q[code]["source"]})
         del self.book["fills"][400:]
@@ -457,6 +459,8 @@ class Engine:
             return False
         self.announce("buy", code, f"📡 訊號觸發：{KIND[kind]}買進 {name}({code}) 現價 {q['price']:g}\n理由：{why}",
                       f"📤 送出委託：買進 {name}({code}) {n:,} 股，限價 {limit:g}，停損 {stop:g} [{self.desk.label}]")
+        judge.ledger(self.state, self.key, b, self.today)
+        sent = self.clock()
         n, px = self.desk.execute("buy", code, n, q, limit)
         if not n:
             return False
@@ -467,7 +471,7 @@ class Engine:
         b["positions"][code] = {"code": code, "name": name, "kind": kind, "shares": n, "entry": round(px, 3), "cost": cost, "stop": stop,
                                 "initial_stop": stop, "held": 0, "exit": None, "atr": atr, "target": target,
                                 "opened": self.today, "opened_at": self.clock().strftime("%H:%M:%S"), "why": why}
-        self._fill("buy", code, n, px, kind, why, name)
+        self._fill("buy", code, n, px, kind, why, name, sent)
         self.log("買進", f"🔴 {KIND[kind]}買進 {name}({code})\n{n:,} 股 @ {px:g}，成本 NT${cost:,.0f}\n停損 {stop:g}"
                  + (f"｜目標 {target:.2f}" if target else "") + f"\n理由：{why}\n[{self.desk.label}｜{q['source']}]", True)
         return True
@@ -476,6 +480,7 @@ class Engine:
         p, q = self.book["positions"][code], self.q[code]
         self.announce("sell", code, f"📡 訊號觸發：{KIND[p['kind']]}賣出 {p['name']}({code}) 現價 {q['price']:g}\n原因：{why}",
                       f"📤 送出委託：賣出 {p['name']}({code}) {p['shares']:,} 股 [{self.desk.label}]")
+        sent = self.clock()
         n, px = self.desk.execute("sell", code, p["shares"], q)
         if not n:
             return False
@@ -495,7 +500,7 @@ class Engine:
         b["trades"].insert(0, {"code": code, "name": p["name"], "kind": p["kind"], "shares": n, "entry": p["entry"], "exit": round(px, 2),
                                "in": f"{p['opened']} {p['opened_at']}", "out": self.clock().strftime("%Y-%m-%d %H:%M:%S"),
                                "pnl": round(pnl), "ret": round(pnl / cost, 4), "held": p["held"], "why": why})
-        self._fill("sell", code, n, px, p["kind"], why, p["name"])
+        self._fill("sell", code, n, px, p["kind"], why, p["name"], sent)
         self.log("賣出", f"{'🎉' if pnl > 0 else '🟢'} {KIND[p['kind']]}賣出 {p['name']}({code})\n{n:,} 股 @ {px:g}（進價 {p['entry']:g}）\n"
                  f"淨損益 NT${pnl:+,.0f}（{pnl / cost:+.2%}，已扣稅費）\n原因：{why}\n[{self.desk.label}｜{q['source']}]", True)
         return True
@@ -713,6 +718,8 @@ class Engine:
         if S.update_fuse(b, eq, self.cfg["risk"]):
             self.log("風控", f"🛑 {KIND[self.sleeve]}帳戶回撤達 {self.cfg['risk']['dd_halt']:.0%}，熔斷停止買進 {b['halt']} 個交易日", True)
         b["equity"].append({"date": day, "equity": round(eq), "bench": bench})
+        if rec := judge.ledger(self.state, self.key, b, day):
+            rec["nav"].append([day, round(eq, 2), round(b["cash"], 2)])
 
     def summary(self) -> str:
         lines = []
@@ -947,6 +954,18 @@ class Engine:
         if datetime.fromisoformat(day).weekday() == 4:
             self.weekly()
 
+    def judge_export(self) -> None:
+        """Hand the record to the referee once a week. A failure must not touch trading."""
+        week = judge.due(self.state, self.clock())
+        if not week:
+            return
+        try:
+            if judge.export(self.state, self.cfg):
+                self.mark("judge", week)
+                self.log("裁判", "⚖️ 本週交易紀錄已加密匯出")
+        except Exception as ex:
+            self.log("錯誤", f"⚠️ 裁判紀錄匯出失敗：{type(ex).__name__}", True)
+
     def write_diary(self, kind: str, day: str) -> bool:
         """Append a diary entry: LLM text when available, otherwise the rule-based summary."""
         data = {"日期": day, "帳戶": self.summary(), "最近交易": self.both("trades")[:12], "大盤": self.state["plan"].get("regime"),
@@ -976,6 +995,11 @@ class Engine:
         intra = {c: feeds.intraday_bars(r, False) for c, r in feeds._pool(U.CODES, lambda c: feeds.yahoo_chart(c, "60d", "5m")) if r}
         dt = B.day_trade_test(intra, hist, self.cfg)
         old, self.state["params"] = self.params, wf["params"]
+        looked = 1                          # the day-trade test, plus every grid combination, all count as tries
+        for v in self.cfg["strategy"]["grid"].values():
+            looked *= len(v)
+        J = self.state.setdefault("judge", {})
+        J["trials"] = J.get("trials", 0) + looked + 1
         self.state["research"] = {"swing": {k: wf[k] for k in ("oos", "benchmark_0050", "equal_weight_universe", "period")},
                                   "daytrade": {k: v for k, v in dt.items() if k != "log"}, "at": self.clock().strftime("%Y-%m-%d %H:%M")}
         store.write("backtest", {"swing": wf, "daytrade": dt, "at": self.state["research"]["at"]})

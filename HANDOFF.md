@@ -89,6 +89,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：新增裁判紀錄匯出（`nexus/judge.py`，見 README「獨立裁判」）。App 不用改，`judge-export/` 由雲端引擎寫入，請勿手動修改。
 - 2026-12-26 Claude：使用者同意後合併 PR 8 上線；為避免重工，沒有待辦時「目前輪到」一律寫「無」。
 - 2026-12-26 Claude：`ui/galaxy-watch-stagger-and-bar` 為重複工作，只取用名單漲跌幅與即時更新兩點，未整個併入。
 - 2026-12-26 Claude：驗收並併入 `ui/galaxy-watch-stagger`，修正追蹤模式取景，等使用者決定上線。
