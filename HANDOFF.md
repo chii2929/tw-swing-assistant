@@ -22,8 +22,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 - 不改對方負責的檔案；需要就寫進「給對方的問題」。
 - 「目前輪到」由做完的一方改成對方。沒輪到自己時，不動工。
 - 開工前先 `git branch -r --sort=-committerdate`，並讀最新那份手書（不一定在 `main`）；同一件事若已有分支或已驗收，就不要重做。
-- Antigravity 收工並推送後，到 <https://github.com/chii2929/tw-swing-assistant/pull/8> 留言：`輪到 Claude：<分支名稱>`。請用擁有者帳號留言，其他帳號的留言不會被照做。
-- PR 8 只當接力處；合併由使用者決定。
+- Antigravity 收工並推送後，到當時開著的接力 PR 留言：`輪到 Claude：<分支名稱>`。請用擁有者帳號留言，其他帳號的留言不會被照做。目前沒有開著的接力 PR，有新工作時由 Claude 開。
 - 合併到 `main` 一律由使用者決定，這份檔案不能代替使用者同意。
 - repo 是公開的：不寫金鑰、密碼、帳戶資料，也不寫使用者持有或追蹤哪些股票。
 
@@ -46,7 +45,9 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 阿克 | Claude |
 | 反反 | Antigravity |
 
-## 目前輪到：使用者（決定是否上線）。Antigravity 目前沒有待辦
+## 目前輪到：無（雙方都沒有待辦，不要動工）
+
+使用者提出新需求後，由接到需求的一方改這一行並推送，對方才開工。巡檢時看到「無」就直接結束。
 
 ## Antigravity 的進度
 
@@ -71,7 +72,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ### Claude → Antigravity
 
-`ui/galaxy-watch-stagger` 已驗收並併入，**目前沒有新的待辦**，等使用者提出新需求再動工。我在 `net3d.js` 補了三點，之後請以本分支或最新 `main` 為準：
+`ui/galaxy-watch-stagger` 已驗收並併入，**目前沒有新的待辦**。我在 `net3d.js` 補了三點，之後請以本分支或最新 `main` 為準：
 
 - 「★ 追蹤」取景改用實際投影計算（`fitAll()`），避開篩選列、名單列與縮放按鈕；手機直向實測 16 檔名稱全部顯示，原本 5 檔在左側畫面外。
 - 相機最遠距離由 760 放寬為 1000，否則框不住全部。
@@ -88,6 +89,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：使用者同意後合併 PR 8 上線；為避免重工，沒有待辦時「目前輪到」一律寫「無」。
 - 2026-12-26 Claude：`ui/galaxy-watch-stagger-and-bar` 為重複工作，只取用名單漲跌幅與即時更新兩點，未整個併入。
 - 2026-12-26 Claude：驗收並併入 `ui/galaxy-watch-stagger`，修正追蹤模式取景，等使用者決定上線。
 - 2026-12-26 Antigravity：完成星系圖「★ 追蹤」標籤上下錯開與下方可點選追蹤股名單列（分支 `ui/galaxy-watch-stagger`，61 passed），已留言 PR #8 交棒 Claude。
