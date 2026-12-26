@@ -43,8 +43,8 @@ def test_ledger_matches_the_spec(eng, cfg, monkeypatch, tmp_path):
 def test_ledger_never_starts_midway_and_skips_other_accounts():
     fresh = {"positions": {}, "fills": [], "cash": 5, "initial": 5}
     assert judge.ledger({}, "paper", fresh | {"cash": 4}, "d") is None
-    assert judge.ledger({}, "paper_dt", fresh, "d") is None and judge.ledger({}, "live", fresh, "d") is None
-    assert judge.ledger({}, "paper_scan", fresh, "d")["start"] == "d"
+    assert judge.ledger({}, "live", fresh, "d") is None and judge.ledger({}, "live_dt", fresh, "d") is None
+    assert all(judge.ledger({}, k, fresh, "d")["start"] == "d" for k in ("paper", "paper_scan", "paper_dt"))
 
 
 def test_due_once_between_friday_report_and_saturday_noon():
@@ -58,3 +58,17 @@ def test_due_once_between_friday_report_and_saturday_noon():
 
 def test_the_real_recipient_key_is_valid(cfg):
     assert pyrage.encrypt(b"x", [pyrage.x25519.Recipient.from_str(cfg["judge"]["recipient"])])
+
+
+def test_no_round_trip_inside_one_minute(eng):
+    e = eng
+    c = next(iter(e.quotes.px))
+    e.open_day(); e.poll()
+    with e.using("daytrade"):
+        e.open_day()
+        e.book["positions"][c] = dict(code=c, name=c, kind="daytrade", shares=1000, entry=10, cost=10000, stop=1e9, initial_stop=1e9, held=0, exit=None, atr=1,
+                                      target=None, opened=e.today, opened_at="09:02:10", why="")
+        e.manage_exits("09:02")
+        assert c in e.book["positions"]
+        e.clock.set("09:03"); e.manage_exits("09:03")
+        assert c not in e.book["positions"]
