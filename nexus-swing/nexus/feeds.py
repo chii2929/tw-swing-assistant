@@ -1,4 +1,4 @@
-"""Market data. Real-time chain: Fugle (key) -> TWSE MIS (official, ~5s) -> Yahoo (delayed).
+"""Market data. Real-time chain: TWSE MIS (official, ~5s) -> Fugle (key, backup) -> Yahoo (delayed).
 
 Every quote carries its exchange timestamp so callers can refuse stale data.
 """
@@ -112,16 +112,17 @@ class Quotes:
     def get(self, codes: list[str], priority: list[str] = ()) -> dict[str, dict]:
         out: dict[str, dict] = {}
         errors = []
-        if self.fugle_key and priority:
-            try:
-                out |= self.fugle(list(priority))
-            except Exception as e:
-                errors.append(f"Fugle {type(e).__name__}")
-        rest = [c for c in codes if c not in out]
         try:
-            out |= self.mis(rest)
+            out |= self.mis(list(codes))
         except Exception as e:
             errors.append(f"MIS {type(e).__name__}")
+        # The Fugle key is shared with the owner's other app (60 requests a minute in all), so it is only a backup here.
+        lack = [c for c in priority if c not in out]
+        if self.fugle_key and lack:
+            try:
+                out |= self.fugle(lack)
+            except Exception as e:
+                errors.append(f"Fugle {type(e).__name__}")
         rest = [c for c in codes if c not in out]
         if len(rest) > len(codes) // 2:
             out |= self.yahoo(rest)

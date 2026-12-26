@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 
-from . import ai, backtest as B, broker as BK, feeds, news, store, strategy as S, themes, universe as U
+from . import ai, backtest as B, broker as BK, feeds, news, store, strategy as S, sync, themes, universe as U
 from . import info as I
 from .market import add_business_days, fee, floor_tick, hm, now, tax
 from .telegram import Bot
@@ -32,6 +32,7 @@ class Engine:
         self.state = store.read("state", {}) or {
             "books": {}, "plan": {}, "done": {}, "journal": [], "diary": [], "paused": False, "stopped": False, "tg_offset": 0, "params": None, "research": {}}
         self.info: dict = store.read("info", {})
+        self._synced = 0.0
         self.bars: dict[str, list[dict]] = store.read("intraday", {})
         self.q: dict[str, dict] = {}
         self._cum: dict[str, int] = {}
@@ -388,6 +389,7 @@ class Engine:
         good = [c for c in codes if re.fullmatch(r"\d{4,6}[A-Z]?", c)]
         cur = self.state.setdefault("watch", [])
         self.state["watch"] = [*cur, *[c for c in good if c not in cur]][:60] if add else [c for c in cur if c not in good]
+        self.state.setdefault("watch_at", {}).update({c: {"on": add, "at": int(self.clock().timestamp() * 1000)} for c in good})
         if good:
             try:
                 self.refresh_watch()
@@ -762,7 +764,42 @@ class Engine:
             checks.append(("樣本外 Sharpe 高於 0050", f"{oos.get('sharpe', '—')} / {bm.get('sharpe', '—')}", bool(oos) and oos["sharpe"] > bm.get("sharpe", 9)))
         return {"checks": [{"label": a, "value": v, "ok": bool(o)} for a, v, o in checks], "passed": all(o for _, _, o in checks)}
 
+    def sync_phone(self) -> None:
+        """Watchlist edits made in the app. The newest change per stock wins, whether it came from a phone or Telegram."""
+        if time.time() - self._synced < 60:
+            return
+        self._synced = time.time()
+        try:
+            got = sync.pull()
+            self.state.pop("sync_error", None)
+        except Exception as e:
+            why = str(e) if isinstance(e, sync.SyncError) else type(e).__name__
+            if self.state.get("sync_error") != why and isinstance(e, sync.SyncError):      # say it once, not every minute
+                self.log("錯誤", f"⚠️ 手機同步失敗：{why}", True)
+            self.state["sync_error"] = why
+            return
+        if not got:
+            return
+        self.state["sync_at"] = got.get("at")
+        seen, now_ms, changed = self.state.setdefault("watch_at", {}), self.clock().timestamp() * 1000, False
+        for c, x in (got.get("watch") or {}).items():
+            if not (re.fullmatch(r"\d{4,6}[A-Z]?", str(c)) and isinstance(x, dict) and isinstance(x.get("at"), (int, float))):
+                continue
+            if not seen.get(c, {"at": 0})["at"] < x["at"] <= now_ms + 300_000:
+                continue
+            on, cur = bool(x.get("on")), self.state.setdefault("watch", [])
+            seen[c] = {"on": on, "at": int(x["at"])}
+            if on != (c in cur):
+                changed = True
+                self.state["watch"] = [*cur, c][:60] if on else [k for k in cur if k != c]
+        if changed:
+            try:
+                self.refresh_watch()
+            except Exception as e:
+                self.log("錯誤", f"追蹤清單資料更新失敗（{type(e).__name__}），下次盤後重試")
+
     def commands(self) -> None:
+        self.sync_phone()
         # Update ids are per bot: keeping the old bot's offset would silently drop /stop sent to a new one.
         bot = getattr(self.bot, "id", "")
         if self.state.get("tg_bot", bot) != bot or ("tg_bot" not in self.state and self.state["tg_offset"]):
@@ -981,7 +1018,7 @@ class Engine:
             "trades": self.both("trades")[:200], "fills": self.both("fills")[:200], "gate": self.gate(), "diary": self.state["diary"][:60], "ai_usage": self.state.get("ai_usage"),
             "plan": {**{k: v for k, v in plan.items() if k != "rank"}, "picks": picks}, "rank": [{k: v for k, v in r.items() if k not in ("avg_volume", "turnover")} for r in plan.get("rank", [])],
             "quotes": {c: {k: q.get(k) for k in ("name", "price", "prev", "open", "high", "low", "volume", "asks", "bids", "limit_up", "limit_down", "date", "ts", "source")} for c, q in (board | self.q | self.index_quotes()).items()},
-            "index_night": (self.index_quotes().get("TXF") or {}).get("night"), "bot": self.state.get("bot_name"),
+            "index_night": (self.index_quotes().get("TXF") or {}).get("night"), "bot": self.state.get("bot_name"), "watch_at": self.state.get("watch_at", {}), "sync": {"at": self.state.get("sync_at"), "error": self.state.get("sync_error")},
             "scan": {**{k: v for k, v in (self.state.get("scan") or {}).items() if k != "rank"}, "account": acc.pop("scan"), "positions": [p for p in pos if p["kind"] == "scan"],
                      "trades": self.both("trades", ("scan",))[:200], "fills": self.both("fills", ("scan",))[:200]},
             "news": self._news, "journal": self.state["journal"][:200], "risk": self.cfg["risk"], "params": self.params,

@@ -113,3 +113,14 @@ def test_index_and_futures_are_shown_but_not_polled_or_traded(ready):
     assert not {"TXF", "TWII"} & set(e.watch()) and d["bot"] == "my_bot"
     e.make_plan()
     assert "TXF" in store.read("daily", {})
+
+
+def test_fugle_is_only_a_backup(monkeypatch):
+    q = feeds.Quotes()
+    q.fugle_key, asked = "k", []
+    row = lambda c: {"code": c, "source": "x", "date": "2026-12-24", "volume": 1, "price": 1}
+    monkeypatch.setattr(q, "fugle", lambda cs: asked.append(cs) or {c: row(c) for c in cs})
+    monkeypatch.setattr(q, "mis", lambda cs: {c: row(c) for c in cs})
+    assert set(q.get(["1", "2"], ["1"])) == {"1", "2"} and asked == []
+    monkeypatch.setattr(q, "mis", lambda cs: {"2": row("2")})
+    assert set(q.get(["1", "2"], ["1"])) == {"1", "2"} and asked == [["1"]]

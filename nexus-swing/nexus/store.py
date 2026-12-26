@@ -52,26 +52,37 @@ def _salt() -> bytes:
     return os.urandom(16)
 
 
+def _dump(obj) -> bytes:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def seal(obj) -> bytes:
+    salt, nonce = _salt(), os.urandom(12)
+    return MAGIC + salt + nonce + _key(passphrase(), salt).encrypt(nonce, gzip.compress(_dump(obj), 6), MAGIC)
+
+
+def unseal(b: bytes):
+    return json.loads(gzip.decompress(_key(passphrase(), b[3:19]).decrypt(b[19:31], b[31:], MAGIC)))
+
+
 def read(name: str, default):
     enc, plain = data_dir() / f"{name}.enc", data_dir() / f"{name}.json"
     if enc.exists():
         from cryptography.exceptions import InvalidTag
         b = enc.read_bytes()
         try:
-            return json.loads(gzip.decompress(_key(passphrase(), b[3:19]).decrypt(b[19:31], b[31:], MAGIC)))
+            return unseal(b)
         except InvalidTag:
             raise LockedError("NEXUS_PASSPHRASE 與既有資料不符，已停止執行以保護帳戶紀錄") from None
     return json.loads(plain.read_text(encoding="utf-8")) if plain.exists() else default
 
 
 def write(name: str, obj) -> None:
-    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode()
-    if p := passphrase():
-        salt, nonce = _salt(), os.urandom(12)
-        raw, ext = MAGIC + salt + nonce + _key(p, salt).encrypt(nonce, gzip.compress(raw, 6), MAGIC), "enc"
+    if passphrase():
+        raw, ext = seal(obj), "enc"
         (data_dir() / f"{name}.json").unlink(missing_ok=True)
     else:
-        ext = "json"
+        raw, ext = _dump(obj), "json"
     tmp = data_dir() / f"{name}.tmp"
     tmp.write_bytes(raw)
     tmp.replace(data_dir() / f"{name}.{ext}")

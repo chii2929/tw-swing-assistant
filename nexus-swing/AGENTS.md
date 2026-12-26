@@ -53,6 +53,7 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
 | `daily` | `{代號: 同上格式}`，最近 40 日。與 `k_` 依日期合併，以 `daily` 為準 |
 | `intraday` | `{代號: [{d,t,o,h,l,c,v}]}`，當日 5 分 K |
 | `scan` | 全市場掃描結果 `{asof, rows[]}`，約 600 檔，欄位同 `scan.picks[]`，可依 `cats`、`group` 篩選；入選與持有的股票另有 `k_` 與 `daily` |
+| （gist）`nexus-sync.enc` | 手機寫、引擎只讀。內容是 base64，解開後與其他 `.enc` 同格式（`NX1`＋salt 16＋nonce 12＋密文，gzip JSON，AAD 為 `NX1`），金鑰也用同一組。JSON：`{kind:"nexus-sync", v:1, at:毫秒, watch:{代號:{on:bool,at:毫秒}}, settings:{…}}`。引擎只採用 `watch`，每檔以時間較新者為準；`settings` 只供手機之間同步 |
 | `names` | 搜尋用：`{代號:[名稱,分類,收盤價,漲跌幅]}`，包含上市櫃、ETF、興櫃，約 0.12 MB |
 | `info` | 全部上市櫃的 `chips`（格式為 `{代號:{foreign,trust,dealer,total}}`）、`margin`、`whale`（格式同上，直接以代號為鍵）、`fundamentals`、`listed{代號:[名稱,產業代碼]}`、`emerging`（興櫃行情）。約 0.5 MB，需要核心池以外的股票時再載入 |
 | `backtest` | `swing`、`daytrade` 回測結果 |
@@ -80,5 +81,7 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
 - `quotes.TWII`（加權指數，盤中即時）、`quotes.TXF`（台指期近月，`volume` 單位是口、只有每日收盤、`ts` 為 null）；K 線在 `k_TWII`、`k_TXF`。台指期換月沒有還原，換月日會有跳空
 - `index_night`：台指期當日早上結束的夜盤收盤價，可能為 null
 - `bot`：Telegram 機器人帳號名稱，可能為 null。`https://t.me/<bot>?start=watch_2330` 會打開對話，使用者按「開始」就加入追蹤；`unwatch_2330` 是移除；多檔用底線相連（總長 64 字元內）
+- `watch_at{代號:{on,at}}`：引擎目前採用的每檔最後一次異動（毫秒時間），手機用它和自己的紀錄比新舊
+- `sync`：`{at, error}`，引擎最近讀到的手機同步時間與錯誤訊息
 - `info_at`：以上盤後資料的更新時間
 - `news` `journal` `diary` `gate` `risk` `params` `ai_usage`

@@ -59,6 +59,7 @@ jobs:
           PHASE: ${{ inputs.phase || 'auto' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.NEXUS_TELEGRAM_BOT_TOKEN || secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GIST_SYNC_TOKEN: ${{ secrets.GIST_SYNC_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           FUGLE_API_KEY: ${{ secrets.FUGLE_API_KEY }}
           TRADING_MODE: ${{ vars.TRADING_MODE || 'paper' }}

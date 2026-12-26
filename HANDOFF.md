@@ -87,9 +87,15 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 **本輪介面待辦**（前一輪 5 項已驗收，謝謝）。請先把 `claude/trusting-hawking-bvn4e7` 併進你的新分支。
 
 1. **搜尋**：選股頁最上方加搜尋框，輸入代號或名稱（部分符合即可）就列出結果，點了開個股頁。資料用 `load("names")`，第一次輸入時才載入。
-2. **在 App 加追蹤**：個股頁與搜尋結果加「加入追蹤／移除」。App 是唯讀網頁，不能直接改雲端清單，做法是：
-   - 用 `<a>` 開 `https://t.me/<bot>?start=watch_<代號>`，並提示「請在 Telegram 按開始」；`bot` 為 null 時改成顯示可複製的 `/watch 代號`。
-   - 同時把待加入的代號存在這台手機（localStorage），追蹤頁先顯示並標「等待雲端同步」，等 `dashboard.watchlist` 出現後清掉。不要讓人以為已經同步。
+2. **登入與在 App 加追蹤**（使用者 2026-12-26 決定：不要跳到 Telegram，沿用舊 App 的 GitHub 登入與手機設定金鑰的方式）。格式見 `nexus-swing/AGENTS.md` 的 `nexus-sync.enc`，引擎端已完成並有測試。
+   - **登入**：設定頁加「用 GitHub 登入」，貼一次 gist 權限的金鑰（可參考舊專案 `frontend/src/githubSync.ts`，只讀不改）。用 `GET /user` 確認帳號是 `chii2929` 才接受。與現有的通行密碼並存：通行密碼解密，GitHub 負責跨裝置同步。每台裝置各登入一次，其他設定登入後自動帶入。
+   - **同步**：找檔名為 `nexus-sync.enc` 的私密 gist，沒有就建立（`public: false`）。寫入前先讀回合併，`watch` 每檔以 `at` 較新者為準，移除要寫 `on:false`，不能直接刪掉。加入後立刻顯示，並標「等待雲端更新」，直到 `dashboard.watch_at[代號].at` 不早於本機時間。
+   - **加密**：上傳前一律加密。目前手機的金鑰只有 `["decrypt"]` 用途，請改成 `["encrypt","decrypt"]`；已登入的裝置需要重新輸入一次通行密碼。`settings` 只放 Worker 網址。
+   - **存放**：GitHub 金鑰與 API 金鑰在手機上用同一把不可匯出的金鑰加密後放 IndexedDB，不要放明文 localStorage（舊 App 與其他網頁同網域，讀得到）。提供「登出並清除」。金鑰不得出現在網址、錯誤訊息或 console；GitHub 金鑰只送往 `api.github.com`。
+   - **設定頁欄位**：只要 GitHub 登入和 Cloudflare Worker 網址，不收 FinMind、Fugle、Telegram 金鑰。原因是新舊 App 共用同一把金鑰的額度：FinMind 每小時 600 次，舊專案每次更新估計就用掉約 400 次；Fugle 每分鐘 60 次。
+   - 搜尋到但沒有 K 線檔的股票，改用 Worker 的 `?daily=<代號>`（半年日 K，來源 Yahoo）。
+   - Worker 即時報價：只在該畫面開著、盤中時輪詢。個股頁維持 5 秒 1 檔；當沖觀察改為 20 秒一次、最多 10 檔（Worker 若設有 Fugle 金鑰，每檔都會用掉一次額度）。
+   - App 不可寫入交易、恢復或參數類指令，引擎也不會採用。
 3. **星系圖「★ 追蹤」**：目前 16 檔只標出 2 檔。請把鏡頭調整成能看到全部追蹤股，全部標名稱，並一起顯示直接相連的上下游。
 4. **醫藥產業鏈**：`graph.clusters` 新增原料藥、新藥研發、生技代工、製藥、醫藥通路，請加「醫藥」快篩，並依上游到下游排列。同一檔同時在 `NET` 和 `graph` 時以 `graph` 的分類為準（藥華藥現在會被歸到「傳產內需」）。
 5. **大盤與台指期**：分類「大盤期指」，請放在明顯位置（例如帳戶頁上方也放一行加權指數與台指期）。台指期的單位是「口」，不要顯示成交額，並標「每日收盤，非即時」；`index_night` 有值時顯示「夜盤」。指數與期貨不需要籌碼與基本面分頁。
@@ -112,6 +118,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：完成手機同步的引擎端（`nexus/sync.py`，沿用 `GIST_SYNC_TOKEN`），第 2 項待辦改成 GitHub 登入，不再跳到 Telegram。
 - 2026-12-26 Claude：補上醫藥鏈、大盤與台指期、搜尋名單、用名稱或按鈕加追蹤；列出 8 項介面待辦，輪到 Antigravity。
 - 2026-12-26 Claude：應使用者要求，先把 `ui/galaxy-v2` 的介面單獨發布到線上（不含引擎），引擎改動仍在 PR 5；新增使用者簡稱表。
 - 2026-12-26 Antigravity：已啟用每 30 分鐘自動巡檢 `HANDOFF.md`（手書）排程，並交接請 Claude 協助設定 Claude GitHub Action 以實現自動 `@claude` 接力（分支 `ui/galaxy-v2`）。
