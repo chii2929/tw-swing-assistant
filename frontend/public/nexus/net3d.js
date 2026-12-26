@@ -1,417 +1,957 @@
-// 3D Galaxy supply-chain network: overseas anchors form the galactic core,
-// Taiwan industry clusters radiate along 3D spiral arms with glowing orbital filaments.
+// 3D Milky Way of Industry Galaxies — dense, explorable multi-galaxy supply-chain universe.
+// Inspired by Google "100,000 Stars" and NASA Eyes: each industry cluster is its own
+// tilted mini spiral/elliptical galaxy embedded in a cohesive 3D Milky Way cosmos.
 import * as THREE from "three";
 import { OrbitControls } from "./orbit.js";
 
-const UP = new THREE.Color("#e05a5a");
-const DOWN = new THREE.Color("#2eb886");
-const FLAT = new THREE.Color("#94a3b8");
-const DIM = new THREE.Color("#1e293b");
+// Taiwan market convention: up = red, down = green
+const UP = new THREE.Color("#e86464");
+const DOWN = new THREE.Color("#34c794");
+const FLAT = new THREE.Color("#a8b8cc");
+const DIM_STAR = new THREE.Color("#1b2538");
+const WHITE = new THREE.Color("#ffffff");
+const CYAN_UP = new THREE.Color("#38bdf8");
+const AMBER_DOWN = new THREE.Color("#f59e0b");
+const GOLD_WATCH = new THREE.Color("#fde68a");
+const SAPPHIRE_HELD = new THREE.Color("#93c5fd");
 
-// Spiral arm assignment so related ecosystems sit naturally along cosmic arms.
-const ARMS = [
-  ["晶圓代工", "IC設計", "封測", "半導體設備", "記憶體"],
-  ["AI伺服器", "散熱機殼", "PCB載板", "網通光通訊"],
-  ["蘋果光學", "面板", "電源重電", "機器人軍工"],
-  ["航運", "金融", "傳產內需"],
+// Subtle low-saturation spectral palette for mini-galaxies (ice blue, soft teal,
+// silver-violet, warm ivory, muted coral, pale sapphire, mist lavender, cool pearl).
+const SPECTRAL_PALETTE = [
+  "#93c5fd", // ice blue
+  "#7dd3c8", // soft teal
+  "#b8b5e8", // silver-violet
+  "#e4d7be", // warm ivory
+  "#d9a094", // muted coral
+  "#8ab4e8", // pale sapphire
+  "#a9c8b4", // sage mist
+  "#c4b5e6", // mist lavender
+  "#cbd5e1", // cool pearl
+  "#94c9d8", // glacier cyan
 ];
 
-const FILTER_CLUSTERS = {
-  semi: new Set(["晶圓代工", "IC設計", "封測", "半導體設備", "記憶體"]),
-  ai: new Set(["AI伺服器", "散熱機殼", "PCB載板", "網通光通訊"]),
-  elec: new Set(["晶圓代工", "IC設計", "封測", "半導體設備", "記憶體", "AI伺服器", "散熱機殼", "PCB載板", "網通光通訊", "蘋果光學", "面板"]),
-  trad: new Set(["電源重電", "機器人軍工", "航運", "金融", "傳產內需"]),
+// Grand Milky Way spiral arm skeleton; unknown/dynamic clusters are slotted automatically.
+const ARMS = [
+  ["晶圓代工", "IC設計", "封測", "半導體設備", "記憶體"],
+  ["AI伺服器", "散熱機殼", "PCB載板", "網通光通訊", "資安軟體"],
+  ["蘋果光學", "面板", "電源重電", "機器人軍工"],
+  ["航運", "金融", "生技醫療", "傳產內需"],
+];
+
+// Dynamic cluster filter matchers (supports both built-in and runtime dashboard.graph clusters)
+const FILTER_RE = {
+  semi: /晶圓|IC|封測|半導體|記憶/i,
+  ai: /AI|伺服器|散熱|機殼|PCB|載板|網通|光通訊/i,
+  cyber: /資安|網通|光通訊|軟體|雲端/i,
+  elec: /晶圓|IC|封測|半導體|記憶|AI|伺服器|散熱|機殼|PCB|載板|網通|光通訊|蘋果|光學|面板|資安|軟體|電子/i,
+  trad: /電源|重電|機器人|軍工|航運|金融|傳產|內需|生技|醫療|鋼鐵|塑化|食品|紡織/i,
 };
 
-function makeGlowTexture() {
+// Deterministic PRNG (Mulberry32) for consistent, balanced cosmic geometry
+function rng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hashStr(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+// Crisp pinpoint star sprite with exponential-like luminous falloff
+function makeStarCoreTexture() {
   const c = document.createElement("canvas");
   c.width = c.height = 128;
   const ctx = c.getContext("2d");
-  const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
-  g.addColorStop(0, "rgba(255,255,255,0.95)");
-  g.addColorStop(0.25, "rgba(220,235,255,0.45)");
-  g.addColorStop(0.6, "rgba(147,197,253,0.12)");
-  g.addColorStop(1, "rgba(0,0,0,0)");
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0.0, "rgba(255,255,255,1)");
+  g.addColorStop(0.12, "rgba(248,252,255,0.92)");
+  g.addColorStop(0.28, "rgba(205,228,255,0.42)");
+  g.addColorStop(0.56, "rgba(147,197,253,0.10)");
+  g.addColorStop(1.0, "rgba(0,0,0,0)");
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(c);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
 }
 
-// Distribute stars in a compact 3D spherical cluster with golden-angle spacing.
-function packCluster(items, spread = 1.0) {
-  const sorted = [...items].sort((a, b) => b.r - a.r);
+// Astronomical diffraction star flare (pinpoint core + delicate 4-point cross spikes)
+function makeStarFlareTexture() {
+  const S = 256;
+  const mid = S / 2;
+  const c = document.createElement("canvas");
+  c.width = c.height = S;
+  const ctx = c.getContext("2d");
+
+  // Soft radial starlight aura
+  const aura = ctx.createRadialGradient(mid, mid, 0, mid, mid, mid);
+  aura.addColorStop(0.0, "rgba(255,255,255,1)");
+  aura.addColorStop(0.08, "rgba(245,250,255,0.88)");
+  aura.addColorStop(0.22, "rgba(195,222,255,0.34)");
+  aura.addColorStop(0.48, "rgba(147,197,253,0.08)");
+  aura.addColorStop(1.0, "rgba(0,0,0,0)");
+  ctx.fillStyle = aura;
+  ctx.fillRect(0, 0, S, S);
+
+  // Primary 4-point optical diffraction spikes (horizontal & vertical)
+  const drawSpike = (angle, len, width, alpha) => {
+    ctx.save();
+    ctx.translate(mid, mid);
+    ctx.rotate(angle);
+    const lg = ctx.createLinearGradient(-len, 0, len, 0);
+    lg.addColorStop(0.0, "rgba(255,255,255,0)");
+    lg.addColorStop(0.32, `rgba(220,236,255,${alpha * 0.22})`);
+    lg.addColorStop(0.47, `rgba(255,255,255,${alpha * 0.85})`);
+    lg.addColorStop(0.5, `rgba(255,255,255,${alpha})`);
+    lg.addColorStop(0.53, `rgba(255,255,255,${alpha * 0.85})`);
+    lg.addColorStop(0.68, `rgba(220,236,255,${alpha * 0.22})`);
+    lg.addColorStop(1.0, "rgba(255,255,255,0)");
+    ctx.fillStyle = lg;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, len, width, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  drawSpike(0, mid * 0.94, 1.8, 0.92);
+  drawSpike(Math.PI / 2, mid * 0.94, 1.8, 0.92);
+  // Faint diagonal secondary diffraction glints
+  drawSpike(Math.PI / 4, mid * 0.42, 1.1, 0.32);
+  drawSpike(-Math.PI / 4, mid * 0.42, 1.1, 0.32);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Volumetric soft radial nebula cloud texture for mini-galaxy cores & galactic bulge
+function makeNebulaTexture() {
+  const S = 256;
+  const mid = S / 2;
+  const c = document.createElement("canvas");
+  c.width = c.height = S;
+  const ctx = c.getContext("2d");
+  const g = ctx.createRadialGradient(mid, mid, 0, mid, mid, mid);
+  g.addColorStop(0.0, "rgba(255,255,255,0.68)");
+  g.addColorStop(0.18, "rgba(236,244,255,0.42)");
+  g.addColorStop(0.42, "rgba(190,215,255,0.18)");
+  g.addColorStop(0.72, "rgba(140,175,235,0.05)");
+  g.addColorStop(1.0, "rgba(0,0,0,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+// Blend raw cluster color toward refined low-saturation astronomical tint
+function spectralTint(rawColor, idx) {
+  const fallback = new THREE.Color(SPECTRAL_PALETTE[idx % SPECTRAL_PALETTE.length]);
+  if (!rawColor) return fallback;
+  const c = new THREE.Color(rawColor);
+  const hsl = { h: 0, s: 0, l: 0 };
+  c.getHSL(hsl);
+  // Keep hue recognizable, tame oversaturation, elevate luminance for deep-space legibility
+  const s = THREE.MathUtils.clamp(hsl.s * 0.62, 0.16, 0.46);
+  const l = THREE.MathUtils.clamp(hsl.l * 0.55 + 0.34, 0.62, 0.82);
+  return new THREE.Color().setHSL(hsl.h, s, l);
+}
+
+// Arrange stocks inside a mini-galaxy's local tilted spiral disk
+function packGalaxyStars(items, isCore, seed) {
+  const rand = rng(seed);
+  const sorted = [...items].sort((a, b) => (b.priority || 0) - (a.priority || 0) || b.r - a.r);
   const n = sorted.length;
-  const put = [];
   const golden = Math.PI * (3 - Math.sqrt(5));
+  let maxDist = isCore ? 12 : 9;
+
   for (let i = 0; i < n; i++) {
     const it = sorted[i];
-    if (i === 0 && n > 1) {
-      put.push(Object.assign(it, { x: 0, y: 0, z: 0 }));
+    if (i === 0 && n > 2) {
+      it.lx = (rand() - 0.5) * 1.4;
+      it.ly = (rand() - 0.5) * 0.8;
+      it.lz = (rand() - 0.5) * 1.4;
       continue;
     }
-    const rad = (4.5 + Math.sqrt(i) * 3.0) * spread;
-    const theta = golden * i * 2.1;
-    const y = Math.sin(i * 1.7) * 0.52 * rad * 0.5;
-    const horiz = Math.sqrt(Math.max(1, rad * rad - y * y));
-    put.push(Object.assign(it, { x: Math.cos(theta) * horiz, y, z: Math.sin(theta) * horiz }));
+    const frac = (i + 0.6) / Math.max(n, 2);
+    const arm = i % 2;
+    const baseRad = isCore
+      ? 5.2 + Math.sqrt(i) * 4.4
+      : 3.6 + Math.sqrt(i) * 3.15;
+    // Spiral arm angle with golden-angle jitter so stars never stack linearly
+    const spiralTheta = arm * Math.PI + frac * 2.45 + golden * i * 0.28 + (rand() - 0.5) * 0.48;
+    const diskThickness = (isCore ? 3.8 : 2.5) * (1 - frac * 0.35);
+    it.lx = Math.cos(spiralTheta) * baseRad;
+    it.ly = (rand() - 0.5) * 2 * diskThickness;
+    it.lz = Math.sin(spiralTheta) * baseRad;
+    maxDist = Math.max(maxDist, Math.hypot(it.lx, it.ly, it.lz) + 2.5);
   }
-  return Math.max(6, ...put.map((o) => Math.hypot(o.x, o.y, o.z) + o.r));
+  return Math.max(isCore ? 15 : 10.5, maxDist * 1.18);
 }
 
-export function mount(el, { groups, edges, quotes: q0, held = [], onSelect }) {
-  const heldSet = new Set(held);
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+export function mount(el, { groups = [], edges = [], quotes: q0 = {}, watchlist = [], held = [], onSelect = () => {} } = {}) {
+  const watchSet = new Set(watchlist || []);
+  const heldSet = new Set(held || []);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
+  renderer.toneMappingExposure = 1.12;
 
   const labels = document.createElement("div");
   labels.className = "labels";
   el.append(renderer.domElement, labels);
 
-  let W = el.clientWidth || 1, H = el.clientHeight || 1;
+  let W = el.clientWidth || 1;
+  let H = el.clientHeight || 1;
   const tall = W < H * 0.9;
+
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(40, W / H, 1, 2400);
+  const camera = new THREE.PerspectiveCamera(42, W / H, 0.5, 3200);
 
-  // Cosmic lighting
-  scene.add(new THREE.AmbientLight("#cbd5e1", 0.85));
-  const coreLight = new THREE.PointLight("#dbeafe", 3.2, 420, 1.1);
-  coreLight.position.set(0, 16, 0);
-  scene.add(coreLight);
-  const rimLight = new THREE.DirectionalLight("#93c5fd", 1.35);
-  rimLight.position.set(140, 180, 110);
-  scene.add(rimLight);
-  const warmFill = new THREE.DirectionalLight("#e2e8f0", 0.45);
-  warmFill.position.set(-140, -90, -120);
-  scene.add(warmFill);
+  const starCoreTex = makeStarCoreTexture();
+  const starFlareTex = makeStarFlareTexture();
+  const nebulaTex = makeNebulaTexture();
+  const disposableGeos = [];
+  const disposableMats = [];
+  const trackGeo = (g) => { disposableGeos.push(g); return g; };
+  const trackMat = (m) => { disposableMats.push(m); return m; };
 
-  const glowTex = makeGlowTexture();
-
-  // Background deep starfield
+  // 1. Deep Background Cosmos (~2,200 spectral stars spanning the celestial sphere)
   {
-    const count = 1350;
+    const rand = rng(0x57a4f1e1);
+    const count = 2200;
     const pos = new Float32Array(count * 3);
     const col = new Float32Array(count * 3);
-    const palette = [new THREE.Color("#e2e8f0"), new THREE.Color("#bfdbfe"), new THREE.Color("#cbd5e1"), new THREE.Color("#93c5fd")];
+    const spectral = [
+      new THREE.Color("#dbeafe"), // O/B ice-blue
+      new THREE.Color("#f8fafc"), // A pure white
+      new THREE.Color("#e2e8f0"), // silver-white
+      new THREE.Color("#fef3c7"), // F/G warm ivory
+      new THREE.Color("#bfdbfe"), // pale blue
+      new THREE.Color("#e9d5ff"), // faint violet star
+    ];
     for (let i = 0; i < count; i++) {
-      const r = 240 + Math.random() * 680;
-      const u = Math.random(), v = Math.random();
-      const th = 2 * Math.PI * u, ph = Math.acos(2 * v - 1);
-      pos[i * 3] = r * Math.sin(ph) * Math.cos(th);
-      pos[i * 3 + 1] = r * Math.cos(ph) * 0.72;
-      pos[i * 3 + 2] = r * Math.sin(ph) * Math.sin(th);
-      const c = palette[i % palette.length];
-      col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
+      const r = 380 + rand() * 880;
+      const u = rand();
+      const v = rand();
+      const th = 2 * Math.PI * u;
+      // Slightly denser near the galactic equator for Milky Way realism
+      const lat = (rand() < 0.35) ? (rand() - 0.5) * 0.52 : Math.acos(2 * v - 1) - Math.PI / 2;
+      const cosLat = Math.cos(lat);
+      pos[i * 3] = r * cosLat * Math.cos(th);
+      pos[i * 3 + 1] = r * Math.sin(lat);
+      pos[i * 3 + 2] = r * cosLat * Math.sin(th);
+      const base = spectral[Math.floor(rand() * spectral.length)];
+      const lum = 0.38 + Math.pow(rand(), 1.6) * 0.62;
+      col[i * 3] = base.r * lum;
+      col[i * 3 + 1] = base.g * lum;
+      col[i * 3 + 2] = base.b * lum;
     }
-    const geo = new THREE.BufferGeometry();
+    const geo = trackGeo(new THREE.BufferGeometry());
     geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
-    scene.add(new THREE.Points(geo, new THREE.PointsMaterial({
-      size: 2.5, map: glowTex, vertexColors: true, transparent: true, opacity: 0.7, depthWrite: false, blending: THREE.AdditiveBlending,
-    })));
+    const mat = trackMat(new THREE.PointsMaterial({
+      size: 2.3,
+      map: starCoreTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.82,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    scene.add(new THREE.Points(geo, mat));
   }
 
-  // Subtle galactic dust spiral & orbital guide rings
+  // Root container for the rotating Milky Way
   const galaxyGroup = new THREE.Group();
   scene.add(galaxyGroup);
-  for (const rad of [34, 72, 110, 146]) {
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(rad - 0.14, rad + 0.14, 128),
-      new THREE.MeshBasicMaterial({ color: "#64748b", transparent: true, opacity: 0.14, side: THREE.DoubleSide, depthWrite: false })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    galaxyGroup.add(ring);
-  }
+
+  // 2. Macro Milky Way Galactic Dust Band + Subtle Core Haze
   {
-    const dustCount = 850;
+    const rand = rng(0x9a1a4701);
+    const dustCount = 1500;
     const dPos = new Float32Array(dustCount * 3);
     const dCol = new Float32Array(dustCount * 3);
-    const cIn = new THREE.Color("#93c5fd"), cOut = new THREE.Color("#475569");
+    const cCore = new THREE.Color("#dbeafe");
+    const cMid = new THREE.Color("#8fa9d1");
+    const cOuter = new THREE.Color("#4b5c7d");
+    const cWarm = new THREE.Color("#d8ccb8");
+    const tmp = new THREE.Color();
+
     for (let i = 0; i < dustCount; i++) {
       const arm = i % 4;
-      const t = Math.pow(Math.random(), 0.85);
-      const r = 14 + t * 144;
-      const angle = (arm * Math.PI) / 2 + t * 2.1 + (Math.random() - 0.5) * (0.45 + t * 0.35);
+      const t = Math.pow(rand(), 0.78);
+      const r = 8 + t * 228;
+      const spread = 0.28 + t * 0.58;
+      const angle = (arm * Math.PI) / 2 + 0.2 + t * 2.15 + (rand() - 0.5) * spread * 2;
+      const waveY = Math.sin(angle * 2 + arm) * 14 * t;
+      const thick = (1 - t * 0.55) * 16 + 3.5;
       dPos[i * 3] = Math.cos(angle) * r;
-      dPos[i * 3 + 1] = (Math.random() - 0.5) * (14 * (1 - t * 0.5));
+      dPos[i * 3 + 1] = waveY + (rand() - 0.5) * thick;
       dPos[i * 3 + 2] = Math.sin(angle) * r;
-      const c = cIn.clone().lerp(cOut, t);
-      dCol[i * 3] = c.r; dCol[i * 3 + 1] = c.g; dCol[i * 3 + 2] = c.b;
+
+      if (t < 0.22) tmp.copy(cCore).lerp(cWarm, rand() * 0.4);
+      else tmp.copy(cMid).lerp(cOuter, (t - 0.22) / 0.78);
+      const lum = 0.35 + rand() * 0.65;
+      dCol[i * 3] = tmp.r * lum;
+      dCol[i * 3 + 1] = tmp.g * lum;
+      dCol[i * 3 + 2] = tmp.b * lum;
     }
-    const geo = new THREE.BufferGeometry();
+    const geo = trackGeo(new THREE.BufferGeometry());
     geo.setAttribute("position", new THREE.BufferAttribute(dPos, 3));
     geo.setAttribute("color", new THREE.BufferAttribute(dCol, 3));
-    galaxyGroup.add(new THREE.Points(geo, new THREE.PointsMaterial({
-      size: 2.0, map: glowTex, vertexColors: true, transparent: true, opacity: 0.32, depthWrite: false, blending: THREE.AdditiveBlending,
-    })));
+    const mat = trackMat(new THREE.PointsMaterial({
+      size: 2.0,
+      map: starCoreTex,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.28,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    galaxyGroup.add(new THREE.Points(geo, mat));
+
+    // Faint central Milky Way atmospheric bulge
+    const bulgeMat = trackMat(new THREE.SpriteMaterial({
+      map: nebulaTex,
+      color: "#a8c5eb",
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    const bulge = new THREE.Sprite(bulgeMat);
+    bulge.scale.set(125, 82, 1);
+    galaxyGroup.add(bulge);
   }
 
-  // Position clusters along the galactic core + 4 spiral arms
-  const all = groups.map((g) => ({
-    ...g,
-    balls: g.members.map((m) => ({
-      ...m,
-      held: heldSet.has(m.code),
-      r: g.core
-        ? 2.45
-        : (heldSet.has(m.code) ? 2.2 : 1.55) + Math.min(2.1, Math.sqrt((q0[m.code]?.turnover || 0) / 1.2e10) * 1.4),
-    })),
-  }));
+  // 3. Build Industry Mini-Galaxies & Place Along Grand 3D Spiral Arms
+  const nonEmptyGroups = groups.filter((g) => g && Array.isArray(g.members) && g.members.length > 0);
+  const all = nonEmptyGroups.map((g, gi) => {
+    const tint = g.core ? new THREE.Color("#dbeafe") : spectralTint(g.color, gi);
+    return {
+      ...g,
+      spectral: tint,
+      seed: hashStr(g.name || `g${gi}`),
+      stars: g.members.map((m) => {
+        const watched = watchSet.has(m.code);
+        const isHeld = heldSet.has(m.code);
+        const tov = q0?.[m.code]?.turnover || 0;
+        const sizeBoost = Math.min(0.45, Math.sqrt(tov / 1.4e10) * 0.32);
+        // Crisp luminous star radii (~0.7 - 1.35), NOT chunky marbles
+        const r = g.core
+          ? 1.12
+          : THREE.MathUtils.clamp((isHeld ? 1.02 : watched ? 0.96 : 0.72) + sizeBoost, 0.7, 1.35);
+        return {
+          ...m,
+          held: isHeld,
+          watched,
+          r,
+          priority: (isHeld ? 4 : 0) + (watched ? 3 : 0) + sizeBoost * 2,
+          isMajor: g.core || isHeld || watched || sizeBoost > 0.24,
+        };
+      }),
+    };
+  });
 
   const byName = new Map(all.map((g) => [g.name, g]));
   const core = all.find((g) => g.core);
+  const placedCenters = [];
+
+  const assignTilt = (g, armIdx, isCore) => {
+    const rand = rng(g.seed ^ 0x2f6e2b1);
+    if (isCore) {
+      g.tilt = new THREE.Euler(0.22, 0.15, -0.14);
+    } else {
+      // Natural 3D inclination so mini-galaxies show varied perspectives in space
+      const tx = (rand() - 0.5) * 1.05 + (armIdx % 2 === 0 ? 0.22 : -0.22);
+      const ty = rand() * Math.PI * 2;
+      const tz = (rand() - 0.5) * 0.78;
+      g.tilt = new THREE.Euler(tx, ty, tz);
+    }
+    g.quat = new THREE.Quaternion().setFromEuler(g.tilt);
+  };
+
   if (core) {
-    core.radius = packCluster(core.balls, 1.3);
-    core.center = new THREE.Vector3(0, 2, 0);
+    core.radius = packGalaxyStars(core.stars, true, core.seed);
+    core.center = new THREE.Vector3(0, 0, 0);
+    assignTilt(core, 0, true);
+    placedCenters.push({ center: core.center, radius: core.radius });
   }
 
   const placed = new Set(core ? [core.name] : []);
-  ARMS.forEach((armNames, armIdx) => {
-    const present = armNames.map((n) => byName.get(n)).filter(Boolean);
-    present.forEach((g, idx) => {
-      placed.add(g.name);
-      g.radius = packCluster(g.balls, 1.0);
-      const frac = (idx + 1) / (present.length + 0.35);
-      const r = 38 + frac * 112;
-      const baseAngle = (armIdx * Math.PI) / 2 + 0.25;
-      const angle = baseAngle + frac * 1.55;
-      const y = Math.sin(angle * 2 + armIdx) * 14 * (0.4 + frac * 0.6);
-      g.center = new THREE.Vector3(Math.cos(angle) * r, y, Math.sin(angle) * r);
+
+  // Build arm lists: known clusters first, then distribute any new/dynamic clusters across arms
+  const armBuckets = ARMS.map((names) => names.map((n) => byName.get(n)).filter(Boolean));
+  armBuckets.flat().forEach((g) => placed.add(g.name));
+
+  let dynIdx = 0;
+  for (const g of all) {
+    if (placed.has(g.name)) continue;
+    placed.add(g.name);
+    // Slot cyber/tech clusters toward arm 1, bio/trad toward arm 3, else balance shortest arm
+    let targetArm = dynIdx++ % armBuckets.length;
+    if (FILTER_RE.cyber.test(g.name)) targetArm = 1;
+    else if (FILTER_RE.semi.test(g.name)) targetArm = 0;
+    else if (FILTER_RE.trad.test(g.name)) targetArm = 3;
+    else {
+      let minLen = Infinity;
+      armBuckets.forEach((b, i) => { if (b.length < minLen) { minLen = b.length; targetArm = i; } });
+    }
+    armBuckets[targetArm].push(g);
+  }
+
+  // Place each mini-galaxy along its grand spiral arm with collision-safe separation
+  armBuckets.forEach((bucket, armIdx) => {
+    const count = bucket.length;
+    bucket.forEach((g, idx) => {
+      g.radius = packGalaxyStars(g.stars, false, g.seed);
+      assignTilt(g, armIdx, false);
+      const frac = (idx + 0.85) / (count + 0.35);
+      let r = 52 + frac * 145;
+      const baseAngle = (armIdx * Math.PI) / 2 + 0.24;
+      let angle = baseAngle + frac * 1.72;
+      let y = Math.sin(angle * 2.1 + armIdx * 1.3) * (14 + frac * 15);
+      const cand = new THREE.Vector3(Math.cos(angle) * r, y, Math.sin(angle) * r);
+
+      // Ensure generous breathing room between mini-galaxies
+      for (let tries = 0; tries < 14; tries++) {
+        const hit = placedCenters.some((p) => p.center.distanceTo(cand) < p.radius + g.radius + 16);
+        if (!hit) break;
+        angle += 0.16;
+        r += 7;
+        y += (tries % 2 === 0 ? 5 : -5);
+        cand.set(Math.cos(angle) * r, y, Math.sin(angle) * r);
+      }
+      g.center = cand;
+      placedCenters.push({ center: g.center, radius: g.radius });
     });
   });
 
-  let extraIdx = 0;
-  for (const g of all) {
-    if (placed.has(g.name)) continue;
-    g.radius = packCluster(g.balls, 1.0);
-    const angle = extraIdx++ * 1.1;
-    g.center = new THREE.Vector3(Math.cos(angle) * 142, 6, Math.sin(angle) * 142);
-  }
+  // 4. Merged GPU-Efficient Micro-Starfield Clouds for ALL Mini-Galaxies (Single Draw Call!)
+  const PARTICLES_PER_GALAXY = 120;
+  const totalMiniPts = all.length * PARTICLES_PER_GALAXY;
+  const miniPos = new Float32Array(totalMiniPts * 3);
+  const miniCol = new Float32Array(totalMiniPts * 3);
+  const miniBaseCol = new Float32Array(totalMiniPts * 3);
+  const localVec = new THREE.Vector3();
+  const tmpColor = new THREE.Color();
 
-  // Create star spheres, subtle glow halos, and orbital rings for current engine holdings
-  const sphereGeo = new THREE.SphereGeometry(1, 32, 24);
-  const ringGeo = new THREE.RingGeometry(1.42, 1.66, 40);
+  all.forEach((g, gi) => {
+    const rand = rng(g.seed ^ 0x71b3c9d);
+    const startIdx = gi * PARTICLES_PER_GALAXY;
+    g.cloudRange = [startIdx, PARTICLES_PER_GALAXY];
+
+    // Mini-galaxy core volumetric nebula glow (2 subtle layered sprites)
+    const outerNebMat = trackMat(new THREE.SpriteMaterial({
+      map: nebulaTex,
+      color: g.spectral,
+      transparent: true,
+      opacity: g.core ? 0.34 : 0.26,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    const outerNeb = new THREE.Sprite(outerNebMat);
+    outerNeb.position.copy(g.center);
+    outerNeb.scale.set(g.radius * 2.75, g.radius * 2.35, 1);
+    galaxyGroup.add(outerNeb);
+
+    const innerNebMat = trackMat(new THREE.SpriteMaterial({
+      map: starCoreTex,
+      color: g.spectral.clone().lerp(WHITE, 0.55),
+      transparent: true,
+      opacity: g.core ? 0.42 : 0.30,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    const innerNeb = new THREE.Sprite(innerNebMat);
+    innerNeb.position.copy(g.center);
+    innerNeb.scale.setScalar(g.radius * 1.05);
+    galaxyGroup.add(innerNeb);
+
+    g.nebulaSprites = [
+      { sprite: outerNeb, baseOpacity: outerNebMat.opacity },
+      { sprite: innerNeb, baseOpacity: innerNebMat.opacity },
+    ];
+
+    // Generate swirling 2-arm micro-starfield cloud in the mini-galaxy's tilted 3D plane
+    const coreWarm = g.spectral.clone().lerp(WHITE, 0.62);
+    for (let i = 0; i < PARTICLES_PER_GALAXY; i++) {
+      const idx = startIdx + i;
+      const t = Math.pow(rand(), 1.35); // denser near galaxy nucleus
+      const rad = t * g.radius * 1.48;
+      const arm = i % 2;
+      const swirl = arm * Math.PI + t * 3.25 + (rand() - 0.5) * (0.62 + t * 0.72);
+      const thickness = (1 - t * 0.72) * (g.radius * 0.24) + 0.55;
+      localVec.set(
+        Math.cos(swirl) * rad,
+        (rand() - 0.5) * 2 * thickness,
+        Math.sin(swirl) * rad
+      ).applyQuaternion(g.quat).add(g.center);
+
+      miniPos[idx * 3] = localVec.x;
+      miniPos[idx * 3 + 1] = localVec.y;
+      miniPos[idx * 3 + 2] = localVec.z;
+
+      tmpColor.copy(coreWarm).lerp(g.spectral, Math.min(1, t * 1.25));
+      const lum = (1 - t * 0.45) * (0.42 + rand() * 0.58);
+      miniBaseCol[idx * 3] = miniCol[idx * 3] = tmpColor.r * lum;
+      miniBaseCol[idx * 3 + 1] = miniCol[idx * 3 + 1] = tmpColor.g * lum;
+      miniBaseCol[idx * 3 + 2] = miniCol[idx * 3 + 2] = tmpColor.b * lum;
+    }
+  });
+
+  const miniCloudGeo = trackGeo(new THREE.BufferGeometry());
+  miniCloudGeo.setAttribute("position", new THREE.BufferAttribute(miniPos, 3));
+  const miniColAttr = new THREE.BufferAttribute(miniCol, 3);
+  miniCloudGeo.setAttribute("color", miniColAttr);
+  const miniCloudMat = trackMat(new THREE.PointsMaterial({
+    size: 1.85,
+    map: starCoreTex,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  }));
+  galaxyGroup.add(new THREE.Points(miniCloudGeo, miniCloudMat));
+
+  // 5. Create Stock Nodes as Crisp Luminous Stars + Reticle Rings
+  const sphereGeo = trackGeo(new THREE.SphereGeometry(1, 16, 12));
+  const heldRingGeo = trackGeo(new THREE.RingGeometry(1.55, 1.76, 48));
+  const watchRingGeo = trackGeo(new THREE.RingGeometry(2.12, 2.34, 48));
+
   const nodes = new Map();
   const tags = [];
-  const tag = (text, c, pos, node) => {
+  const reticleRings = [];
+
+  const addTag = (text, cls, pos, node, groupRef = null) => {
     const d = document.createElement("span");
-    d.className = c;
+    d.className = cls;
     d.textContent = text;
     labels.append(d);
-    tags.push({ d, pos, node, w: text.length * (c === "g" ? 13 : 11.5) + 14 });
+    const entry = {
+      d,
+      pos,
+      node,
+      group: groupRef,
+      w: text.length * (cls === "g" ? 13 : 11.5) + 14,
+    };
+    tags.push(entry);
+    return entry;
   };
 
   for (const g of all) {
-    for (const b of g.balls) {
-      const baseColor = new THREE.Color(g.color);
-      const mat = new THREE.MeshStandardMaterial({
-        color: baseColor,
-        emissive: baseColor.clone().multiplyScalar(b.held || g.core ? 0.42 : 0.24),
-        roughness: 0.38,
-        metalness: 0.12,
+    for (const s of g.stars) {
+      // Transform star's local spiral coordinate into the tilted mini-galaxy 3D space
+      localVec.set(s.lx, s.ly, s.lz).applyQuaternion(g.quat).add(g.center);
+
+      // Luminous self-lit star core (bright center tinted by spectral hue)
+      const coreColor = g.spectral.clone().lerp(WHITE, 0.58);
+      const mat = trackMat(new THREE.MeshBasicMaterial({
+        color: coreColor,
         transparent: true,
-        opacity: 0.96,
-      });
+        opacity: 0.98,
+      }));
       const mesh = new THREE.Mesh(sphereGeo, mat);
-      mesh.position.set(g.center.x + b.x, g.center.y + b.y, g.center.z + b.z);
-      mesh.scale.setScalar(b.r);
+      mesh.position.copy(localVec);
+      mesh.scale.setScalar(s.r);
       galaxyGroup.add(mesh);
 
-      const haloMat = new THREE.SpriteMaterial({
-        map: glowTex,
-        color: b.held ? "#93c5fd" : g.color,
+      // Primary additive star glow / diffraction flare sprite
+      const flareMat = trackMat(new THREE.SpriteMaterial({
+        map: s.isMajor ? starFlareTex : starCoreTex,
+        color: s.watched ? GOLD_WATCH : s.held ? SAPPHIRE_HELD : g.spectral,
         transparent: true,
-        opacity: b.held ? 0.54 : g.core ? 0.42 : 0.22,
+        opacity: s.isMajor ? 0.86 : 0.66,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
-      });
-      const halo = new THREE.Sprite(haloMat);
-      halo.scale.setScalar(b.r * (b.held ? 4.4 : 3.2));
-      mesh.add(halo);
+      }));
+      const flare = new THREE.Sprite(flareMat);
+      const baseFlareScale = s.isMajor ? 8.2 : 5.6;
+      flare.scale.setScalar(baseFlareScale);
+      mesh.add(flare);
 
-      let hRing = null;
-      if (b.held) {
-        hRing = new THREE.Mesh(
-          ringGeo,
-          new THREE.MeshBasicMaterial({ color: "#93c5fd", transparent: true, opacity: 0.72, side: THREE.DoubleSide, depthWrite: false })
+      // Refined tilted orbital reticle ring for held stocks (sapphire inner ring)
+      let heldRing = null;
+      if (s.held) {
+        heldRing = new THREE.Mesh(
+          heldRingGeo,
+          trackMat(new THREE.MeshBasicMaterial({
+            color: SAPPHIRE_HELD,
+            transparent: true,
+            opacity: 0.85,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }))
         );
-        hRing.rotation.set(Math.PI / 2.4, 0.3, 0);
-        mesh.add(hRing);
+        heldRing.rotation.set(Math.PI / 2.35, 0.35, 0);
+        mesh.add(heldRing);
+        reticleRings.push({ ring: heldRing, speed: 0.008 });
       }
 
-      nodes.set(b.code, {
-        ...b,
+      // Refined tilted orbital reticle ring for tracked/watchlist stocks (pale-gold outer ring)
+      let watchRing = null;
+      if (s.watched) {
+        watchRing = new THREE.Mesh(
+          watchRingGeo,
+          trackMat(new THREE.MeshBasicMaterial({
+            color: GOLD_WATCH,
+            transparent: true,
+            opacity: 0.82,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+          }))
+        );
+        watchRing.rotation.set(Math.PI / 2.75, -0.45, 0.25);
+        mesh.add(watchRing);
+        reticleRings.push({ ring: watchRing, speed: -0.006 });
+      }
+
+      const labelCls = s.watched ? "n w" : "n";
+      nodes.set(s.code, {
+        ...s,
         group: g,
         mesh,
-        halo,
-        hRing,
-        base: baseColor,
-        tag: tag(b.name, b.held ? "n w" : "n", mesh.position, b.code),
+        flare,
+        baseFlareScale,
+        heldRing,
+        watchRing,
+        base: g.spectral,
+        tag: addTag(s.name, labelCls, mesh.position, s.code, g),
       });
     }
-    tag(g.name, "g", g.center.clone().add(new THREE.Vector3(0, g.radius * 0.65 + 4.5, 0)), null);
+
+    // Galaxy cluster title positioned softly above the mini-galaxy's top rim
+    const labelPos = g.center.clone().add(new THREE.Vector3(0, g.radius * 0.55 + 4.8, 0));
+    g.labelTag = addTag(g.name, "g", labelPos, null, g);
   }
 
-  // Curved 3D Bezier supply-chain filaments
-  const curve = (a, b) => {
+  // 6. Constellation Supply-Chain Arcs (supports [a, b, w] and [a, b, w, kind, note])
+  const seenEdge = new Set();
+  const validEdges = [];
+  for (const e of edges || []) {
+    if (!Array.isArray(e) || e.length < 2) continue;
+    const a = e[0];
+    const b = e[1];
+    if (!a || !b || a === b || !nodes.has(a) || !nodes.has(b)) continue;
+    const key = `${a}\0${b}`;
+    if (seenEdge.has(key)) continue;
+    seenEdge.add(key);
+    validEdges.push([a, b, Number(e[2]) || 0.65, e[3] || "", e[4] || ""]);
+  }
+
+  const makeCurve = (a, b) => {
     const p = nodes.get(a).mesh.position;
     const q = nodes.get(b).mesh.position;
-    const m = p.clone().add(q).multiplyScalar(0.5);
-    m.y += Math.min(26, 4 + p.distanceTo(q) * 0.22);
-    return new THREE.QuadraticBezierCurve3(p, m, q);
+    const dist = p.distanceTo(q);
+    const mid = p.clone().add(q).multiplyScalar(0.5);
+    // Arch gracefully upward/outward in 3D space
+    mid.y += Math.min(28, 3.5 + dist * 0.18);
+    return new THREE.QuadraticBezierCurve3(p, mid, q);
   };
 
-  const validEdges = edges.filter(([a, b]) => nodes.has(a) && nodes.has(b));
-  const pts = [];
+  const webPts = [];
   for (const [a, b] of validEdges) {
-    const s = curve(a, b).getPoints(20);
-    for (let i = 0; i < 20; i++) pts.push(s[i], s[i + 1]);
+    const segs = makeCurve(a, b).getPoints(20);
+    for (let i = 0; i < 20; i++) webPts.push(segs[i], segs[i + 1]);
   }
-  const web = new THREE.LineSegments(
-    new THREE.BufferGeometry().setFromPoints(pts),
-    new THREE.LineBasicMaterial({ color: "#93c5fd", transparent: true, opacity: 0.11, depthWrite: false, blending: THREE.AdditiveBlending })
-  );
+  const webGeo = trackGeo(new THREE.BufferGeometry().setFromPoints(webPts));
+  const webMat = trackMat(new THREE.LineBasicMaterial({
+    color: "#93c5fd",
+    transparent: true,
+    opacity: 0.09,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  }));
+  const web = new THREE.LineSegments(webGeo, webMat);
   const lit = new THREE.Group();
   const pulses = [];
   galaxyGroup.add(web, lit);
 
+  // 7. Silky-Smooth 360° OrbitControls
   const controls = new OrbitControls(camera, renderer.domElement);
   Object.assign(controls, {
     enableDamping: true,
-    dampingFactor: 0.08,
-    minDistance: 28,
-    maxDistance: 560,
-    minPolarAngle: 0.08,
-    maxPolarAngle: Math.PI - 0.12,
+    dampingFactor: 0.075,
+    enablePan: true,
+    enableZoom: true,
+    enableRotate: true,
+    minDistance: 14,
+    maxDistance: 620,
+    minPolarAngle: 0.05,
+    maxPolarAngle: Math.PI - 0.05,
     rotateSpeed: 0.65,
     zoomSpeed: 1.15,
     panSpeed: 0.85,
   });
 
-  let selected = null, filterKind = "all", fly = null, mode = "sector", quotes = q0, dead = false, idleRotate = true;
-  controls.addEventListener("start", () => { fly = null; idleRotate = false; });
+  let selected = null;
+  let filterKind = "all";
+  let fly = null;
+  let mode = "sector";
+  let quotes = q0 || {};
+  let dead = false;
+  let idleRotate = true;
 
-  const tilt = tall ? 0.88 : 0.96;
-  const from = (target, dist, t = tilt) => target.clone().add(new THREE.Vector3(0, Math.cos(t), Math.sin(t)).multiplyScalar(dist));
-  const home = () => [new THREE.Vector3(0, 0, 0), tall ? 345 : 285];
-  const go = (target, position) => (fly = { t: 0, a: controls.target.clone(), b: target, c: camera.position.clone(), d: position });
+  controls.addEventListener("start", () => {
+    fly = null;
+    idleRotate = false;
+  });
+
+  const tiltAngle = tall ? 0.86 : 0.94;
+  const camFrom = (target, dist, t = tiltAngle) =>
+    target.clone().add(new THREE.Vector3(0, Math.cos(t), Math.sin(t)).multiplyScalar(dist));
+  const home = () => [new THREE.Vector3(0, 0, 0), tall ? 430 : 345];
+  const warpTo = (target, position) => {
+    fly = { t: 0, a: controls.target.clone(), b: target, c: camera.position.clone(), d: position };
+  };
 
   function matchesFilter(n) {
     if (filterKind === "all") return true;
-    if (FILTER_CLUSTERS[filterKind]) return FILTER_CLUSTERS[filterKind].has(n.group.name);
-    return true;
+    if (filterKind === "watch") return n.watched;
+    const gname = n.group.name || "";
+    if (FILTER_RE[filterKind]) {
+      if (filterKind === "trad") {
+        return !n.group.core && (FILTER_RE.trad.test(gname) || !FILTER_RE.elec.test(gname));
+      }
+      return FILTER_RE[filterKind].test(gname);
+    }
+    return gname === filterKind;
   }
 
   function clearLit() {
-    lit.children.forEach((m) => { m.geometry?.dispose(); m.material?.dispose(); });
+    lit.children.forEach((m) => {
+      m.geometry?.dispose();
+      m.material?.dispose();
+    });
     lit.clear();
     pulses.length = 0;
   }
 
-  function addEdgeBeam(a, b, w, isDownstream) {
-    const crv = curve(a, b);
-    const color = isDownstream ? "#f59e0b" : "#60a5fa";
+  function addConstellationArc(a, b, w, isDownstream, subtle = false) {
+    const crv = makeCurve(a, b);
+    const col = subtle ? new THREE.Color("#60a5fa") : isDownstream ? AMBER_DOWN : CYAN_UP;
+    const radius = subtle ? 0.08 + 0.06 * w : 0.11 + 0.09 * w;
     const tube = new THREE.Mesh(
-      new THREE.TubeGeometry(crv, 32, 0.14 + 0.14 * w, 6),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.78 })
+      new THREE.TubeGeometry(crv, 36, radius, 6, false),
+      new THREE.MeshBasicMaterial({
+        color: col,
+        transparent: true,
+        opacity: subtle ? 0.36 : 0.78,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      })
     );
     lit.add(tube);
-    const dot = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: "#ffffff", transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending,
-    }));
-    dot.scale.setScalar(2.6);
-    lit.add(dot);
-    pulses.push({ crv, dot, phase: Math.random(), speed: 0.0055 + w * 0.004 });
+
+    // Animated flowing starlight pulses traveling upstream -> downstream (a -> b)
+    const pulseCount = subtle ? 1 : 2;
+    const pulseColor = col.clone().lerp(WHITE, 0.55);
+    for (let i = 0; i < pulseCount; i++) {
+      const dot = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: starCoreTex,
+        color: pulseColor,
+        transparent: true,
+        opacity: subtle ? 0.72 : 0.96,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }));
+      dot.scale.setScalar(subtle ? 2.2 : 3.2);
+      lit.add(dot);
+      pulses.push({
+        crv,
+        dot,
+        phase: (i / pulseCount + Math.random() * 0.25) % 1,
+        speed: (subtle ? 0.0038 : 0.0058) + w * 0.0035,
+      });
+    }
+  }
+
+  // Dim or illuminate mini-galaxy nebulae and micro-starfield clouds based on active focus
+  function paintGalaxyClouds(activeGroups) {
+    for (const g of all) {
+      const dim = activeGroups !== null && !activeGroups.has(g.name);
+      const nebFactor = dim ? 0.16 : 1.0;
+      for (const item of g.nebulaSprites) {
+        item.sprite.material.opacity = item.baseOpacity * nebFactor;
+      }
+      const cloudFactor = dim ? 0.15 : 1.0;
+      const [start, count] = g.cloudRange;
+      for (let i = start; i < start + count; i++) {
+        miniCol[i * 3] = miniBaseCol[i * 3] * cloudFactor;
+        miniCol[i * 3 + 1] = miniBaseCol[i * 3 + 1] * cloudFactor;
+        miniCol[i * 3 + 2] = miniBaseCol[i * 3 + 2] * cloudFactor;
+      }
+    }
+    miniColAttr.needsUpdate = true;
   }
 
   function paint() {
     let keep = null;
     if (selected) {
-      keep = new Set([selected, ...validEdges.filter((e) => e[0] === selected || e[1] === selected).flatMap(([a, b]) => [a, b])]);
+      keep = new Set([selected]);
+      for (const [a, b] of validEdges) {
+        if (a === selected) keep.add(b);
+        else if (b === selected) keep.add(a);
+      }
     } else if (filterKind !== "all") {
       keep = new Set();
       for (const [c, n] of nodes) if (matchesFilter(n)) keep.add(c);
     }
 
+    const activeGroups = keep ? new Set() : null;
+
     for (const [c, n] of nodes) {
-      const r = quotes[c]?.ret;
-      const m = n.mesh.material;
+      const r = quotes?.[c]?.ret;
       let targetCol = n.base.clone();
       if (mode === "move") {
-        targetCol.copy(FLAT).lerp(r > 0 ? UP : DOWN, r == null || Math.abs(r) < 0.0005 ? 0 : Math.min(1, 0.35 + Math.abs(r) * 16));
+        const mag = r == null || Math.abs(r) < 0.0005 ? 0 : Math.min(1, 0.35 + Math.abs(r) * 16);
+        targetCol.copy(FLAT).lerp(r > 0 ? UP : DOWN, mag);
       }
+
       n.on = !keep || keep.has(c);
       n.off = !!keep && !n.on;
+      if (n.on && activeGroups) activeGroups.add(n.group.name);
+
+      const isSel = c === selected;
+      const coreMat = n.mesh.material;
+      const flareMat = n.flare.material;
+
       if (n.off) {
-        m.color.copy(targetCol).lerp(DIM, 0.84);
-        m.emissive.copy(DIM).multiplyScalar(0.1);
-        m.opacity = 0.26;
-        n.halo.material.opacity = 0.04;
-        if (n.hRing) n.hRing.material.opacity = 0.12;
+        coreMat.color.copy(targetCol).lerp(DIM_STAR, 0.86);
+        coreMat.opacity = 0.22;
+        flareMat.opacity = 0.05;
+        n.flare.scale.setScalar(n.baseFlareScale * 0.65);
+        if (n.heldRing) n.heldRing.material.opacity = 0.1;
+        if (n.watchRing) n.watchRing.material.opacity = 0.1;
       } else {
-        m.color.copy(targetCol);
-        m.emissive.copy(targetCol).multiplyScalar(c === selected ? 0.72 : n.held ? 0.45 : 0.28);
-        m.opacity = 0.98;
-        n.halo.material.color.copy(mode === "move" ? targetCol : n.held ? new THREE.Color("#93c5fd") : n.base);
-        n.halo.material.opacity = c === selected ? 0.85 : n.held ? 0.56 : n.group.core ? 0.42 : 0.24;
-        if (n.hRing) n.hRing.material.opacity = 0.78;
+        coreMat.color.copy(targetCol).lerp(WHITE, isSel ? 0.82 : 0.56);
+        coreMat.opacity = 0.99;
+
+        const useDiffraction = isSel || n.isMajor || (selected && n.on);
+        flareMat.map = useDiffraction ? starFlareTex : starCoreTex;
+        flareMat.color.copy(
+          isSel
+            ? WHITE
+            : mode === "move"
+              ? targetCol
+              : n.watched
+                ? GOLD_WATCH
+                : n.held
+                  ? SAPPHIRE_HELD
+                  : targetCol
+        );
+        flareMat.opacity = isSel ? 1.0 : selected ? 0.88 : n.isMajor ? 0.86 : 0.66;
+        n.flare.scale.setScalar(isSel ? n.baseFlareScale * 1.65 : n.baseFlareScale);
+        if (n.heldRing) n.heldRing.material.opacity = isSel ? 0.96 : 0.85;
+        if (n.watchRing) n.watchRing.material.opacity = isSel ? 0.96 : 0.82;
       }
     }
+
+    paintGalaxyClouds(activeGroups);
 
     clearLit();
     web.visible = !selected && filterKind === "all";
     if (selected) {
       for (const [a, b, w] of validEdges) {
-        if (a === selected || b === selected) addEdgeBeam(a, b, w, a === selected);
+        if (a === selected || b === selected) {
+          // a -> selected is upstream (cyan-blue), selected -> b is downstream (amber)
+          addConstellationArc(a, b, w, a === selected, false);
+        }
       }
-    } else if (filterKind !== "all") {
+    } else if (filterKind !== "all" && keep) {
       for (const [a, b, w] of validEdges) {
-        if (keep.has(a) && keep.has(b)) addEdgeBeam(a, b, w * 0.75, false);
+        if (keep.has(a) && keep.has(b)) {
+          addConstellationArc(a, b, w * 0.8, false, true);
+        }
       }
     }
     view();
   }
 
-  const v = new THREE.Vector3();
+  // Projection & semantic zoom LOD label layout
+  const projV = new THREE.Vector3();
+  const worldV = new THREE.Vector3();
   const project = (p) => {
-    v.copy(p).applyMatrix4(galaxyGroup.matrixWorld).project(camera);
-    return [((v.x + 1) / 2) * W, ((1 - v.y) / 2) * H, v.z];
+    projV.copy(p).applyMatrix4(galaxyGroup.matrixWorld).project(camera);
+    return [((projV.x + 1) / 2) * W, ((1 - projV.y) / 2) * H, projV.z];
   };
-  const size = (r, d) => (r * H) / (2 * Math.tan((camera.fov * Math.PI) / 360) * d);
+  const screenRad = (r, d) => (r * H) / (2 * Math.tan((camera.fov * Math.PI) / 360) * Math.max(1, d));
 
   function layoutLabels() {
     const boxes = [];
     const camPos = camera.position;
-    const worldPos = new THREE.Vector3();
-    for (const { t, x, y, pr } of tags.map((t) => {
-      worldPos.copy(t.pos).applyMatrix4(galaxyGroup.matrixWorld);
+    const camDistOrigin = camPos.distanceTo(controls.target);
+
+    const items = [];
+    for (const t of tags) {
+      worldV.copy(t.pos).applyMatrix4(galaxyGroup.matrixWorld);
       const [x, y, z] = project(t.pos);
-      const d = camPos.distanceTo(worldPos);
-      const n = t.node && nodes.get(t.node);
-      const s = n ? size(n.r, d) : 0;
+      const d = camPos.distanceTo(worldV);
       let pr = -1;
-      if (z < 1 && x > 10 && x < W - 10 && y > 68 && y < H - 16) {
+      let yOut = y;
+
+      if (z < 1 && x > 14 && x < W - 14 && y > 64 && y < H - 18) {
+        const n = t.node ? nodes.get(t.node) : null;
         if (n) {
-          if (t.node === selected) pr = 1e6;
-          else if (selected && n.on) pr = 1e5 - d;
-          else if (n.off) pr = -1;
-          else if (filterKind !== "all" && n.on && s > 7) pr = 2e4 - d;
-          else if (n.held && s > 5.5) pr = 4e4 - d;
-          else if (s > 11) pr = s * 100 - d;
-        } else {
-          pr = selected ? -1 : (filterKind === "all" ? 6000 - d : -1);
+          const s = screenRad(n.r, d);
+          yOut = y + Math.max(9, s + 8);
+          if (t.node === selected) {
+            pr = 1e6;
+          } else if (selected && n.on) {
+            pr = 1e5 - d;
+          } else if (n.off) {
+            pr = -1;
+          } else if (filterKind !== "all" && n.on) {
+            // In filtered view, show matching stars once reasonably close or watched/held
+            if (n.watched || n.held || d < 260) pr = (n.watched ? 5e4 : 2.5e4) - d;
+          } else {
+            // Semantic Zoom LOD: fade in individual star names as user zooms in
+            const zoomRevealDist = n.watched ? 260 : n.held ? 240 : n.group.core ? 210 : 165;
+            if (d < zoomRevealDist) {
+              const boost = n.watched ? 4.2e4 : n.held ? 3.8e4 : n.isMajor ? 2.2e4 : 1.4e4;
+              pr = boost - d * 60;
+            }
+          }
+        } else if (t.group) {
+          // Galaxy cluster title: crisp when zoomed out, steps aside when zoomed deep inside a single galaxy
+          if (selected) {
+            pr = -1;
+          } else if (filterKind !== "all") {
+            const hasActive = t.group.stars.some((st) => nodes.get(st.code)?.on);
+            if (hasActive && d > 58) pr = 3e4 - d;
+          } else if (d > 62 || camDistOrigin > 150) {
+            pr = (t.group.core ? 9500 : 8000) - d;
+          }
         }
       }
-      return { t, x, y: n ? y + s + 10 : y, pr };
-    }).sort((a, b) => b.pr - a.pr)) {
-      const b = [x - t.w / 2, y - 9, x + t.w / 2, y + 9];
-      const show = pr >= 0 && !boxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+      items.push({ t, x, y: yOut, pr });
+    }
+
+    items.sort((a, b) => b.pr - a.pr);
+
+    for (const { t, x, y, pr } of items) {
+      const box = [x - t.w / 2, y - 9, x + t.w / 2, y + 9];
+      const show = pr >= 0 && !boxes.some((o) => box[0] < o[2] && box[2] > o[0] && box[1] < o[3] && box[3] > o[1]);
       if (show) {
-        boxes.push(b);
+        boxes.push(box);
         t.d.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
       }
-      t.d.style.opacity = +show;
+      t.d.style.opacity = show ? "1" : "0";
       t.d.classList.toggle("sel", !!selected && t.node === selected);
     }
   }
@@ -419,27 +959,41 @@ export function mount(el, { groups, edges, quotes: q0, held = [], onSelect }) {
   function frame() {
     if (dead) return;
     requestAnimationFrame(frame);
+
     if (idleRotate && !selected && !fly) {
-      galaxyGroup.rotation.y += 0.00055;
+      galaxyGroup.rotation.y += 0.00038;
     }
+
+    // Subtle orbital rotation for tracked/held reticle rings
+    for (const item of reticleRings) {
+      item.ring.rotation.z += item.speed;
+    }
+
+    // Smooth warp-fly camera transition
     if (fly) {
-      fly.t = Math.min(1, fly.t + 1 / 34);
-      const k = 1 - Math.pow(1 - fly.t, 3);
+      fly.t = Math.min(1, fly.t + 1 / 38);
+      const k = 1 - Math.pow(1 - fly.t, 3.4);
       controls.target.lerpVectors(fly.a, fly.b, k);
       camera.position.lerpVectors(fly.c, fly.d, k);
       if (fly.t === 1) fly = null;
     }
+
+    // Flowing starlight pulses along active supply-chain arcs
     for (const p of pulses) {
       p.phase = (p.phase + p.speed) % 1;
       p.crv.getPointAt(p.phase, p.dot.position);
     }
+
     controls.update();
     galaxyGroup.updateMatrixWorld();
     renderer.render(scene, camera);
     layoutLabels();
   }
 
-  const view = () => camera.setViewOffset(W, H, 0, selected && tall ? H * 0.14 : tall ? H * 0.02 : -H * 0.02, W, H);
+  const view = () => {
+    camera.setViewOffset(W, H, 0, selected && tall ? H * 0.14 : tall ? H * 0.02 : -H * 0.02, W, H);
+  };
+
   const resize = () => {
     W = el.clientWidth || 1;
     H = el.clientHeight || 1;
@@ -448,86 +1002,115 @@ export function mount(el, { groups, edges, quotes: q0, held = [], onSelect }) {
     view();
     camera.updateProjectionMatrix();
   };
+
   const ro = new ResizeObserver(resize);
   ro.observe(el);
   resize();
+
   {
     const [t, d] = home();
     controls.target.copy(t);
-    camera.position.copy(from(t, d));
+    camera.position.copy(camFrom(t, d));
   }
 
+  // Pointer picking with generous touch/click tolerance for small crisp stars
   let down = null;
   const cv = renderer.domElement;
-  cv.addEventListener("pointerdown", (e) => (down = e.isPrimary ? [e.clientX, e.clientY, e.timeStamp] : null));
-  cv.addEventListener("pointerup", (e) => {
+  const onPointerDown = (e) => {
+    down = e.isPrimary ? [e.clientX, e.clientY, e.timeStamp] : null;
+  };
+  const onPointerUp = (e) => {
     const s = down;
     down = null;
     if (!s || Math.hypot(e.clientX - s[0], e.clientY - s[1]) > 8 || e.timeStamp - s[2] > 500) return;
-    const r = el.getBoundingClientRect(), X = e.clientX - r.left, Y = e.clientY - r.top;
-    let best = null, score = 1e9;
+    const rect = el.getBoundingClientRect();
+    const X = e.clientX - rect.left;
+    const Y = e.clientY - rect.top;
+    let best = null;
+    let bestScore = 1e9;
     const wp = new THREE.Vector3();
+
+    galaxyGroup.updateMatrixWorld();
     for (const [c, n] of nodes) {
       const [x, y, zz] = project(n.mesh.position);
       if (zz > 1) continue;
       wp.copy(n.mesh.position).applyMatrix4(galaxyGroup.matrixWorld);
-      const miss = Math.hypot(x - X, y - Y) - size(n.r, camera.position.distanceTo(wp));
+      const hitRad = Math.max(6, screenRad(n.r * 2.2, camera.position.distanceTo(wp)));
+      const miss = Math.hypot(x - X, y - Y) - hitRad;
       const sc = miss + (n.off ? 36 : 0);
-      if (miss < 16 && sc < score) { score = sc; best = c; }
+      if (miss < 16 && sc < bestScore) {
+        bestScore = sc;
+        best = c;
+      }
     }
     api.select(best);
-  });
+  };
+  cv.addEventListener("pointerdown", onPointerDown);
+  cv.addEventListener("pointerup", onPointerUp);
 
   const api = {
     select(code) {
       const had = selected;
-      selected = nodes.has(code) ? code : null;
+      selected = code && nodes.has(code) ? code : null;
       if (!selected && !had) return;
       idleRotate = false;
       paint();
       onSelect(selected);
+
       if (selected) {
+        galaxyGroup.updateMatrixWorld();
         const wp = nodes.get(selected).mesh.position.clone().applyMatrix4(galaxyGroup.matrixWorld);
-        let far = 18;
+        let far = 16;
         const np = new THREE.Vector3();
         for (const [a, b] of validEdges) {
           if (a === selected || b === selected) {
-            np.copy(nodes.get(a === selected ? b : a).mesh.position).applyMatrix4(galaxyGroup.matrixWorld);
+            const peer = a === selected ? b : a;
+            np.copy(nodes.get(peer).mesh.position).applyMatrix4(galaxyGroup.matrixWorld);
             far = Math.max(far, wp.distanceTo(np));
           }
         }
-        const dist = Math.min(home()[1] * 0.9, 58 + far * (tall ? 1.35 : 1.1));
-        go(wp, from(wp, dist, 0.92));
+        const maxDist = home()[1] * 0.82;
+        const dist = THREE.MathUtils.clamp(38 + far * (tall ? 1.18 : 0.96), 34, maxDist);
+        warpTo(wp, camFrom(wp, dist, 0.9));
       }
     },
+
     filter(kind) {
       filterKind = kind || "all";
       selected = null;
       onSelect(null);
       paint();
+
       if (filterKind === "all") {
         const [t, d] = home();
-        go(t, from(t, d));
-      } else {
-        const pts = [];
-        const wp = new THREE.Vector3();
-        for (const [, n] of nodes) {
-          if (matchesFilter(n)) {
-            wp.copy(n.mesh.position).applyMatrix4(galaxyGroup.matrixWorld);
-            pts.push(wp.clone());
-          }
-        }
-        if (pts.length) {
-          const center = pts.reduce((acc, p) => acc.add(p), new THREE.Vector3()).divideScalar(pts.length);
-          const span = Math.max(35, ...pts.map((p) => p.distanceTo(center)));
-          go(center, from(center, Math.min(home()[1], span * (tall ? 2.4 : 1.95)), 0.92));
+        warpTo(t, camFrom(t, d));
+        return;
+      }
+
+      galaxyGroup.updateMatrixWorld();
+      const pts = [];
+      const wp = new THREE.Vector3();
+      for (const [, n] of nodes) {
+        if (matchesFilter(n)) {
+          wp.copy(n.mesh.position).applyMatrix4(galaxyGroup.matrixWorld);
+          pts.push(wp.clone());
         }
       }
+      if (pts.length) {
+        const center = pts.reduce((acc, p) => acc.add(p), new THREE.Vector3()).divideScalar(pts.length);
+        const span = Math.max(24, ...pts.map((p) => p.distanceTo(center)));
+        const dist = THREE.MathUtils.clamp(span * (tall ? 2.35 : 1.85), 42, home()[1]);
+        warpTo(center, camFrom(center, dist, 0.9));
+      }
     },
+
     zoom(k) {
-      const t = controls.target.clone(), d = camera.position.clone().sub(t);
-      go(t, t.clone().add(d.setLength(THREE.MathUtils.clamp(d.length() * k, 28, 560))));
+      const t = controls.target.clone();
+      const d = camera.position.clone().sub(t);
+      const nextLen = THREE.MathUtils.clamp(d.length() * k, 14, 620);
+      warpTo(t, t.clone().add(d.setLength(nextLen)));
     },
+
     reset() {
       selected = null;
       filterKind = "all";
@@ -535,11 +1118,32 @@ export function mount(el, { groups, edges, quotes: q0, held = [], onSelect }) {
       paint();
       onSelect(null);
       const [t, d] = home();
-      go(t, from(t, d));
+      warpTo(t, camFrom(t, d));
     },
-    update(q, m) { quotes = q; mode = m; paint(); },
-    destroy() { dead = true; ro.disconnect(); controls.dispose(); renderer.dispose(); el.replaceChildren(); },
+
+    update(q, m) {
+      quotes = q || {};
+      mode = m || "sector";
+      paint();
+    },
+
+    destroy() {
+      dead = true;
+      ro.disconnect();
+      cv.removeEventListener("pointerdown", onPointerDown);
+      cv.removeEventListener("pointerup", onPointerUp);
+      clearLit();
+      for (const g of disposableGeos) g.dispose();
+      for (const m of disposableMats) m.dispose();
+      starCoreTex.dispose();
+      starFlareTex.dispose();
+      nebulaTex.dispose();
+      controls.dispose();
+      renderer.dispose();
+      el.replaceChildren();
+    },
   };
+
   paint();
   frame();
   return api;

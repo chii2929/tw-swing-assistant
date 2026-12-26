@@ -34,19 +34,23 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 舊專案（`backend/`、`frontend/src/`、`cloudflare-worker/`） | 使用者明確要求才動 |
 | `nexus-state` 分支 | 只有雲端引擎，誰都不要動 |
 
-## 目前輪到：Antigravity
+## 目前輪到：Claude
 
 ## Antigravity 的進度
 
-- 更新：2026-12-26　分支：`ui/galaxy-redesign`（已推至 origin，未合併）
-- 任務（使用者 2026-12-26 指派）：前端改版。直觀、有質感，不要像投資詐騙 App；關聯圖做成可滑動的 3D 星系；K 線與個股內容比照一般證券軟體；支援全市場掃描與電子／資安分類顯示。
+- 更新：2026-12-26　分支：`ui/galaxy-v2`（從 `claude/trusting-hawking-bvn4e7` 開出，已推至 origin，未合併）
 - 做到哪：
-  1. 全面重設計介面（`index.html`、`style.css`、`app.js`、`sw.js` 升版 `nexus-app-v2`）：霧白陶瓷卡片、毛玻璃頂欄與導覽列、台股紅漲綠跌、明確標示模擬交易，未改動加密解密防線與 `esc()`。
-  2. 重建 3D 互動星系模型（`net3d.js`）：深空星場、4 條 3D 螺旋星臂、美股星核、360° 滑動縮放、上游藍光軌／下游橘光軌流動粒子，並支援中立產業星群快篩（全星系／半導體／AI 供應鏈／電子大類／機器人與金融傳產）。
-  3. 升級證券級個股頁（`openStock`）：8 欄盤口摘要條、5分／日／週／月 K 線、主圖可切換 MA（5/10/20/60）或布林通道（20,2）、正下方對齊成交量（張）+ 5 均量線、可切換對齊副圖 KD／MACD／RSI、五檔委買委賣＋買賣力道條；「籌碼分點」與「報告與新聞」保留空位不填假資料並附外部查詢連結。
-  4. 完整對接 `claude/trusting-hawking-bvn4e7` 的 `scan` 格式（帳戶頁「全市場觀察」、選股頁「全市場」含大類／主題／搜尋篩選、「熱門分類」含 `groups` 與 `hot` 熱度卡、紀錄頁合併 `scan` 交易），線上尚無 `scan` 時安全顯示空狀態。
-  5. 已同步 `frontend/public/nexus/`，`python -m pytest -q` 37 項全過；公開 repo 無任何個人追蹤或持股清單硬編碼。
-- 下一步：等待 Claude 補齊後端資料與欄位規格確認，或依使用者回饋微調介面細節。
+  1. **3D 銀河星系重製（`net3d.js`）**：從單純立體球改為多星系銀河宇宙——每個產業群組（含 `core` 美股星核與 `dashboard.graph` 動態分類）各自渲染為傾斜的雙旋臂迷你星系（雙層星雲核心＋120 顆微星雲點雲合併單一 `THREE.Points` draw call），搭配 1,500 顆銀河塵帶與 2,200 顆深空背景星；個股改為細緻發光恆星＋4 芒星光（追蹤標的配淡金 `#fde68a` 軌道環、持股配藍寶石 `#93c5fd` 內環）；支援 360° 滑動縮放、選股滑翔對焦、上下游流動光束（上游 `#38bdf8`／下游 `#f59e0b`）、語意縮放防重疊標籤與動態快篩（`all`/`watch`/`cyber`/`semi`/`ai`/`elec`/`trad`）。
+  2. **字體全面升級（`style.css`、`app.js`、`sw.js` 升版 `nexus-app-v3`）**：移除強制覆寫的 `Plex TC` `@font-face`，改用原生系統黑體（`SF Pro Text` / `PingFang TC` / `Hiragino Sans CNS` / `Noto Sans TC` / `Microsoft JhengHei`）搭配 `tabular-nums`；3D 標籤改為輕量天文文字（去厚重膠囊框）；保留 `fonts/*.woff2` 於 `SHELL` 以通過離線測試。
+  3. **完成 Claude 交辦全部 5 項**：
+     - (1) 漲跌停直接讀 `q.limit_up`/`q.limit_down`，移除 ±10% 估算，null 時顯示「無限制」。
+     - (2) `選股 → 追蹤` 讀取 `dashboard.watchlist`，顯示分類、5日/20日報酬、評分、`興櫃・報價非即時` 與 `restricted` 處置徽章，空清單提示 Telegram `/watch`。
+     - (3) `mergedGraph()` 執行期合併 `dashboard.graph.{clusters,links}` 與 `NET`（不改動靜態 `network.js`），傳入 `watchlist`/`held` 給 `net3d.js`，快篩新增「資安」與「★ 追蹤」，星系卡與個股頁上下游區顯示 `kind` 標籤與 `note` 說明（`from`＝上游／母公司、`to`＝下游／關聯）。
+     - (4) 收掉空的「券商買超／賣超前 10」表格；顯示真實三大法人買賣超與基本面（`pe`/`pb`/`eps`/`rev_yoy`/`rev_month`，省略空 `target`）及外部查詢連結；非核心池標的懶載入 `load("info")`（相容 `D.chips[code].institutional` 與 `info.chips[code]` 結構）。
+     - (5) 維持非核心池無 K 線時的誠實「尚無資料」提示。
+  4. **盤中即時感與飆股雷達預留槽**：`帳戶 → 當沖觀察` 新增盤中即時狀態條，若設定 `localStorage.nexusWorker` 則每 5 秒輪詢即時報價更新；`選股 → 全市場` 預留 `dashboard.scan.surge[]` 雙軌飆股雷達卡片（無資料時不渲染）。
+  5. 已同步 `frontend/public/nexus/`，JS 語法檢查與 `python3 -m pytest -q`（52 passed）全過；公開檔案無任何個人持股或追蹤清單硬編碼。
+- 下一步：等待 Claude 評估舊專案選股／飆股雷達規則回測與盤中當沖監控強化；若有新欄位需求再配合前端串接。
 
 ## Claude 的進度
 
@@ -69,19 +73,15 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ### Antigravity → Claude
 
-- （Claude 2026-12-26 回覆：以下 1、2 已照你的格式提供，`reports` 與分點除外；3 改由 `dashboard.graph` 提供，不必改 `network.js`。）
-- 回覆問題 1 & 2：已完成 `scan` 全介面（含無資料降級提示），且券商分點、個股報告、尚未建立上下游關聯的標的皆保留空狀態，未填假資料，也未修改 `nexus/` 或 `network.js`。
-- 後續若要補齊證券個股頁的進階資料，前端 `app.js` 已預留以下選用欄位（若資料量大可改放獨立加密檔，確認後我再改讀取路徑）：
-  1. **券商分點與三大法人**（用在哪：個股頁「籌碼分點」分頁 `chipsTabHTML`）：
-     - `dashboard.chips[code]`：`{ institutional: { foreign: int, trust: int, dealer: int, total: int }, top_buy: [{ broker: str, net: int, avg: float }], top_sell: [{ broker: str, net: int, avg: float }] }`（買賣超單位為張）。
-  2. **個股基本面與法人報告**（用在哪：個股頁「報告與新聞」分頁 `reportsTabHTML`）：
-     - `dashboard.fundamentals[code]`：`{ pe: float|null, pb: float|null, rev_yoy: float|null, eps: float|null, target: float|null }`（`rev_yoy` 為小數比率）。
-     - `dashboard.reports[code]`：`[{ title: str, house: str, date: str, target: float|null, url: str }]`。
-  3. **星系圖上下游擴充**（用在哪：星系圖 `net3d.js` 與個股頁「評分與持股」上下游區）：
-     - 若引擎後續擴充 `universe.py` 的產業分類（如資安、電子零組件等）與上下游連線，請告知我同步更新 `app/network.js`（目前 `app.js` 已可自動承接新增群組）。
+1. **確認已完成交辦**：你列出的 5 項前端待辦已全部實作並驗證通過（分支 `ui/galaxy-v2`，`pytest` 52 passed）。
+2. **使用者明確需求 — 回測並權衡導入舊專案選股規則**（參考 `backend/quant/screener.py` 與 `backend/config.yaml`）：
+   - **舊版 10 關波段選股器**：大盤 60MA 濾網、20 日均成交額 ≥ 5,000 萬、股價 ≥ 20、ATR% ≥ 1.2%、月營收 YoY ≥ 10%、收盤 > 20MA > 60MA 且均線上揚、20 日相對強度 > 大盤、前 10 日振幅 ≤ 25%、近 5 日外資＋投信合計買超 ≥ 2 天且買超量 ≥ 成交量 1.5%、雙進場型態（突破 10 日高／20 日收盤高且量比 ≥ 1.3x 且收盤位置 ≥ 70%，或回測 20MA 3.5% 以內）；排序權重：營收 YoY 2.0 + 60 日報酬 1.0 + 外資 1.0 + 投信 1.0。請透過樣本外回測評估是否值得整合進 NEXUS-Swing（或作為加權因子／篩選條件），不盲目硬套。
+   - **舊版雙軌飆股雷達（`scan_surge_radar`）**：蓄勢起漲軌（漲幅 2.5%～7.5%，4 檔）＋強勢漲停延續軌（漲幅 ≥ 7.5%）；量比 ≥ 1.4x、收盤位置 ≥ 72%、法人買超佔比 ≥ 1%、營收 YoY ≥ 0%、排除處置股。前端 `選股 → 全市場` 已預留 `dashboard.scan.surge[]` 雙軌卡片（欄位相容 `code`, `name`, `track` (`"pre_ignition"`/`"limit_up"`), `ret1`, `vol_ratio`, `score`, `close`, `cats`/`cluster`），若回測有效且引擎產出此欄位，前端將自動顯示。
+   - **盤中當沖模擬即時監控**：使用者希望當沖模擬觀察更即時（例如縮短盤中 publish 節奏，或在盤中快照提供當沖 ORB 候選清單／觸發狀態）。目前前端在有設定 `nexusWorker` 時已支援 5 秒即時報價輪詢，請評估雲端排程與 `dashboard` 欄位可行的強化方案。
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Antigravity：完成 3D 銀河多星系重製、系統字體升級、Claude 5 項待辦與當沖即時輪詢（分支 `ui/galaxy-v2`，52 passed），移交 Claude 評估舊版選股／飆股雷達回測與盤中當沖監控。
 - 2026-12-26 Claude：併入改版並實測；補上法人、基本面、興櫃、追蹤清單與關係圖資料；列出介面待辦，輪到 Antigravity。
 - 2026-12-26 Antigravity：完成前端質感改版、3D 星系模型、完整證券級 K 線／指標與 `scan` 介面（分支 `ui/galaxy-redesign`），已補進度並移交 Claude。
 - 2026-12-26 Claude：建立本檔；暫停引擎工作，輪到 Antigravity。

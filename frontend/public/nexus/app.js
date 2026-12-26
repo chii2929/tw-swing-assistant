@@ -14,9 +14,10 @@ const FACT = { technical: "技術", strength: "強弱", network: "關聯", flow:
 const NAMES = Object.assign({ "0050": "元大台灣50", t00: "加權指數" }, NET.anchors, ...Object.values(NET.clusters));
 const CLUSTER_OF = Object.fromEntries(Object.entries(NET.clusters).flatMap(([g, m]) => Object.keys(m).map((c) => [c, g])));
 const RED = "#d63939", GREEN = "#0e8a5f", LINE = ["#1e3a5f", "#94a3b8", "#c08a5a"];
-let D = null, daily = null, intra = null, BT = null, SCAN = null, scanTried = false, tab = "home", charts = [];
+let D = null, daily = null, intra = null, BT = null, SCAN = null, scanTried = false, INFO = null, infoPromise = null, tab = "home", charts = [];
 const seg = { home: "swing", pick: "advice", log: "trades", more: "test" };
 let scanGroup = "全部", scanCat = "全部", scanQuery = "", rankFilter = "全部";
+let daytradeTimer = null, daytradeLiveAt = "";
 
 /* ---------- encrypted loading ---------- */
 let key = null, keySalt = "";
@@ -81,8 +82,54 @@ function lock(buf, salt) {
 }
 
 /* ---------- UI helpers ---------- */
+function mergedGraph() {
+  const clusters = {};
+  for (const [g, m] of Object.entries(NET.clusters)) clusters[g] = { ...m };
+  const extraClusters = D?.graph?.clusters || {};
+  for (const [g, m] of Object.entries(extraClusters)) {
+    if (!m || typeof m !== "object") continue;
+    clusters[g] = { ...(clusters[g] || {}), ...m };
+  }
+  const clusterOf = { ...CLUSTER_OF };
+  const names = { ...NAMES };
+  for (const [g, m] of Object.entries(clusters)) {
+    for (const [c, n] of Object.entries(m)) {
+      if (!clusterOf[c]) clusterOf[c] = g;
+      if (!names[c]) names[c] = n;
+    }
+  }
+  const edgeMap = new Map();
+  const edges = [];
+  for (const e of NET.edges) {
+    const rec = [e[0], e[1], e[2] ?? 0.7, e[3] || "", e[4] || ""];
+    edgeMap.set(`${rec[0]}->${rec[1]}`, rec);
+    edges.push(rec);
+  }
+  for (const l of D?.graph?.links || []) {
+    if (!l?.from || !l?.to) continue;
+    const k = `${l.from}->${l.to}`;
+    const prev = edgeMap.get(k);
+    if (prev) {
+      if (l.kind) prev[3] = l.kind;
+      if (l.note) prev[4] = l.note;
+    } else {
+      const rec = [l.from, l.to, 0.75, l.kind || "", l.note || ""];
+      edgeMap.set(k, rec);
+      edges.push(rec);
+    }
+  }
+  return { clusters, clusterOf, names, edges };
+}
+
 const empty = (t) => `<p class="empty">${t}</p>`;
-const stockName = (c) => NAMES[c] || SCAN?.rows?.find((r) => r.code === c)?.name || D?.scan?.picks?.find((r) => r.code === c)?.name || D?.quotes?.[c]?.name || c;
+const stockName = (c) => NAMES[c]
+  || mergedGraph().names[c]
+  || D?.watchlist?.find((r) => r.code === c)?.name
+  || SCAN?.rows?.find((r) => r.code === c)?.name
+  || D?.scan?.picks?.find((r) => r.code === c)?.name
+  || INFO?.listed?.[c]?.[0]
+  || D?.quotes?.[c]?.name
+  || c;
 const chg = (c) => { const q = D?.quotes?.[c]; return q && q.prev ? q.price / q.prev - 1 : null; };
 const tabs = (o) => `<div class="tabs" role="tablist">${Object.entries(o).map(([k, v]) => `<button role="tab" aria-selected="${k === seg[tab]}" data-seg="${k}">${v}</button>`).join("")}</div>`;
 const legend = (names) => `<div class="legend">${names.map((n, i) => `<span><i style="background:${LINE[i]}"></i>${n}</span>`).join("")}</div>`;
@@ -96,7 +143,7 @@ const table = (head, rows, foot) => `<table><thead><tr>${head.map((h) => `<th>${
 const mk = (el, o = {}) => {
   const c = LightweightCharts.createChart(el, {
     autoSize: true,
-    layout: { background: { color: "transparent" }, textColor: "#64748b", fontSize: 11.5, fontFamily: "Plex Latin, Plex TC, sans-serif", attributionLogo: false },
+    layout: { background: { color: "transparent" }, textColor: "#64748b", fontSize: 11.5, fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Noto Sans TC", sans-serif', attributionLogo: false },
     grid: { vertLines: { color: "rgba(15,23,42,0.045)" }, horzLines: { color: "rgba(15,23,42,0.045)" } },
     crosshair: { mode: 0, vertLine: { color: "rgba(30,58,95,0.35)", labelBackgroundColor: "#1e3a5f" }, horzLine: { color: "rgba(30,58,95,0.35)", labelBackgroundColor: "#1e3a5f" } },
     rightPriceScale: { borderColor: "rgba(15,23,42,0.08)" },
@@ -124,6 +171,36 @@ async function ensureScan() {
     for (const r of s.rows) if (!NAMES[r.code]) NAMES[r.code] = r.name;
     if (tab === "pick" && seg.pick === "scan") render();
   }
+}
+
+async function ensureInfo() {
+  if (INFO) return INFO;
+  if (!infoPromise) {
+    infoPromise = load("info").then((res) => {
+      if (res) {
+        INFO = res;
+        if (res.listed) {
+          for (const [c, v] of Object.entries(res.listed)) {
+            if (!NAMES[c] && Array.isArray(v) && v[0]) NAMES[c] = v[0];
+          }
+        }
+      }
+      return INFO;
+    }).catch(() => null);
+  }
+  return infoPromise;
+}
+
+function getChips(code) {
+  const d = D?.chips?.[code];
+  if (d) return d.institutional || (d.total != null || d.foreign != null ? d : null);
+  const i = INFO?.chips?.[code];
+  if (i) return i.institutional || (i.total != null || i.foreign != null ? i : null);
+  return null;
+}
+
+function getFund(code) {
+  return D?.fundamentals?.[code] || INFO?.fundamentals?.[code] || null;
 }
 
 function accountCard(label, a, pos, noteText, extraMeta = "") {
@@ -172,6 +249,34 @@ function hotCardsHTML(items, clickableCat = false) {
   </div>`).join("")}</div>`;
 }
 
+function surgeCardHTML(items) {
+  if (!Array.isArray(items) || !items.length) return "";
+  const isLimit = (x) => x.track === "limit_up" || x.track === "momentum" || x.track === "強勢漲停延續" || (x.ret1 != null && x.ret1 >= 0.075);
+  const pre = items.filter((x) => !isLimit(x));
+  const lim = items.filter((x) => isLimit(x));
+  const row = (x) => {
+    const r = x.ret1 ?? x.ret5 ?? null;
+    const sub = [x.code, x.vol_ratio != null ? `量比 ${Number(x.vol_ratio).toFixed(1)}x` : "", x.cats?.[0] || x.cluster || ""].filter(Boolean).join(" · ");
+    return `<button class="surge-item" data-code="${esc(x.code)}">
+      <span class="surge-item-l"><b>${esc(x.name || stockName(x.code))}</b><small>${esc(sub)}</small></span>
+      <span class="surge-item-r">${r != null ? pill(r, pct(r, 1)) : ""}${x.score != null ? `<small>評分 ${Math.round(x.score)}</small>` : x.close != null ? `<small>${px(x.close)}</small>` : ""}</span>
+    </button>`;
+  };
+  return `<section class="card flush">
+    <div class="card-h"><h2>飆股雷達</h2><span class="sub">雙軌掃描 · ${items.length} 檔</span></div>
+    <div class="surge-grid">
+      <div class="surge-track">
+        <div class="surge-track-h"><span>蓄勢起漲</span><span class="pill tag">${pre.length} 檔</span></div>
+        ${pre.length ? pre.map(row).join("") : `<p class="dim" style="margin:4px 0;font-size:12.5px">本輪無符合標的</p>`}
+      </div>
+      <div class="surge-track">
+        <div class="surge-track-h"><span>強勢漲停延續</span><span class="pill up">${lim.length} 檔</span></div>
+        ${lim.length ? lim.map(row).join("") : `<p class="dim" style="margin:4px 0;font-size:12.5px">本輪無符合標的</p>`}
+      </div>
+    </div>
+  </section>`;
+}
+
 /* ---------- main views ---------- */
 const V = {
   home() {
@@ -188,7 +293,25 @@ const V = {
     const a = D.accounts[k], p = D.plan, pos = D.positions.filter((x) => x.kind === k);
     const wait = p.regime && !D.risk.exposure[p.regime];
     const alert = D.stopped ? "已停機，不會送出任何委託。請至 Telegram 傳送 /resume 恢復。" : D.blocked ? `目前暫停買進：${esc(D.blocked)}` : (k === "swing" && wait && !pos.length ? "大盤偏空，系統目前保持空手防禦。" : "");
-    return headTabs + accountCard(KIND[k] + "總資產", a, pos, alert);
+    let liveStrip = "";
+    if (k === "daytrade") {
+      const todayStr = (D.updated || "").slice(0, 10);
+      const todayFills = (D.fills || []).filter((f) => f.kind === "daytrade" && (!todayStr || (f.t || "").startsWith(todayStr))).length;
+      const hasWorker = Boolean(localStorage.nexusWorker);
+      liveStrip = `<div class="live-strip">
+        <div class="live-strip-left">
+          <span class="live-dot${hasWorker ? " polling" : ""}"></span>
+          <b>盤中當沖監控</b>
+          <span class="pill tag">${esc(D.feed || "—")}</span>
+        </div>
+        <div class="live-strip-meta">
+          <span>今日成交 <b>${todayFills} 筆</b></span>
+          <span>今日損益 <b class="${cls(a.today)}">${sg(a.today)}</b></span>
+          <span id="dt-live-ts">${hasWorker ? (daytradeLiveAt ? `即時 ${esc(daytradeLiveAt)}` : "5s 即時報價") : `更新 ${esc((D.updated || "").slice(11, 16) || "—")}`}</span>
+        </div>
+      </div>`;
+    }
+    return headTabs + liveStrip + accountCard(KIND[k] + "總資產", a, pos, alert);
   },
   pick() {
     const p = D.plan, wait = p.regime && !D.risk.exposure[p.regime];
@@ -199,6 +322,35 @@ const V = {
         <section class="card flush">
           <div class="card-h"><h2>本週選股建議</h2><span class="sub">最多 ${D.risk.positions} 檔</span></div>
           ${l.length ? table(["股票", "買進上限 / 停損", "股數", "約需金額"], l.map((x) => [x.code, stockCell(x.code, x.name, `${x.code} · ${CLUSTER_OF[x.code] || ""}`), two(px(x.limit), "停損 " + px(x.stop)), x.veto ? "不買" : wait ? "—" : n0(x.shares) + " 股", x.veto ? `<small class="wraps warn">${esc(x.veto)}</small>` : wait ? "—" : two(n0(x.amount), "評分 " + Math.round(x.score))])) : empty("目前沒有股票通過篩選條件。")}
+        </section>`;
+      },
+      watch() {
+        const wl = D.watchlist || [];
+        if (!wl.length) {
+          return `<section class="card">
+            <p class="lead">個人追蹤清單</p>
+            <p class="dim" style="margin-bottom:0">目前尚未設定追蹤標的。請透過 Telegram 傳送 <code>/watch</code> 指令新增或管理追蹤清單（僅供觀察，不會自動下單）。</p>
+          </section>`;
+        }
+        return `<section class="card flush">
+          <div class="card-h"><h2>個人追蹤清單</h2><span class="sub">${wl.length} 檔 · Telegram /watch</span></div>
+          ${table(["股票", "分類", "5日 / 20日", "評分"], wl.map((x) => {
+            const badges = [
+              x.market === "興櫃" ? `<span class="pill warn-tag">興櫃・報價非即時</span>` : "",
+              x.restricted ? `<span class="pill restrict-tag">${typeof x.restricted === "string" ? esc(x.restricted) : "處置"}</span>` : "",
+            ].filter(Boolean).join("");
+            const nameCell = `<span class="cell-top">${esc(x.name || stockName(x.code))}</span><small>${esc(x.code)}${x.market && x.market !== "興櫃" ? " · " + esc(x.market) : ""}</small>${badges ? `<span class="badges" style="margin-top:3px">${badges}</span>` : ""}`;
+            const catCell = (x.cats && x.cats.length)
+              ? x.cats.slice(0, 2).map((c) => `<span class="pill tag">${esc(c)}</span>`).join(" ")
+              : `<span class="dim">—</span>`;
+            return [
+              x.code,
+              nameCell,
+              catCell,
+              two(`<span class="${cls(x.ret5)}">${pct(x.ret5, 1)}</span>`, pct(x.ret20, 1), cls(x.ret20)),
+              x.score != null ? `<b>${Math.round(x.score)}</b>` : `<span class="dim">—</span>`,
+            ];
+          }))}
         </section>`;
       },
       scan() {
@@ -217,13 +369,14 @@ const V = {
           if (q && !r.code.toLowerCase().includes(q) && !(r.name || "").toLowerCase().includes(q)) return false;
           return true;
         });
-        return `${sc?.picks?.length ? `<section class="card flush">
+        return `${sc?.surge?.length ? surgeCardHTML(sc.surge) : ""}
+          ${sc?.picks?.length ? `<section class="card flush">
             <div class="card-h"><h2>全市場入選標的</h2><span class="sub">${esc(sc.asof || "")} · 共評分 ${sc.scored || rows.length} 檔</span></div>
             ${table(["股票", "分類", "20日報酬", "評分 / 買進上限"], sc.picks.map((x) => [x.code, stockCell(x.code, x.name, x.code), `<span class="pill tag">${esc((x.cats && x.cats[0]) || x.cluster || x.group || "")}</span>`, pill(x.ret20, pct(x.ret20, 1)), two(`<b>${Math.round(x.score)}</b>`, x.veto ? esc(x.veto) : "上限 " + px(x.limit), x.veto ? "warn" : "")]))}
           </section>` : ""}
           <section class="card">
             <div class="hero-label"><h3>全市場篩選</h3><span class="dim">${SCAN ? `${filtered.length} / ${rows.length} 檔` : "讀取完整清單中…"}</span></div>
-            <div style="margin:10px 0 8px"><input id="scan-q" type="search" placeholder="搜尋代號或股名（如 7765、資安、台積電）" value="${esc(scanQuery)}"></div>
+            <div style="margin:10px 0 8px"><input id="scan-q" type="search" placeholder="搜尋代號或股名（如 2330、資安、台積電）" value="${esc(scanQuery)}"></div>
             <div class="chips">${groups.map((g) => `<button class="chip" data-sg="${g}" aria-pressed="${g === scanGroup}">${g}</button>`).join("")}</div>
             <div class="chips" style="margin-bottom:0">${cats.slice(0, 12).map((c) => `<button class="chip" data-sc="${esc(c)}" aria-pressed="${c === scanCat}">${esc(c)}</button>`).join("")}</div>
           </section>
@@ -262,7 +415,7 @@ const V = {
         </section>`;
       },
     }[seg.pick]();
-    return tabs({ advice: "建議", scan: "全市場", hot: "熱門分類", rank: "排名", news: "新聞" }) + body;
+    return tabs({ advice: "建議", watch: "追蹤", scan: "全市場", hot: "熱門分類", rank: "排名", news: "新聞" }) + body;
   },
   log() {
     const allTrades = [...(D.trades || []), ...(D.scan?.trades || [])].sort((a, b) => (a.out < b.out ? 1 : -1));
@@ -292,12 +445,12 @@ const V = {
       live: () => `<section class="card"><p class="lead">${D.gate.passed ? "實盤門檻已全部通過。" : "實盤三道鎖定中。"}</p><p class="dim">${D.gate.passed ? "仍需在主機端手動開啟實盤設定才會送出真實委託。" : "全部條件通過前，即使填入券商金鑰也僅會執行模擬交易。"}</p>${list(D.gate.checks.map((c) => [esc(c.label), `${esc(c.value)}　${c.ok ? "通過" : "未達"}`, c.ok ? "down" : "dim"]))}</section>
         <section class="card"><h2>風險控管參數</h2>${list([["最多持股", D.risk.positions + " 檔"], ["同產業上限", D.risk.max_per_cluster + " 檔"], ["空頭持股比重", D.risk.exposure.bear * 100 + "%"], ["單日虧損停手", (D.risk.daily_loss_halt * 100).toFixed(0) + "%"], ["回撤熔斷", `${(D.risk.dd_halt * 100).toFixed(0)}%，暫停 ${D.risk.halt_days} 個交易日`]])}</section>`,
       set() {
-        const u = D.ai_usage;
-        return `<section class="card"><h2>系統狀態</h2>${list([["交易模式", esc(D.broker)], ["報價來源", esc(D.feed)], ["關聯圖核心池", `${Object.keys(NET.clusters).length} 類 · ${Object.keys(CLUSTER_OF).length} 檔`], ["全市場掃描", D.scan?.asof ? `${esc(D.scan.asof)}（${D.scan.scored || 0} 檔）` : "尚未啟用"], ["AI 今日呼叫", (u?.calls || 0) + " 次"], ["AI 累計 Token", n0(u?.tokens_total)]])}</section>
-        <section class="card"><h2>Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>
-        <section class="card"><h2>秒級報價（選用）</h2><p class="dim">填入 Cloudflare Worker 網址後，個股頁每 5 秒更新一次即時報價。</p><input id="wk" type="url" aria-label="Worker 網址" placeholder="https://….workers.dev" value="${esc(localStorage.nexusWorker || "")}"></section>
+        const u = D.ai_usage, g = mergedGraph();
+        return `<section class="card"><h2>系統狀態</h2>${list([["交易模式", esc(D.broker)], ["報價來源", esc(D.feed)], ["星系圖節點", `${Object.keys(g.clusters).length} 類 · ${Object.keys(g.clusterOf).length} 檔`], ["全市場掃描", D.scan?.asof ? `${esc(D.scan.asof)}（${D.scan.scored || 0} 檔）` : "尚未啟用"], ["AI 今日呼叫", (u?.calls || 0) + " 次"], ["AI 累計 Token", n0(u?.tokens_total)]])}</section>
+        <section class="card"><h2>Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>
+        <section class="card"><h2>秒級報價（選用）</h2><p class="dim">填入 Cloudflare Worker 網址後，個股頁與當沖觀察頁每 5 秒更新一次即時報價。</p><input id="wk" type="url" aria-label="Worker 網址" placeholder="https://….workers.dev" value="${esc(localStorage.nexusWorker || "")}"></section>
         ${key ? `<section class="card"><h2>裝置隱私</h2><p class="dim">資料以密碼加密，僅保存在這台裝置中解開。</p><button class="btn" id="forget">登出這台裝置</button></section>` : ""}
-        <p class="dim foot">圖表使用 <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts，字型為 IBM Plex Sans TC。</p>`;
+        <p class="dim foot">圖表使用 <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts。</p>`;
       },
     }[seg.more]();
     return tabs({ test: "回測", live: "實盤門檻", set: "設定" }) + body;
@@ -321,8 +474,9 @@ const SECTOR = [
   ["#b39cd0", "機器人軍工 航運"],
   ["#d4c08a", "金融 傳產內需"],
 ];
+const EXTRA_PALETTE = ["#6cc4b8", "#8fb8de", "#c7a3d9", "#d9b08c", "#8dc49e"];
 let net = null, netMode = "sector", netFilter = "all";
-const netData = () => Object.fromEntries(Object.keys(NAMES).map((c) => {
+const netData = (g = mergedGraph()) => Object.fromEntries(Object.keys(g.names).map((c) => {
   const q = D?.quotes?.[c];
   return [c, { ret: NET.anchors[c] ? D?.plan?.anchors?.[c] ?? null : chg(c), turnover: q ? q.price * q.volume : 0 }];
 }));
@@ -332,32 +486,50 @@ function leaveNet() { net?.destroy(); net = null; $("#stage").hidden = true; $("
 
 async function enterNet(focusCode = null) {
   const st = $("#stage"); st.hidden = false;
+  const g = mergedGraph();
+  const watchlist = (D?.watchlist || []).map((x) => x.code);
+  const held = (D?.positions || []).map((p) => p.code);
+  if (netFilter === "watch" && !watchlist.length) netFilter = "all";
+  const filters = [
+    ["all", "全星系"],
+    ...(watchlist.length ? [["watch", "★ 追蹤"]] : []),
+    ["cyber", "資安"],
+    ["semi", "半導體"],
+    ["ai", "AI 供應鏈"],
+    ["elec", "電子大類"],
+    ["trad", "機器人 / 金融傳產"],
+  ];
+  const datalistOpts = Object.entries(g.clusters)
+    .flatMap(([, m]) => Object.entries(m))
+    .concat(Object.entries(NET.anchors))
+    .map(([c, n]) => `<option value="${esc(c)} ${esc(n)}">`)
+    .join("");
   st.innerHTML = `<div id="view"></div>
     <div class="ntop">
       <div class="ntop-row">
         <input id="find" list="codes" placeholder="搜尋星系標的（代號或名稱）" aria-label="搜尋股票或代號" autocomplete="off">
-        <datalist id="codes">${Object.entries(NET.clusters).flatMap(([, m]) => Object.entries(m)).concat(Object.entries(NET.anchors)).map(([c, n]) => `<option value="${c} ${esc(n)}">`).join("")}</datalist>
+        <datalist id="codes">${datalistOpts}</datalist>
         <div class="pair" role="tablist" aria-label="顏色依據"><button role="tab" data-mode="sector">產業</button><button role="tab" data-mode="move">漲跌</button></div>
       </div>
-      <div class="nchips">${[["all", "全星系"], ["semi", "半導體"], ["ai", "AI 供應鏈"], ["elec", "電子大類"], ["trad", "機器人 / 金融傳產"]].map(([k, l]) => `<button class="nchip" data-nf="${k}" aria-pressed="${k === netFilter}">${l}</button>`).join("")}</div>
+      <div class="nchips">${filters.map(([k, l]) => `<button class="nchip" data-nf="${k}" aria-pressed="${k === netFilter}">${l}</button>`).join("")}</div>
     </div>
-    <div class="nlegend"><span><i style="background:#93c5fd"></i>系統持股</span><span><i style="background:#60a5fa"></i>上游領先</span><span><i style="background:#f59e0b"></i>下游連動</span></div>
+    <div class="nlegend"><span><i style="background:#93c5fd"></i>系統持股</span><span><i style="background:#fde68a"></i>追蹤</span><span><i style="background:#38bdf8"></i>上游領先</span><span><i style="background:#f59e0b"></i>下游連動</span></div>
     <div class="nctl">${[["in", "放大", '<path d="M12 5v14M5 12h14"/>'], ["out", "縮小", '<path d="M5 12h14"/>'], ["reset", "回到全景", '<path d="M4 11l8-7 8 7M6 10v9h12v-9"/>'], ["full", "全螢幕", '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>']].map(([k, l, d]) => `<button class="ic" data-z="${k}" aria-label="${l}">${I(d)}</button>`).join("")}</div>
     <div id="ncard"></div>`;
   paintMode(); paintFilter();
   const known = new Set(SECTOR.flatMap(([, gs]) => gs.split(" ")));
-  const extra = Object.keys(NET.clusters).filter((k) => !known.has(k));
+  const extra = Object.keys(g.clusters).filter((k) => !known.has(k));
   const groups = [
     { name: "美股星核", core: true, color: "#cbd5e1", members: Object.entries(NET.anchors).map(([code, name]) => ({ code, name })) },
-    ...SECTOR.flatMap(([color, gs]) => gs.split(" ").filter((name) => NET.clusters[name]).map((name) => ({ name, color, members: Object.entries(NET.clusters[name]).map(([code, n]) => ({ code, name: n })) }))),
-    ...extra.map((name) => ({ name, color: "#6cc4b8", members: Object.entries(NET.clusters[name]).map(([code, n]) => ({ code, name: n })) })),
+    ...SECTOR.flatMap(([color, gs]) => gs.split(" ").filter((name) => g.clusters[name]).map((name) => ({ name, color, members: Object.entries(g.clusters[name]).map(([code, n]) => ({ code, name: n })) }))),
+    ...extra.map((name, i) => ({ name, color: EXTRA_PALETTE[i % EXTRA_PALETTE.length], members: Object.entries(g.clusters[name]).map(([code, n]) => ({ code, name: n })) })),
   ];
-  const held = (D?.positions || []).map((p) => p.code);
+  const qMap = netData(g);
   try {
     const m = await import("./net3d.js");
     if (tab !== "net" || net || !$("#view")) return;
-    net = m.mount($("#view"), { groups, edges: NET.edges, quotes: netData(), held, onSelect: card });
-    net.update(netData(), netMode);
+    net = m.mount($("#view"), { groups, edges: g.edges, quotes: qMap, watchlist, held, onSelect: card });
+    net.update(qMap, netMode);
     if (focusCode) net.select(focusCode);
     else if (netFilter !== "all") net.filter(netFilter);
   } catch (e) { console.warn(e); if ($("#view")) $("#view").innerHTML = `<p class="lock">這台裝置無法顯示 3D 星系畫面，可用上方搜尋查看個股上下游關聯。</p>`; }
@@ -366,9 +538,14 @@ async function enterNet(focusCode = null) {
 function card(c) {
   const el = $("#ncard"); if (!el) return;
   if (!c) { el.innerHTML = ""; return; }
-  const r = netData()[c]?.ret, q = D?.quotes?.[c], cl = CLUSTER_OF[c] || (NET.anchors[c] ? "美股領先" : "");
-  const names = (l) => l.map((x) => `<button class="link" data-n="${esc(x)}">${esc(stockName(x))}</button>`).join("");
-  const a = NET.edges.filter((e) => e[1] === c).map((e) => e[0]), b = NET.edges.filter((e) => e[0] === c).map((e) => e[1]);
+  const g = mergedGraph();
+  const r = netData(g)[c]?.ret, q = D?.quotes?.[c], cl = g.clusterOf[c] || (NET.anchors[c] ? "美股領先" : "");
+  const up = g.edges.filter((e) => e[1] === c);
+  const dn = g.edges.filter((e) => e[0] === c);
+  const relBtns = (edges, idx) => edges.map((e) => {
+    const code = e[idx], kind = e[3], note = e[4];
+    return `<button class="link" data-n="${esc(code)}"${note ? ` title="${esc(note)}"` : ""}>${esc(stockName(code))}${kind ? ` <span class="rel-kind">${esc(kind)}</span>` : ""}${note ? ` <span class="rel-note-inline">${esc(note)}</span>` : ""}</button>`;
+  }).join("");
   el.innerHTML = `<div class="ncard">
     <div class="nhead">
       <b>${esc(stockName(c))}</b>
@@ -377,10 +554,49 @@ function card(c) {
       <span class="nquote ${cls(r)}">${q ? px(q.price) + " " : ""}${r == null ? "" : pct(r)}</span>
       <button class="ic" data-z="clear" aria-label="關閉">${I('<path d="M6 6l12 12M18 6L6 18"/>')}</button>
     </div>
-    ${a.length ? `<div class="rel"><small>上游／領先</small><p class="links">${names(a)}</p></div>` : ""}
-    ${b.length ? `<div class="rel"><small>下游／連動</small><p class="links">${names(b)}</p></div>` : ""}
+    ${up.length ? `<div class="rel"><small>上游／母公司</small><p class="links">${relBtns(up, 0)}</p></div>` : ""}
+    ${dn.length ? `<div class="rel"><small>下游／關聯</small><p class="links">${relBtns(dn, 1)}</p></div>` : ""}
     ${NET.anchors[c] ? "" : `<button class="btn main" data-code="${esc(c)}">查看完整 K 線、籌碼與報告</button>`}
   </div>`;
+}
+
+function stopDaytradePolling() {
+  if (daytradeTimer) { clearInterval(daytradeTimer); daytradeTimer = null; }
+}
+function syncDaytradePolling() {
+  stopDaytradePolling();
+  const w = localStorage.nexusWorker;
+  if (!w || !D || document.hidden || tab !== "home" || seg.home !== "daytrade" || $("#stock").open) return;
+  const tick = async () => {
+    if (document.hidden || tab !== "home" || seg.home !== "daytrade" || $("#stock").open) { stopDaytradePolling(); return; }
+    const pos = (D.positions || []).filter((x) => x.kind === "daytrade");
+    const codes = pos.length ? pos.map((x) => x.code) : (D.plan?.picks || []).slice(0, 5).map((x) => x.code);
+    if (!codes.length) return;
+    try {
+      const res = await (await fetch(`${w.replace(/\/+$/, "")}?codes=${encodeURIComponent(codes.join(","))}`)).json();
+      const items = res?.items;
+      if (!items || tab !== "home" || seg.home !== "daytrade") return;
+      let changed = false;
+      for (const [c, it] of Object.entries(items)) {
+        if (!it || it.close == null) continue;
+        D.quotes[c] = { ...(D.quotes[c] || {}), price: it.close, prev: it.prev_close ?? D.quotes[c]?.prev, open: it.open ?? D.quotes[c]?.open, high: it.high ?? D.quotes[c]?.high, low: it.low ?? D.quotes[c]?.low, volume: it.volume ?? D.quotes[c]?.volume, source: "即時 " + (it.source || "Worker"), ts: Date.now() / 1000 };
+        const p = pos.find((x) => x.code === c);
+        if (p && p.price !== it.close) {
+          p.price = it.close;
+          p.pnl = Math.round(p.shares * p.price - p.cost);
+          changed = true;
+        }
+      }
+      daytradeLiveAt = new Date().toLocaleTimeString("zh-TW", { timeZone: "Asia/Taipei", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const tsEl = $("#dt-live-ts");
+      if (tsEl) tsEl.textContent = `即時 ${daytradeLiveAt}`;
+      if (changed && !$("#stock").open && document.activeElement?.tagName !== "INPUT") {
+        $("#main").innerHTML = V.home();
+      }
+    } catch {}
+  };
+  tick();
+  daytradeTimer = setInterval(tick, 5000);
 }
 
 function render() {
@@ -393,8 +609,8 @@ function render() {
   const stEl = $("#state");
   stEl.textContent = `${offline ? "離線" : D.stopped ? "已停機" : D.paused ? "暫停買進" : D.broker} · ${D.updated.slice(5, 16)}`;
   stEl.className = `state-pill${offline ? " off" : D.stopped ? " stop" : D.paused ? " warn-dot" : ""}`;
-  if (tab === "net") { if (net) net.update(netData(), netMode); else if ($("#stage").hidden) { $("#main").innerHTML = ""; enterNet(); } return; }
-  if ($("#stock").open) return;
+  if (tab === "net") { stopDaytradePolling(); if (net) net.update(netData(), netMode); else if ($("#stage").hidden) { $("#main").innerHTML = ""; enterNet(); } return; }
+  if ($("#stock").open) { stopDaytradePolling(); return; }
   charts.forEach((c) => c.remove()); charts = [];
   $("#main").innerHTML = V[tab]();
   if ($("#eq")) {
@@ -406,6 +622,7 @@ function render() {
   }
   if ($("#bt")) { const c = BT.swing.curve; lines($("#bt"), c.dates, [c.strategy, c.benchmark, c.universe]); }
   if (tab === "pick" && seg.pick === "scan") ensureScan();
+  syncDaytradePolling();
 }
 
 /* ---------- Technical Indicators (client-side) ---------- */
@@ -502,7 +719,7 @@ function drawK(code, view, overlay, subInd) {
 
   const bars = barsOf(code, view);
   if (!bars.length) {
-    el.innerHTML = empty(view === "min" ? "今天還沒有盤中 5 分 K 資料。" : "尚無此標的的日線資料（僅核心池、全市場入選與持股標的會保存 K 線）。");
+    el.innerHTML = empty(view === "min" ? "今天還沒有盤中 5 分 K 資料。" : "尚無此標的的日線資料（僅核心池、全市場入選、持股與追蹤標的會保存 K 線）。");
     $("#ohlc").innerHTML = $("#mas").innerHTML = $("#vr").innerHTML = "";
     return;
   }
@@ -634,7 +851,9 @@ function quoteStrip(q) {
   if (!q) return "";
   const amp = q.prev && q.high && q.low ? (q.high - q.low) / q.prev : null;
   const valYi = q.price && q.volume ? ((q.price * q.volume) / 1e8).toFixed(2) + "億" : "—";
-  const limUp = q.limit_up || (q.prev ? q.prev * 1.1 : null), limDn = q.limit_down || (q.prev ? q.prev * 0.9 : null);
+  const limHTML = (q.limit_up != null && q.limit_down != null)
+    ? `<span class="up">${px(q.limit_up)}</span>/<span class="down">${px(q.limit_down)}</span>`
+    : `<span class="dim">無限制</span>`;
   return `<div class="qm"><span>開盤</span><b class="${cls(q.open - q.prev)}">${px(q.open)}</b></div>
     <div class="qm"><span>最高</span><b class="${cls(q.high - q.prev)}">${px(q.high)}</b></div>
     <div class="qm"><span>最低</span><b class="${cls(q.low - q.prev)}">${px(q.low)}</b></div>
@@ -642,7 +861,7 @@ function quoteStrip(q) {
     <div class="qm"><span>總量</span><b>${lots((q.volume || 0) / 1000)}</b></div>
     <div class="qm"><span>成交額</span><b>${valYi}</b></div>
     <div class="qm"><span>振幅</span><b>${amp == null ? "—" : (amp * 100).toFixed(2) + "%"}</b></div>
-    <div class="qm"><span>漲跌停</span><b><span class="up">${px(limUp)}</span>/<span class="down">${px(limDn)}</span></b></div>`;
+    <div class="qm"><span>漲跌停</span><b>${limHTML}</b></div>`;
 }
 function book(q) {
   if (!q || (!q.asks?.length && !q.bids?.length)) return empty("尚無五檔報價（盤後或延遲報價來源）。");
@@ -657,43 +876,52 @@ function book(q) {
     <p class="dim" style="padding:8px 18px 12px;margin:0;font-size:12px">來源：${esc(q.source)} · ${new Date(q.ts * 1000).toLocaleString("zh-TW", { timeZone: "Asia/Taipei", hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" })}</p>`;
 }
 
-function chipsTabHTML(code) {
-  const ch = D?.chips?.[code] || D?.broker_chips?.[code];
+function chipsTabHTML(code, loadingInfo = false) {
+  const inst = getChips(code);
   const extLinks = `<div class="ext-grid">
     <a class="ext-btn" href="https://goodinfo.tw/tw/ShowBuySaleChart.asp?STOCK_ID=${encodeURIComponent(code)}" target="_blank" rel="noopener"><b>Goodinfo 分點</b><span>券商進出與主力買賣</span></a>
     <a class="ext-btn" href="https://www.wantgoo.com/stock/${encodeURIComponent(code)}/major-investors/main-trend" target="_blank" rel="noopener"><b>玩股網主力</b><span>主力籌碼與集中度</span></a>
     <a class="ext-btn" href="https://www.cnyes.com/twstock/${encodeURIComponent(code)}/institution/investors" target="_blank" rel="noopener"><b>鉅亨網法人</b><span>三大法人與融資券</span></a>
     <a class="ext-btn" href="https://norway.twsthr.info/StockHolders.aspx?stock=${encodeURIComponent(code)}" target="_blank" rel="noopener"><b>神秘金字塔</b><span>千張大戶股權分散</span></a>
   </div>`;
-  if (!ch) {
-    return `<section class="card">
-      <h3>券商分點與三大法人</h3>
-      <p class="dim">引擎目前尚未接入券商分點與法人進出資料，此處保留顯示欄位；您可先透過下方外部連結查詢即時分點籌碼：</p>
+  const instCard = inst
+    ? `<section class="card">
+        <div class="hero-label"><h3>三大法人買賣超（張）</h3>${D?.info_at ? `<span class="dim">${esc(D.info_at)}</span>` : ""}</div>
+        <div style="margin-top:8px">${list([
+          ["外資", sg(inst.foreign || 0), cls(inst.foreign)],
+          ["投信", sg(inst.trust || 0), cls(inst.trust)],
+          ["自營商", sg(inst.dealer || 0), cls(inst.dealer)],
+          ["合計", sg(inst.total || 0), cls(inst.total)],
+        ])}</div>
+      </section>`
+    : `<section class="card">
+        <h3>三大法人買賣超</h3>
+        <p class="dim" style="margin-bottom:0">${loadingInfo ? "正在載入盤後法人資料…" : "目前尚無此標的的三大法人買賣超資料。"}</p>
+      </section>`;
+  return `${instCard}
+    <section class="card">
+      <h3>外部籌碼與分點查詢</h3>
+      <p class="dim">券商分點進出請透過以下平台查詢：</p>
       ${extLinks}
     </section>`;
-  }
-  const inst = ch.institutional || {};
-  const buy = ch.top_buy || [], sell = ch.top_sell || [];
-  return `<section class="card">
-      <h3>三大法人買賣超（張）</h3>
-      ${list([["外資", sg(inst.foreign || 0), cls(inst.foreign)], ["投信", sg(inst.trust || 0), cls(inst.trust)], ["自營商", sg(inst.dealer || 0), cls(inst.dealer)], ["合計", sg(inst.total || 0), cls(inst.total)]])}
-    </section>
-    <div class="chip-split">
-      <section class="card flush"><div class="card-h"><h2>券商買超前 10</h2></div>${buy.length ? table(["分點", "買超(張)", "均價"], buy.slice(0, 10).map((x) => [null, esc(x.broker), `<span class="up">+${n0(x.net)}</span>`, px(x.avg)])) : empty("尚無資料")}</section>
-      <section class="card flush"><div class="card-h"><h2>券商賣超前 10</h2></div>${sell.length ? table(["分點", "賣超(張)", "均價"], sell.slice(0, 10).map((x) => [null, esc(x.broker), `<span class="down">${n0(x.net)}</span>`, px(x.avg)])) : empty("尚無資料")}</section>
-    </div>
-    <section class="card"><h3>外部籌碼查詢</h3>${extLinks}</section>`;
 }
 
-function reportsTabHTML(code) {
+function reportsTabHTML(code, loadingInfo = false) {
   const name = stockName(code);
-  const fund = D?.fundamentals?.[code], reps = D?.reports?.[code] || [];
+  const fund = getFund(code);
   const news = (D?.news || []).filter((x) => x.codes?.includes(code) || x.title?.includes(name));
   const diary = (D?.diary || []).filter((d) => d.text?.includes(code) || d.text?.includes(name));
+  const fundRows = fund ? [
+    ["本益比 (PE)", px(fund.pe)],
+    ["股價淨值比 (PB)", px(fund.pb)],
+    ["近四季 EPS", px(fund.eps)],
+    ["近月營收年增", pct(fund.rev_yoy), cls(fund.rev_yoy)],
+    ["營收月份", fund.rev_month ? esc(fund.rev_month) : "—"],
+    ...(fund.target != null ? [["法人目標價", px(fund.target)]] : []),
+  ] : null;
   return `<section class="card">
-      <h3>個股報告與基本面</h3>
-      ${fund ? list([["本益比 (PE)", px(fund.pe)], ["股價淨值比 (PB)", px(fund.pb)], ["近月營收年增", pct(fund.rev_yoy)], ["近四季 EPS", px(fund.eps)], ["法人目標價", fund.target ? px(fund.target) : "—"]]) : `<p class="dim">引擎目前尚未接入個股研究報告與財報資料，此處保留顯示欄位；可直接開啟以下外部平台查詢：</p>`}
-      ${reps.length ? `<div style="margin-top:10px">${reps.map((r) => `<a class="item" style="padding:10px 0" href="${/^https:\/\//.test(r.url) ? esc(r.url) : "#"}" target="_blank" rel="noopener"><div class="item-title">${esc(r.title)}</div><div class="item-meta"><span>${esc(r.house || "")}</span><span>${esc(r.date || "")}</span>${r.target ? `<span class="pill tag">目標價 ${px(r.target)}</span>` : ""}</div></a>`).join("")}</div>` : ""}
+      <div class="hero-label"><h3>基本面概況</h3>${D?.info_at ? `<span class="dim">${esc(D.info_at)}</span>` : ""}</div>
+      <div style="margin-top:8px">${fundRows ? list(fundRows) : `<p class="dim" style="margin-bottom:4px">${loadingInfo ? "正在載入盤後基本面資料…" : "尚無此標的的基本面資料，可直接開啟以下外部平台查詢："}</p>`}</div>
       <div class="ext-grid">
         <a class="ext-btn" href="https://statementdog.com/analysis/${encodeURIComponent(code)}" target="_blank" rel="noopener"><b>財報狗</b><span>營收、EPS 與估值河流</span></a>
         <a class="ext-btn" href="https://www.cnyes.com/twstock/${encodeURIComponent(code)}/news/headline" target="_blank" rel="noopener"><b>鉅亨網新聞</b><span>個股公告與法人評析</span></a>
@@ -709,43 +937,68 @@ function reportsTabHTML(code) {
 }
 
 function scoreTabHTML(code, scanRow) {
+  const g = mergedGraph();
   const r = D.rank.find((x) => x.code === code);
   const pos = [...(D.positions || []), ...(D.scan?.positions || [])].filter((x) => x.code === code);
   const fills = [...(D.fills || []), ...(D.scan?.fills || [])].filter((f) => f.code === code);
-  const up = NET.edges.filter((e) => e[1] === code).map((e) => e[0]), dn = NET.edges.filter((e) => e[0] === code).map((e) => e[1]);
-  const inGraph = Boolean(CLUSTER_OF[code]);
-  const pills = (arr) => arr.map((x) => `<button class="link" data-jump="${esc(x)}">${esc(stockName(x))} <span class="dim">${esc(x)}</span></button>`).join("");
+  const up = g.edges.filter((e) => e[1] === code);
+  const dn = g.edges.filter((e) => e[0] === code);
+  const inGraph = Boolean(g.clusterOf[code] || NET.anchors[code]);
+  const renderRels = (edges, idx) => {
+    const hasMeta = edges.some((e) => e[3] || e[4]);
+    if (!hasMeta) {
+      return `<div class="links">${edges.map((e) => `<button class="link" data-jump="${esc(e[idx])}">${esc(stockName(e[idx]))} <span class="dim">${esc(e[idx])}</span></button>`).join("")}</div>`;
+    }
+    return `<div class="rel-list">${edges.map((e) => {
+      const target = e[idx], kind = e[3], note = e[4];
+      return `<div class="rel-row">
+        <button class="link" data-jump="${esc(target)}">${esc(stockName(target))} <span class="dim">${esc(target)}</span></button>
+        ${kind ? `<span class="pill tag">${esc(kind)}</span>` : ""}
+        ${note ? `<span class="rel-note">${esc(note)}</span>` : ""}
+      </div>`;
+    }).join("")}</div>`;
+  };
   return `${pos.map((x) => `<section class="card"><h3>${KIND[x.kind] || x.kind}持股明細</h3>${list([["持有股數", n0(x.shares) + " 股"], ["投入金額", n0(x.cost) + " 元"], ["買進均價", px(x.entry)], ["目前市值", n0(x.shares * x.price) + " 元"], ["未實現損益", `${sg(x.pnl)}（${pct(x.pnl / x.cost)}）`, cls(x.pnl)], ["系統停損價", px(x.stop)]])}</section>`).join("")}
     ${r ? `<section class="card"><div class="hero-label"><h3>NEXUS 量化評分</h3><span class="pill tag">總分 ${Math.round(r.score)}</span></div>${Object.entries(r.factors).map(([k, v]) => `<div class="fac"><span>${FACT[k]}</span><i><u style="width:${v}%"></u></i><span>${v}</span></div>`).join("")}<div style="margin-top:10px">${list([["建議買進上限", px(r.limit)], ["ATR 停損參考", px(r.stop)]])}</div></section>`
       : scanRow ? `<section class="card"><div class="hero-label"><h3>全市場掃描評分</h3><span class="pill tag">總分 ${Math.round(scanRow.score)}</span></div>${list([["大類", esc(scanRow.group || "—")], ["所屬分類", esc((scanRow.cats || []).join("、") || scanRow.cluster || "—")], ["5日 / 20日報酬", `${pct(scanRow.ret5, 1)} / ${pct(scanRow.ret20, 1)}`], ["買進上限", px(scanRow.limit)], ["停損參考", px(scanRow.stop)]])}</section>`
       : `<section class="card">${empty("此標的目前無量化因子評分。")}</section>`}
     <section class="card">
       <div class="hero-label"><h3>上下游產業鏈關聯</h3>${inGraph ? `<button class="btn sm" data-galaxy="${esc(code)}">在 3D 星系中定位</button>` : ""}</div>
-      ${up.length ? `<p class="dim" style="margin-top:10px">上游／領先指標</p><div class="links">${pills(up)}</div>` : ""}
-      ${dn.length ? `<p class="dim" style="margin-top:12px">下游／連動標的</p><div class="links">${pills(dn)}</div>` : ""}
-      ${!up.length && !dn.length ? empty("此標的尚未建立上下游關聯資料（待引擎模型擴充）。") : ""}
+      ${up.length ? `<p class="dim" style="margin-top:10px">上游／母公司</p>${renderRels(up, 0)}` : ""}
+      ${dn.length ? `<p class="dim" style="margin-top:12px">下游／關聯</p>${renderRels(dn, 1)}` : ""}
+      ${!up.length && !dn.length ? empty("此標的尚未建立上下游關聯資料。") : ""}
     </section>
     ${fills.length ? `<section class="card flush"><div class="card-h"><h2>歷史成交明細</h2></div>${table(["時間", "買賣", "股數", "金額"], fills.map((f) => [null, two(esc(f.t.slice(5, 10)), esc(f.t.slice(11, 16))), f.side === "buy" ? `<span class="pill up">買進</span>` : `<span class="pill down">賣出</span>`, two(n0(f.shares) + " 股", "@ " + px(f.price)), n0(f.shares * f.price)]))}</section>` : ""}`;
 }
 
 async function openStock(code) {
+  stopDaytradePolling();
   const s = $("#stock"), q = D?.quotes?.[code];
+  const g = mergedGraph();
   const scanRow = SCAN?.rows?.find((x) => x.code === code) || D?.scan?.picks?.find((x) => x.code === code);
-  const cl = CLUSTER_OF[code] || (scanRow?.cats && scanRow.cats[0]) || scanRow?.group || "";
+  const wlRow = (D?.watchlist || []).find((x) => x.code === code);
+  const cl = g.clusterOf[code] || (wlRow?.cats && wlRow.cats[0]) || (scanRow?.cats && scanRow.cats[0]) || scanRow?.group || "";
+  const needInfo = !INFO && (!D?.chips?.[code] || !D?.fundamentals?.[code]);
+  const headBadges = [
+    cl ? `<span class="pill tag">${esc(cl)}</span>` : "",
+    wlRow?.market === "興櫃" ? `<span class="pill warn-tag">興櫃・報價非即時</span>` : "",
+    wlRow?.restricted ? `<span class="pill restrict-tag">${typeof wlRow.restricted === "string" ? esc(wlRow.restricted) : "處置"}</span>` : "",
+  ].filter(Boolean).join("");
   let view = "day", overlay = "ma", subInd = "kd", stab = "kline";
+  s.dataset.code = code;
   s.classList.remove("wide");
   s.innerHTML = `<div class="shead-sticky">
       <div class="shead">
         <button class="ic" data-close aria-label="返回">${I('<path d="M15 5l-7 7 7 7"/>')}</button>
         <div class="shead-id">
           <b>${esc(stockName(code))}</b>
-          <small><span>${esc(code)}</span>${cl ? `<span class="pill tag">${esc(cl)}</span>` : ""}</small>
+          <small class="badges"><span>${esc(code)}</span>${headBadges}</small>
         </div>
         <div class="q" id="qh">${quoteHead(q, scanRow)}</div>
       </div>
       <div class="qstrip" id="qs">${quoteStrip(q)}</div>
     </div>
-    <div class="stabs-wrap"><div class="tabs" role="tablist">${[["kline", "K線與五檔"], ["chips", "籌碼分點"], ["reports", "報告與新聞"], ["score", "評分與持股"]].map(([k, t]) => `<button role="tab" data-st="${k}" aria-selected="${k === stab}">${t}</button>`).join("")}</div></div>
+    <div class="stabs-wrap"><div class="tabs" role="tablist">${[["kline", "K線與五檔"], ["chips", "法人籌碼"], ["reports", "基本面與新聞"], ["score", "評分與持股"]].map(([k, t]) => `<button role="tab" data-st="${k}" aria-selected="${k === stab}">${t}</button>`).join("")}</div></div>
     <div class="sbody">
       <div id="sp-kline">
         <div class="kcard">
@@ -767,8 +1020,8 @@ async function openStock(code) {
         </div>
         <section class="card flush below"><div class="card-h"><h2>即時五檔委買委賣</h2></div><div id="bk">${book(q)}</div></section>
       </div>
-      <div id="sp-chips" hidden>${chipsTabHTML(code)}</div>
-      <div id="sp-reports" hidden>${reportsTabHTML(code)}</div>
+      <div id="sp-chips" hidden>${chipsTabHTML(code, needInfo)}</div>
+      <div id="sp-reports" hidden>${reportsTabHTML(code, needInfo)}</div>
       <div id="sp-score" hidden>${scoreTabHTML(code, scanRow)}</div>
     </div>`;
 
@@ -806,16 +1059,28 @@ async function openStock(code) {
     }
   };
 
+  if (needInfo) {
+    ensureInfo().then(() => {
+      if (s.open && s.dataset.code === code) {
+        if ($("#sp-chips")) $("#sp-chips").innerHTML = chipsTabHTML(code, false);
+        if ($("#sp-reports")) $("#sp-reports").innerHTML = reportsTabHTML(code, false);
+      }
+    });
+  }
+
   if (!daily) [daily, intra] = await Promise.all([load("daily"), load("intraday")]);
-  draw();
-  if (!hist[code]) { hist[code] = await load("k_" + code); if (hist[code] && s.open && stab === "kline" && view !== "min") draw(); }
+  if (s.open && s.dataset.code === code) draw();
+  if (!hist[code]) {
+    hist[code] = await load("k_" + code);
+    if (hist[code] && s.open && s.dataset.code === code && stab === "kline" && view !== "min") draw();
+  }
   clearInterval(liveTimer);
   const w = localStorage.nexusWorker;
   if (w) {
     const tick = async () => {
       try {
-        const it = (await (await fetch(`${w.replace(/\/+$/, "")}?codes=${code}`)).json()).items?.[code];
-        if (!it || !s.open) return;
+        const it = (await (await fetch(`${w.replace(/\/+$/, "")}?codes=${encodeURIComponent(code)}`)).json()).items?.[code];
+        if (!it || !s.open || s.dataset.code !== code) return;
         const nq = { ...(D.quotes[code] || {}), price: it.close, prev: it.prev_close, open: it.open, high: it.high, low: it.low, volume: it.volume, source: "即時 " + it.source, ts: Date.now() / 1000,
           bids: it.best_bid ? [[it.best_bid, 0]] : [], asks: it.best_ask ? [[it.best_ask, 0]] : [] };
         $("#qh").innerHTML = quoteHead(nq, scanRow); $("#qs").innerHTML = quoteStrip(nq); $("#bk").innerHTML = book(nq);
@@ -863,8 +1128,9 @@ document.addEventListener("input", (e) => {
     return;
   }
   if (e.target.id !== "find") return;
+  const g = mergedGraph();
   const v = e.target.value.trim(), c = v.split(" ")[0].toUpperCase();
-  const hit = NAMES[c] ? c : Object.keys(NAMES).find((k) => NAMES[k] === v);
+  const hit = g.names[c] ? c : Object.keys(g.names).find((k) => g.names[k] === v);
   if (hit && hit !== "t00" && hit !== "0050") { e.target.value = ""; e.target.blur(); net ? net.select(hit) : card(hit); }
 });
 document.addEventListener("change", (e) => {
@@ -874,10 +1140,11 @@ document.addEventListener("change", (e) => {
 });
 
 async function refresh() {
-  if (document.hidden || $("#pw")) return;
+  if (document.hidden || $("#pw")) { stopDaytradePolling(); return; }
   const d = await load("dashboard");
-  if (d && d.updated !== D?.updated) { D = d; daily = intra = SCAN = null; scanTried = false; if (tab === "more") BT = (await load("backtest")) || BT; render(); }
+  if (d && d.updated !== D?.updated) { D = d; daily = intra = SCAN = INFO = null; scanTried = false; infoPromise = null; if (tab === "more") BT = (await load("backtest")) || BT; render(); }
   else if (d && !offline && $("#state").textContent.startsWith("離線")) render();
+  else syncDaytradePolling();
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 render(); refresh();
