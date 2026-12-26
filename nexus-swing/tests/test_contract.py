@@ -2,7 +2,7 @@
 from nexus.engine import Engine
 
 TOP = {"updated", "mode", "broker", "feed", "paused", "stopped", "blocked", "accounts", "positions", "trades", "fills", "plan", "rank", "quotes",
-       "news", "journal", "diary", "gate", "risk", "params", "ai_usage", "scan", "chips", "fundamentals", "info_at", "watchlist", "graph", "daytrade_watch"}
+       "news", "journal", "diary", "gate", "risk", "params", "ai_usage", "scan", "chips", "fundamentals", "info_at", "watchlist", "graph", "daytrade_watch", "index_night", "bot"}
 ACCOUNT = {"equity", "initial", "cash", "unsettled", "exposure", "drawdown", "today", "stats", "curve"}
 
 

@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import csv
 import io
-
+import time
 from datetime import datetime
 
-from . import feeds, universe as U
+from . import feeds, themes, universe as U
 from .feeds import TPEX, TWSE, _num, _open_data
 from .market import TW
 
@@ -19,10 +19,16 @@ CLUSTERS: dict[str, dict[str, str]] = {
            "8272": "全景軟體", "2480": "敦陽科", "6865": "偉康科技", "6214": "精誠", "2471": "資通", "3564": "其陽"},
     "化合物半導體": {"3105": "穩懋", "8086": "宏捷科", "2455": "全新"},
     "機器人自動化": {"4576": "大銀微系統", "8234": "新漢", "4540": "全球傳動", "1597": "直得"},
-    "生技新藥": {"4743": "合一", "4128": "中天", "4174": "浩鼎", "4147": "中裕", "4105": "東洋", "4162": "智擎", "2915": "潤泰全"},
+    # the pharma chain, upstream to downstream
+    "原料藥": {"1789": "神隆", "4746": "台耀", "1762": "中化生", "4119": "旭富"},
+    "新藥研發": {"6446": "藥華藥", "4743": "合一", "4128": "中天", "4174": "浩鼎", "4147": "中裕", "4162": "智擎", "6838": "台新藥", "6535": "順藥", "6945": "圓祥生技",
+             "6550": "北極星藥業-KY", "6919": "康霈", "2915": "潤泰全"},
+    "生技代工": {"6472": "保瑞", "6541": "泰福-KY", "4726": "永昕", "6589": "台康生技", "4123": "晟德"},
+    "製藥": {"4105": "東洋", "1795": "美時", "3705": "永信", "1720": "生達", "3716": "中化控股", "4114": "健喬", "1752": "南光"},
+    "醫藥通路": {"6469": "大樹", "4175": "杏一", "8403": "盛弘"},
     "電信集團": {"4904": "遠傳", "3045": "台灣大"},
     "電腦集團": {"2352": "佳世達", "2397": "友通", "3706": "神達", "2347": "聯強"},
-    "指數ETF": {"0050": "元大台灣50", "00685L": "群益臺灣加權正2", "00686R": "群益臺灣加權反1"},
+    "大盤期指": {"TWII": "加權指數", "TXF": "台指期近月", "0050": "元大台灣50", "00685L": "群益臺灣加權正2", "00686R": "群益臺灣加權反1"},
 }
 
 # (from, to, kind, note). Only links found in public sources; undisclosed customers are left out rather than guessed.
@@ -43,8 +49,17 @@ LINKS: list[tuple[str, str, str, str]] = [
     ("4174", "4147", "集團", "同屬潤泰集團生技投資"),
     ("4105", "4162", "集團", "東洋曾為最大股東，現況請查公開資訊"),
     ("2603", "2618", "集團", "長榮集團"),
-    ("^TWII", "00685L", "追蹤", "加權指數單日正向 2 倍"),
-    ("^TWII", "00686R", "追蹤", "加權指數單日反向 1 倍"),
+    ("4746", "6838", "集團", "台耀為母公司"),
+    ("1216", "1789", "集團", "統一集團為最大股東"),
+    ("3716", "1762", "集團", "中化控股集團"),
+    ("4123", "4726", "集團", "晟德轉投資"),
+    ("4123", "6535", "集團", "晟德子公司"),
+    ("6472", "6541", "集團", "保瑞為最大法人股東"),
+    ("6945", "4174", "合作", "雙特異抗體 ADC 共同開發"),
+    ("TWII", "TXF", "標的", "台指期的標的指數"),
+    ("TWII", "00685L", "追蹤", "加權指數單日正向 2 倍"),
+    ("TWII", "00686R", "追蹤", "加權指數單日反向 1 倍"),
+    ("2330", "TWII", "成分", "權值最大的成分股"),
     ("2330", "0050", "成分", "主要成分股"),
 ]
 
@@ -66,7 +81,8 @@ def _roc(s: str) -> str:
 def institutional() -> dict[str, dict[str, int]]:
     """Net buying in lots of 1,000 shares."""
     lots = lambda *v: dict(zip(("foreign", "trust", "dealer", "total"), (round(_num(x) / 1000) for x in v)))
-    for path in ("rwd/zh/fund/T86", "fund/T86"):      # the site sometimes answers one of the two with a security page
+    for i, path in enumerate(("rwd/zh/fund/T86", "fund/T86") * 3):      # the site sometimes answers with a security page for a while
+        time.sleep(min(i, 1) * 8)
         try:
             j = feeds.requests.get("https://www.twse.com.tw/" + path, headers=feeds.UA, timeout=30, params={"response": "json", "selectType": "ALLBUT0999"}).json()
             break
@@ -83,6 +99,47 @@ def institutional() -> dict[str, dict[str, int]]:
         out[x["SecuritiesCompanyCode"]] = lots(x["ForeignInvestorsInclude MainlandAreaInvestors-Difference"], x["SecuritiesInvestmentTrustCompanies-Difference"],
                                                x["Dealers-Difference"], x["TotalDifference"])
     return out
+
+
+def directory(listed: dict[str, list]) -> dict[str, list]:
+    """Everything that can be searched: code -> [name, category, close, day change]. Stocks, ETFs and the emerging board."""
+    out: dict[str, list] = {}
+    for url, code, name, close, diff in ((TWSE + "exchangeReport/STOCK_DAY_ALL", "Code", "Name", "ClosingPrice", "Change"),
+                                         (TPEX + "tpex_mainboard_quotes", "SecuritiesCompanyCode", "CompanyName", "Close", "Change")):
+        for x in _open_data(url):
+            c, px, ch = x[code].strip(), _num(x[close]), _num(x[diff])
+            etf = c.startswith("00")
+            if not etf and c not in listed:          # warrants, preferred shares and the like
+                continue
+            n, ind = (x[name].strip(), "ETF") if etf else listed[c]
+            out[c] = [n, "ETF" if etf else themes.cats_of(c, ind)[0], px or None, round(ch / (px - ch), 4) if px and px != ch else None]
+    if len(out) < 1500:
+        raise RuntimeError("全市場名單不完整")
+    return out
+
+
+def futures(old: list[dict] | None = None) -> list[dict]:
+    """Front-month TAIEX futures, one row per trading day. `night` is the close of the night session that ended that morning. Not adjusted at rollover."""
+    rows = {r["d"]: r for r in old or []}
+    if len(rows) < 200:                              # history once; the official open data only carries the latest day
+        try:
+            r = feeds.requests.get("https://api.finmindtrade.com/api/v4/data", headers=feeds.UA, timeout=60,
+                                   params={"dataset": "TaiwanFuturesDaily", "data_id": "TX", "start_date": f"{datetime.now(TW).year - 3}-01-01"}).json()
+            best: dict[str, dict] = {}
+            for x in r.get("data") or []:
+                if x["trading_session"] == "position" and len(str(x["contract_date"])) == 6 and x["close"] > 0 and x["volume"] > best.get(x["date"], {"volume": 0})["volume"]:
+                    best[x["date"]] = x
+            rows = {d: {"d": d, "m": str(x["contract_date"]), "o": x["open"], "h": x["max"], "l": x["min"], "c": x["close"], "v": x["volume"], "night": None} for d, x in best.items()} | rows
+        except Exception:
+            pass
+    day = [x for x in _open_data("https://openapi.taifex.com.tw/v1/DailyMarketReportFut") if x["Contract"] == "TX" and len(x["ContractMonth(Week)"].strip()) == 6]
+    front = max((x for x in day if x["TradingSession"] == "一般" and _num(x["Last"])), key=lambda x: _num(x["Volume"]))
+    m, d = front["ContractMonth(Week)"].strip(), front["Date"]
+    night = next((_num(x["Last"]) or None for x in day if x["TradingSession"] == "盤後" and x["ContractMonth(Week)"].strip() == m), None)
+    d = f"{d[:4]}-{d[4:6]}-{d[6:]}"
+    rows[d] = {"d": d, "m": m, "o": _num(front["Open"]), "h": _num(front["High"]), "l": _num(front["Low"]), "c": _num(front["Last"]), "v": int(_num(front["Volume"])),
+               "prev": _num(front["Last"]) - _num(front["Change"]), "night": night}
+    return [rows[k] for k in sorted(rows)]
 
 
 def margin() -> dict[str, dict[str, int]]:

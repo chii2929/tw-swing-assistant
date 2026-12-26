@@ -15,6 +15,10 @@ class Bot:
         """Public bot id (the part before the colon), not a secret."""
         return self.token.partition(":")[0]
 
+    def username(self) -> str | None:
+        """Public @name, so the app can open this chat with a command filled in."""
+        return (self._call("getMe").get("result") or {}).get("username")
+
     @property
     def ready(self) -> bool:
         return bool(self.token and self.chat)

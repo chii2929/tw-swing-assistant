@@ -13,6 +13,9 @@ def ready(eng, monkeypatch):
     monkeypatch.setattr(I, "institutional", lambda: {"2330": {"foreign": 5, "trust": 1, "dealer": -1, "total": 5}, "9999": {}})
     monkeypatch.setattr(I, "margin", lambda: {"2330": {"balance": 9, "change": 1, "short_balance": 2, "short_change": 0}})
     monkeypatch.setattr(I, "whale", lambda old: {"2330": {"date": "20261225", "pct_400": .8, "pct_1000": .7, "diff_1000": None}})
+    monkeypatch.setattr(I, "directory", lambda listed: {"6000": ["上櫃乙", "資訊服務", 50, .01], "2330": ["台積電", "晶圓代工", 100, 0]})
+    row = lambda d, c: {"d": d, "m": "202701", "o": 1, "h": 3, "l": 1, "c": c, "v": 5, "prev": 2, "night": 2.5}
+    monkeypatch.setattr(I, "futures", lambda old: [row("2026-12-23", 2), row("2026-12-24", 3)])
     monkeypatch.setattr(I, "fundamentals", lambda closes: {"2330": {"pe": 20.0}})
     monkeypatch.setattr(I, "emerging", lambda: {"7000": dict(code="7000", name="興櫃甲", price=50, prev=40, open=None, high=51, low=39, volume=1, asks=[], bids=[], date="2026-12-24", ts=1, source="興櫃")})
     monkeypatch.setattr(feeds, "listing", lambda: {"6000": {"name": "上櫃乙", "industry": "30", "value": 1e8}})
@@ -48,7 +51,7 @@ def test_one_failing_source_keeps_old_data(ready, monkeypatch):
 
 def test_display_links_do_not_change_the_strategy_network():
     assert not {(a, b) for a, b, *_ in I.LINKS} & {(a, b) for a, b, _ in U.EDGES}
-    names = set(U.CLUSTER_OF) | {c for m in I.CLUSTERS.values() for c in m} | set(U.ANCHORS) | {U.INDEX}
+    names = set(U.CLUSTER_OF) | {c for m in I.CLUSTERS.values() for c in m} | set(U.ANCHORS)
     assert all(a in names and b in names for a, b, *_ in I.LINKS)
 
 
@@ -86,3 +89,27 @@ def test_daytrade_watch_explains_each_candidate(eng):
     e.bars[c] = [*first, bar("09:15", 103, 102, 10)]; assert row()["status"] == "突破但量不足"
     e.bars[c] = [*first, bar("09:15", 103, 102.9, meta["avg_volume"])]; assert row()["status"] == "突破成立"
     e.clock.set("12:00"); assert row()["status"] == "已過進場時間"
+
+
+def test_add_by_name_or_app_button(ready):
+    e = ready
+    e.make_info()
+    e.bot.queue = ["/watch 上櫃乙 興櫃甲 沒這家"]; e.commands()
+    assert e.state["watch"] == ["6000", "7000"] and "沒這家" in e.bot.sent[-1]
+    e.bot.queue = ["/start unwatch_6000"]; e.commands()
+    assert e.state["watch"] == ["7000"]
+    e.bot.queue = ["/start watch_6000_00685L"]; e.commands()
+    assert e.state["watch"] == ["7000", "6000", "00685L"]
+    n = len(e.bot.sent); e.bot.queue = ["/start"]; e.commands()
+    assert len(e.bot.sent) == n + 1 and len(e.state["watch"]) == 3
+
+
+def test_index_and_futures_are_shown_but_not_polled_or_traded(ready):
+    e = ready
+    e.make_info(); e.poll()
+    d = e.dashboard()
+    assert d["quotes"]["TWII"]["name"] == "加權指數" and d["quotes"]["TXF"]["price"] == 3 and d["quotes"]["TXF"]["prev"] == 2 and d["index_night"] == 2.5
+    assert store.read("k_TXF", None)["c"] == [2, 3] and store.read("k_TWII", None) and {"TXF", "TWII"} <= set(store.read("daily", {}))
+    assert not {"TXF", "TWII"} & set(e.watch()) and d["bot"] == "my_bot"
+    e.make_plan()
+    assert "TXF" in store.read("daily", {})

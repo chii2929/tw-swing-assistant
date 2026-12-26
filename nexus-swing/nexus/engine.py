@@ -285,7 +285,7 @@ class Engine:
         base = [*U.CODES, U.BENCHMARK]
         have, old_tail = self.state.setdefault("charts", {}), store.read("daily", {})
         codes = base if extra is None else [c for c in dict.fromkeys(extra) if c not in base]
-        seen = {c: v for c, v in old_tail.items() if c in {*base, *self.extra_codes()}}
+        seen = {c: v for c, v in old_tail.items() if c in {*base, *self.extra_codes(), "TWII", "TXF"}}
         for c in codes:
             if c not in hist or hist[c].empty:
                 continue
@@ -322,9 +322,40 @@ class Engine:
         part("listed", lambda: {c: [x["name"], x["industry"]] for c, x in feeds.listing().items()})
         closes = {c: float(d["raw_close"].iloc[-1]) for c, d in getattr(self, "hist", {}).items() if len(d)}
         part("fundamentals", lambda: I.fundamentals(closes))
+        part("futures", lambda: I.futures(self.info.get("futures")))
+        try:
+            names = I.directory(self.info.get("listed", {})) | {c: [q["name"], "興櫃", q["price"], round(q["price"] / q["prev"] - 1, 4)] for c, q in self.info.get("emerging", {}).items()}
+            store.write("names", names)
+        except Exception as e:
+            self.log("錯誤", f"搜尋名單更新失敗（{type(e).__name__}），沿用前次")
+        self.index_charts()
+        if self.bot.ready and not self.state.get("bot_name"):
+            self.state["bot_name"] = self.bot.username()
         self.info["at"] = self.clock().strftime("%Y-%m-%d %H:%M")
         self.refresh_watch()
         store.write("info", self.info)
+
+    def index_charts(self) -> None:
+        """The cash index and the front-month futures get charts like any stock."""
+        out = {}
+        if U.INDEX in getattr(self, "hist", {}):
+            out["TWII"] = self.hist[U.INDEX]
+        if fut := self.info.get("futures"):
+            f = pd.DataFrame(fut).set_index(pd.to_datetime([r["d"] for r in fut]))
+            out["TXF"] = pd.DataFrame({"raw_open": f["o"], "raw_high": f["h"], "raw_low": f["l"], "raw_close": f["c"], "volume": f["v"]})
+        if out:
+            self.write_charts(out, list(out))
+
+    def index_quotes(self) -> dict[str, dict]:
+        out = {}
+        if q := self.q.get(TAIEX):
+            out["TWII"] = q | {"name": "加權指數", "limit_up": None, "limit_down": None}
+        if fut := self.info.get("futures"):
+            r = fut[-1]
+            prev = r.get("prev") or (fut[-2]["c"] if len(fut) > 1 else r["o"])
+            out["TXF"] = {"name": f"台指期 {r['m']}", "price": r["c"], "prev": prev, "open": r["o"], "high": r["h"], "low": r["l"], "volume": r["v"], "asks": [], "bids": [],
+                          "limit_up": None, "limit_down": None, "date": r["d"], "ts": None, "night": r.get("night"), "source": "期交所（每日收盤，非即時）"}
+        return out
 
     def refresh_watch(self) -> None:
         codes = self.state.get("watch", [])
@@ -351,6 +382,9 @@ class Engine:
 
     def watch_command(self, args: list[str], add: bool) -> None:
         codes = list(dict.fromkeys(a.upper() for a in " ".join(args).replace(",", " ").replace("、", " ").split()))
+        if any(not re.fullmatch(r"\d{4,6}[A-Z]?", c) for c in codes):      # names work too, when they match exactly one stock
+            by_name = {v[0].upper(): c for c, v in store.read("names", {}).items()}
+            codes = list(dict.fromkeys(by_name.get(c, c) for c in codes))
         good = [c for c in codes if re.fullmatch(r"\d{4,6}[A-Z]?", c)]
         cur = self.state.setdefault("watch", [])
         self.state["watch"] = [*cur, *[c for c in good if c not in cur]][:60] if add else [c for c in cur if c not in good]
@@ -364,7 +398,7 @@ class Engine:
         pc = lambda v: "—" if v is None else f"{v:+.1%}"
         self.bot.send(f"👁 追蹤清單（{len(self.state['watch'])} 檔，只顯示，不會因此買賣）\n"
                       + ("\n".join(f"・{rows[c]['name']}({c}) {rows[c]['market']}｜近5日 {pc(rows[c]['ret5'])}｜近20日 {pc(rows[c]['ret20'])}" + (f"｜{rows[c]['restricted']}" if rows[c]["restricted"] else "")
-                                   if c in rows else f"・{c}（尚無資料）" for c in self.state["watch"]) or "目前是空的。用法：/watch 2330 2317")
+                                   if c in rows else f"・{c}（尚無資料）" for c in self.state["watch"]) or "目前是空的。用法：/watch 2330 鴻海")
                       + (f"\n看不懂的代號：{'、'.join(bad)}" if bad else ""))
 
     def poll(self) -> None:
@@ -747,6 +781,8 @@ class Engine:
     def _run_commands(self, cmds: list[str]) -> None:
         for line in cmds:
             c, *args = line.split()
+            if c == "/start" and args and args[0].partition("_")[0] in ("watch", "unwatch"):      # button in the app: t.me/<bot>?start=watch_2330
+                c, *args = ["/" + args[0].partition("_")[0], *args[0].split("_")[1:]]
             if c == "/pause":
                 self.state["paused"] = True
                 self.log("指令", "⏸ 已暫停開新倉（停損與平倉照常）。/resume 恢復", True)
@@ -944,7 +980,8 @@ class Engine:
             "paused": self.state["paused"], "stopped": self.state["stopped"], "blocked": self.blocked(), "accounts": acc, "positions": [p for p in pos if p["kind"] != "scan"],
             "trades": self.both("trades")[:200], "fills": self.both("fills")[:200], "gate": self.gate(), "diary": self.state["diary"][:60], "ai_usage": self.state.get("ai_usage"),
             "plan": {**{k: v for k, v in plan.items() if k != "rank"}, "picks": picks}, "rank": [{k: v for k, v in r.items() if k not in ("avg_volume", "turnover")} for r in plan.get("rank", [])],
-            "quotes": {c: {k: q.get(k) for k in ("name", "price", "prev", "open", "high", "low", "volume", "asks", "bids", "limit_up", "limit_down", "date", "ts", "source")} for c, q in (board | self.q).items()},
+            "quotes": {c: {k: q.get(k) for k in ("name", "price", "prev", "open", "high", "low", "volume", "asks", "bids", "limit_up", "limit_down", "date", "ts", "source")} for c, q in (board | self.q | self.index_quotes()).items()},
+            "index_night": (self.index_quotes().get("TXF") or {}).get("night"), "bot": self.state.get("bot_name"),
             "scan": {**{k: v for k, v in (self.state.get("scan") or {}).items() if k != "rank"}, "account": acc.pop("scan"), "positions": [p for p in pos if p["kind"] == "scan"],
                      "trades": self.both("trades", ("scan",))[:200], "fills": self.both("fills", ("scan",))[:200]},
             "news": self._news, "journal": self.state["journal"][:200], "risk": self.cfg["risk"], "params": self.params,

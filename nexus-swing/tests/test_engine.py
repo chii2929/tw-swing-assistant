@@ -33,6 +33,7 @@ class FakeQuotes:
 class FakeBot:
     ready = True
     def __init__(self): self.sent, self.queue = [], []
+    def username(self): return "my_bot"
     def send(self, t): self.sent.append(t); return True
     def commands(self, o): q, self.queue = self.queue, []; return q, o
 

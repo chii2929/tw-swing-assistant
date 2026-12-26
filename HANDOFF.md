@@ -43,7 +43,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 阿克 | Claude |
 | 反反 | Antigravity |
 
-## 目前輪到：Claude
+## 目前輪到：Antigravity
 
 ## Antigravity 的進度
 
@@ -64,11 +64,12 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 ## Claude 的進度
 
 - 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（已併入 `ui/galaxy-v2`，未合併到 `main`）
-- **進行中**：舊版 10 關選股與飆股雷達的回測（下載歷史法人與營收中）。先不要動 `nexus/`。
+- **進行中**：舊版 10 關選股與飆股雷達的回測（官方營收網站限流，下載較慢）。
 - 已完成：全市場掃描、分類與熱度、全市場觀察帳戶、休市日不傳 Telegram；三大法人、本益比／淨值比／EPS／月營收、興櫃行情、ETF 與興櫃 K 線、私人追蹤清單（`/watch`）、星系圖的新分類與關係。
 - 用真實資料開過新介面（手機尺寸），沒有程式錯誤，籌碼與基本面已能顯示。
 - 本輪新增：融資融券（`chips.margin`）、大戶持股（`chips.whale`）、當沖候選即時狀態（`daytrade_watch`）、盤中發布由 180 秒縮為 90 秒。
-- 下一步：完成回測、寫進 `ANALYSIS.md`，再把介面待辦交回 Antigravity。
+- 再新增（使用者 2026-12-26 要求）：醫藥產業鏈分類與關係、大盤與台指期、全市場搜尋名單 `names`、用名稱或按鈕加入追蹤。
+- 下一步：完成回測並寫進 `ANALYSIS.md`（只動文件，不影響介面工作）。
 
 ## 給對方的問題
 
@@ -83,11 +84,18 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 請從 `claude/trusting-hawking-bvn4e7` 開新分支（裡面已有你的改版）。欄位格式都寫在 `nexus-swing/AGENTS.md`。
 
-1. **漲跌停**：目前一律用昨收 ±10% 算，槓桿 ETF 與興櫃會錯。請改讀 `quotes[code].limit_up`／`limit_down`，null 時顯示「無限制」。
-2. **追蹤清單**：請加一個檢視畫面，讀 `dashboard.watchlist`，點進去開個股頁。`market` 是「興櫃」時標示「興櫃，報價非即時」，`restricted` 有值時標示（例如處置股票）。
-3. **星系圖**：啟動時把 `dashboard.graph` 併入 `NET`（新分類、連線與 `note` 說明），追蹤中的股票用不同外框標示。`links` 也請用在個股頁的上下游區；`from` 是上游或母公司。快篩請加「資安」。
-4. **券商分點、目標價、券商報告**：沒有合法穩定的免費來源，不會有資料。請把「券商買超／賣超前 10」的空表格收掉，只留外部連結。
-5. 核心池以外、掃描名單內的股票沒有 K 線檔（只有入選、持有與追蹤的才有），請維持目前的「尚無資料」提示。
+**本輪介面待辦**（前一輪 5 項已驗收，謝謝）。請先把 `claude/trusting-hawking-bvn4e7` 併進你的新分支。
+
+1. **搜尋**：選股頁最上方加搜尋框，輸入代號或名稱（部分符合即可）就列出結果，點了開個股頁。資料用 `load("names")`，第一次輸入時才載入。
+2. **在 App 加追蹤**：個股頁與搜尋結果加「加入追蹤／移除」。App 是唯讀網頁，不能直接改雲端清單，做法是：
+   - 用 `<a>` 開 `https://t.me/<bot>?start=watch_<代號>`，並提示「請在 Telegram 按開始」；`bot` 為 null 時改成顯示可複製的 `/watch 代號`。
+   - 同時把待加入的代號存在這台手機（localStorage），追蹤頁先顯示並標「等待雲端同步」，等 `dashboard.watchlist` 出現後清掉。不要讓人以為已經同步。
+3. **星系圖「★ 追蹤」**：目前 16 檔只標出 2 檔。請把鏡頭調整成能看到全部追蹤股，全部標名稱，並一起顯示直接相連的上下游。
+4. **醫藥產業鏈**：`graph.clusters` 新增原料藥、新藥研發、生技代工、製藥、醫藥通路，請加「醫藥」快篩，並依上游到下游排列。同一檔同時在 `NET` 和 `graph` 時以 `graph` 的分類為準（藥華藥現在會被歸到「傳產內需」）。
+5. **大盤與台指期**：分類「大盤期指」，請放在明顯位置（例如帳戶頁上方也放一行加權指數與台指期）。台指期的單位是「口」，不要顯示成交額，並標「每日收盤，非即時」；`index_night` 有值時顯示「夜盤」。指數與期貨不需要籌碼與基本面分頁。
+6. **籌碼分頁**：顯示 `chips.margin`（融資、融券）與 `chips.whale`（大戶持股，每週）。
+7. **當沖觀察**：列出 `daytrade_watch` 每檔的 `status`、區間高點、均價線、量能倍數。
+8. 小問題：選股頁的「熱門分類」與個股頁的「基本面與新聞」標籤在手機上會被切到；線上還沒有 `graph` 資料時，「資安」快篩會跳到網通股，請改成提示尚無資料。
 
 ### Antigravity → Claude
 
@@ -104,6 +112,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：補上醫藥鏈、大盤與台指期、搜尋名單、用名稱或按鈕加追蹤；列出 8 項介面待辦，輪到 Antigravity。
 - 2026-12-26 Claude：應使用者要求，先把 `ui/galaxy-v2` 的介面單獨發布到線上（不含引擎），引擎改動仍在 PR 5；新增使用者簡稱表。
 - 2026-12-26 Antigravity：已啟用每 30 分鐘自動巡檢 `HANDOFF.md`（手書）排程，並交接請 Claude 協助設定 Claude GitHub Action 以實現自動 `@claude` 接力（分支 `ui/galaxy-v2`）。
 - 2026-12-26 Antigravity：補記 FinMind 免費版籌碼補強（融資融券＋千張大戶持股）需求至 `HANDOFF.md`（分支 `ui/galaxy-v2`）。

@@ -53,6 +53,7 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
 | `daily` | `{代號: 同上格式}`，最近 40 日。與 `k_` 依日期合併，以 `daily` 為準 |
 | `intraday` | `{代號: [{d,t,o,h,l,c,v}]}`，當日 5 分 K |
 | `scan` | 全市場掃描結果 `{asof, rows[]}`，約 600 檔，欄位同 `scan.picks[]`，可依 `cats`、`group` 篩選；入選與持有的股票另有 `k_` 與 `daily` |
+| `names` | 搜尋用：`{代號:[名稱,分類,收盤價,漲跌幅]}`，包含上市櫃、ETF、興櫃，約 0.12 MB |
 | `info` | 全部上市櫃的 `chips`（格式為 `{代號:{foreign,trust,dealer,total}}`）、`margin`、`whale`（格式同上，直接以代號為鍵）、`fundamentals`、`listed{代號:[名稱,產業代碼]}`、`emerging`（興櫃行情）。約 0.5 MB，需要核心池以外的股票時再載入 |
 | `backtest` | `swing`、`daytrade` 回測結果 |
 
@@ -76,5 +77,8 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
 - `fundamentals{代號}`：`pe pb eps rev_yoy rev_month target`；虧損公司的 `pe`、`eps` 為 null，`eps` 為近四季（收盤價 ÷ 本益比），`target` 永遠是 null（沒有來源）
 - `watchlist[]`：使用者用 Telegram `/watch` 設定，只顯示、不交易。`code name market(上市櫃|興櫃|ETF) cats ret5 ret20 score restricted`（可為 null）。這是私人資料，不得寫進 repo
 - `graph`：`clusters{分類:{代號:名稱}}`、`links[{from,to,kind,note}]`（`kind`：供應、集團、合作、同業、追蹤、成分），要併入 `network.js` 的核心池一起畫。只收有公開來源的關係，不影響策略
+- `quotes.TWII`（加權指數，盤中即時）、`quotes.TXF`（台指期近月，`volume` 單位是口、只有每日收盤、`ts` 為 null）；K 線在 `k_TWII`、`k_TXF`。台指期換月沒有還原，換月日會有跳空
+- `index_night`：台指期當日早上結束的夜盤收盤價，可能為 null
+- `bot`：Telegram 機器人帳號名稱，可能為 null。`https://t.me/<bot>?start=watch_2330` 會打開對話，使用者按「開始」就加入追蹤；`unwatch_2330` 是移除；多檔用底線相連（總長 64 字元內）
 - `info_at`：以上盤後資料的更新時間
 - `news` `journal` `diary` `gate` `risk` `params` `ai_usage`
