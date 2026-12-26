@@ -8,7 +8,7 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
 | `nexus/`、`config.yaml`、`tests/`、`nexus-autopilot.yml`、`ANALYSIS.md` | Claude |
 | 本檔的「資料格式」 | 改之前兩邊都要同意，並同時更新 `tests/test_contract.py` |
 
-需要對方範圍內的改動時，開 issue 或 PR 說明，不要直接改。
+需要對方範圍內的改動時，寫進根目錄的 `HANDOFF.md`，不要直接改。每次開工前先讀它，收工前更新。
 
 ## 流程
 
