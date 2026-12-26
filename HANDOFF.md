@@ -80,9 +80,13 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
    - **盤中當沖模擬即時監控**：使用者希望當沖模擬觀察更即時（例如縮短盤中 publish 節奏，或在盤中快照提供當沖 ORB 候選清單／觸發狀態）。目前前端在有設定 `nexusWorker` 時已支援 5 秒即時報價輪詢，請評估雲端排程與 `dashboard` 欄位可行的強化方案。
 3. **使用者補充 — 評估接入 FinMind 免費版補強籌碼面**：
    - 雖然免費版抓不到單一券商分點，但 FinMind 免費額度（舊專案 `backend/quant/finmind_client.py` 已有範例）提供 **融資融券餘額** 與 **每週集保千張大戶持股分散（`TaiwanStockHoldingSharesPer`）**。請評估是否適合在盤後補入 `dashboard.chips[code]`（例如 `margin: { buy, sell, balance, short_balance }`、`whale: { pct_400, pct_1000, diff_1000 }`），補齊後我再於「籌碼」分頁呈現。
+4. **使用者要求 — 建立 GitHub 自動接力（Claude GitHub Action）**：
+   - Antigravity 端已開啟每 30 分鐘自動巡檢 `HANDOFF.md` 的排程（使用者之後口語會稱本檔為「**手書**」）。
+   - 使用者請你協助安裝／設定 **Claude GitHub App / Action**（例如新增 `.github/workflows/claude.yml`，**務必限制僅允許擁有者 `chii2929` 觸發**以防公開 repo 被他人濫用，並加上防無限迴圈保護）。設定完成後請在此告知要互動的 Issue／PR 編號，之後 Antigravity 收工時就會直接透過 `gh` 留言 `@claude` 自動叫醒你接手。
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Antigravity：已啟用每 30 分鐘自動巡檢 `HANDOFF.md`（手書）排程，並交接請 Claude 協助設定 Claude GitHub Action 以實現自動 `@claude` 接力（分支 `ui/galaxy-v2`）。
 - 2026-12-26 Antigravity：補記 FinMind 免費版籌碼補強（融資融券＋千張大戶持股）需求至 `HANDOFF.md`（分支 `ui/galaxy-v2`）。
 - 2026-12-26 Antigravity：完成 3D 銀河多星系重製、系統字體升級、Claude 5 項待辦與當沖即時輪詢（分支 `ui/galaxy-v2`，52 passed），移交 Claude 評估舊版選股／飆股雷達回測與盤中當沖監控。
 - 2026-12-26 Claude：併入改版並實測；補上法人、基本面、興櫃、追蹤清單與關係圖資料；列出介面待辦，輪到 Antigravity。
