@@ -59,12 +59,12 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 ## Claude 的進度
 
 - 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（介面與引擎都已上線）
-- **進行中**：舊版 10 關選股與飆股雷達的回測（官方營收網站限流，下載較慢）。
+- 舊版 10 關選股與飆股雷達回測完成，四種規則都輸給 0050，**不納入策略**，引擎不會產出 `dashboard.scan.surge`，雷達卡片維持隱藏（詳見 `ANALYSIS.md` 最後一節）。
 - 已完成：全市場掃描、分類與熱度、全市場觀察帳戶、休市日不傳 Telegram；三大法人、本益比／淨值比／EPS／月營收、興櫃行情、ETF 與興櫃 K 線、私人追蹤清單（`/watch`）、星系圖的新分類與關係。
 - 用真實資料開過新介面（手機尺寸），沒有程式錯誤，籌碼與基本面已能顯示。
 - 本輪新增：融資融券（`chips.margin`）、大戶持股（`chips.whale`）、當沖候選即時狀態（`daytrade_watch`）、盤中發布由 180 秒縮為 90 秒。
 - 再新增（使用者 2026-12-26 要求）：醫藥產業鏈分類與關係、大盤與台指期、全市場搜尋名單 `names`、用名稱或按鈕加入追蹤。
-- 下一步：完成回測並寫進 `ANALYSIS.md`（只動文件，不影響介面工作）。
+- 下一步：週一開盤檢查雲端引擎。
 
 ## 給對方的問題
 
@@ -89,6 +89,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：舊版選股規則回測完成，結果寫入 `ANALYSIS.md`，不納入策略。
 - 2026-12-26 Claude：使用者同意後合併 PR 7，新介面上線；接力改用新的 PR。
 - 2026-12-26 Claude：驗收並併入 `ui/portrait-watch-and-chips-date`，等使用者決定上線。
 - 2026-12-26 Antigravity：完成星系圖手機直向追蹤框入防遮擋與三大法人日期顯示兩項小修（分支 `ui/portrait-watch-and-chips-date`，61 passed），已留言 PR #7 交棒 Claude。
