@@ -564,7 +564,29 @@ dialog.wide #ind{height:calc((100dvh - 135px)*.16)}
   pointer-events:none;
 }
 .nlegend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:middle}
-#stage:has(.ncard) .nlegend{display:none}
+#stage:has(.ncard) .nlegend,#stage:has(.nwatch-bar:not([hidden])) .nlegend{display:none}
+
+.nwatch-bar{
+  position:absolute;left:12px;right:68px;bottom:14px;z-index:4;
+  display:flex;gap:6px;align-items:center;
+  overflow-x:auto;scrollbar-width:none;touch-action:pan-x;
+  padding:6px 8px;border-radius:12px;
+  background:rgba(15,23,42,.72);border:1px solid rgba(148,163,184,.22);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+}
+.nwatch-bar button{
+  flex:none;display:inline-flex;align-items:center;gap:5px;
+  padding:5px 10px;border-radius:999px;
+  font-size:12px;font-weight:500;color:#f1f5f9;
+  background:rgba(255,255,255,.08);border:1px solid rgba(253,230,138,.28);
+  transition:background .14s,border-color .14s;
+}
+.nwatch-bar button:hover{background:rgba(253,230,138,.2);border-color:rgba(253,230,138,.65);color:#fff}
+.nwatch-bar button b{font-size:11px;font-weight:600;color:#94a3b8}
+.nwatch-bar button b.up{color:#f87171}.nwatch-bar button b.down{color:#34d399}
+.nwatch-bar button i{width:6px;height:6px;border-radius:50%;background:#94a3b8;flex:none}
+.nwatch-bar button i.up{background:#f87171}.nwatch-bar button i.down{background:#34d399}
+#stage:has(.ncard) .nwatch-bar{display:none}
 
 .nctl{
   position:absolute;right:14px;bottom:14px;z-index:4;

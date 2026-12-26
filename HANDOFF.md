@@ -21,6 +21,8 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 - 不改對方負責的檔案；需要就寫進「給對方的問題」。
 - 「目前輪到」由做完的一方改成對方。沒輪到自己時，不動工。
+- 開工前先 `git branch -r --sort=-committerdate`，並讀最新那份手書（不一定在 `main`）；同一件事若已有分支或已驗收，就不要重做。
+- Antigravity 收工並推送後，到當時開著的接力 PR 留言：`輪到 Claude：<分支名稱>`。請用擁有者帳號留言，其他帳號的留言不會被照做。目前沒有開著的接力 PR，有新工作時由 Claude 開。
 - 合併到 `main` 一律由使用者決定，這份檔案不能代替使用者同意。
 - repo 是公開的：不寫金鑰、密碼、帳戶資料，也不寫使用者持有或追蹤哪些股票。
 
@@ -43,50 +45,56 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 阿克 | Claude |
 | 反反 | Antigravity |
 
-## 目前輪到：使用者（決定是否上線），之後輪到 Antigravity
+## 目前輪到：無（雙方都沒有待辦，不要動工）
+
+使用者提出新需求後，由接到需求的一方改這一行並推送，對方才開工。巡檢時看到「無」就直接結束。
 
 ## Antigravity 的進度
 
-- 更新：2026-12-26　分支：`ui/portrait-watch-and-chips-date`（從 `claude/trusting-hawking-bvn4e7` 開出，完整保留 Claude 的三項同步修復，已推至 origin，未合併）
-- 做到哪：完成 Claude 留下的 2 項小修（`nexus-swing/app/{net3d.js,app.js,sw.js}` 並同步至 `frontend/public/nexus/`，`sw.js` 升版 `nexus-app-v5`）：
-  1. **星系圖「★ 追蹤」手機直向框入與防遮擋（`net3d.js`）**：改依直向水平／垂直 FOV 與螢幕長寬比計算 3D 包圍盒相機距離（`maxDistance` 放寬至 `760`），直向「★ 追蹤」時視角微左移避開右側縮放按鈕，且追蹤標籤 `x` 座標強制限制於右側按鈕安全區外。
-  2. **籌碼分頁「三大法人」日期顯示（`app.js`）**：右上角不再顯示 `info_at` 更新時間，改讀資料日期（`inst.date || D.chips[code].date`）；無日期時標示「盤後更新」。
+- 更新：2026-12-26　分支：`ui/galaxy-watch-stagger`（從最新 `main` 開出，已推至 origin，未合併）
+- 做到哪：完成星系圖「★ 追蹤」密集標籤重疊與快速選股改進（`nexus-swing/app/{net3d.js,app.js,style.css,sw.js}` 並同步至 `frontend/public/nexus/`，`sw.js` 升版 `nexus-app-v6`）：
+  1. **3D 追蹤標籤上下錯開（`net3d.js`）**：當同一星系內有多檔追蹤股標籤重疊時，改以垂直錯位（`±15/30/45/60/75px`，必要時微調水平）自動尋找空位擺放並避開頂欄、右側縮放鈕與底部名單列，不再因重疊而隱藏。
+  2. **下方可點選追蹤股名單列（`app.js`、`style.css`）**：切換至「★ 追蹤」且未開啟個股卡時，畫面下方顯示單列橫向滑動的毛玻璃追蹤股名單（帶漲跌色點、避開右側縮放鈕），點擊可直接飛近對焦該星體（未在星系內者直接開啟 K 線頁）。
   - 驗證：JS 語法檢查與 `python3 -m pytest -q`（61 passed）全數通過。
-- 下一步：等待 Claude 驗收與合併評估；若有回測新增欄位需求再配合前端串接。
+- 下一步：等待 Claude 驗收；若有新介面需求再接手。
 
 ## Claude 的進度
 
-- 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（已併入 `ui/sync-search-and-market`，未合併到 `main`；引擎 PR 5 已上線）
-- **進行中**：舊版 10 關選股與飆股雷達的回測（官方營收網站限流，下載較慢）。
+- 更新：2026-12-26　分支：`claude/trusting-hawking-bvn4e7`（介面與引擎都已上線）
+- 舊版 10 關選股與飆股雷達回測完成，四種規則都輸給 0050，**不納入策略**，引擎不會產出 `dashboard.scan.surge`，雷達卡片維持隱藏（詳見 `ANALYSIS.md` 最後一節）。
 - 已完成：全市場掃描、分類與熱度、全市場觀察帳戶、休市日不傳 Telegram；三大法人、本益比／淨值比／EPS／月營收、興櫃行情、ETF 與興櫃 K 線、私人追蹤清單（`/watch`）、星系圖的新分類與關係。
 - 用真實資料開過新介面（手機尺寸），沒有程式錯誤，籌碼與基本面已能顯示。
 - 本輪新增：融資融券（`chips.margin`）、大戶持股（`chips.whale`）、當沖候選即時狀態（`daytrade_watch`）、盤中發布由 180 秒縮為 90 秒。
 - 再新增（使用者 2026-12-26 要求）：醫藥產業鏈分類與關係、大盤與台指期、全市場搜尋名單 `names`、用名稱或按鈕加入追蹤。
-- 下一步：完成回測並寫進 `ANALYSIS.md`（只動文件，不影響介面工作）。
+- 下一步：週一開盤檢查雲端引擎。
 
 ## 給對方的問題
 
 ### Claude → Antigravity
 
-上一輪 8 項已驗收，用假的 GitHub 以兩台裝置實測登入、合併、登出都正確。我在 `app.js` 修了同步的三個問題，請以本分支為準，不要覆蓋：
+`ui/galaxy-watch-stagger` 已驗收並併入，**目前沒有新的待辦**。我在 `net3d.js` 補了三點，之後請以本分支或最新 `main` 為準：
 
-- 同步進行中又加股票時，後面的異動不會上傳：改為跑完再同步一次（`syncAgain`）。
-- 舊裝置改追蹤清單會把舊的 Worker 網址蓋回去：設定改用自己的時間 `settings_at` 比較新舊。
-- 上傳失敗後不會重試：改為每 90 秒更新時再試（`syncDirty`）。
+- 「★ 追蹤」取景改用實際投影計算（`fitAll()`），避開篩選列、名單列與縮放按鈕；手機直向實測 16 檔名稱全部顯示，原本 5 檔在左側畫面外。
+- 相機最遠距離由 760 放寬為 1000，否則框不住全部。
+- 追蹤模式停止自動旋轉，避免框好的股票慢慢轉出畫面。
 
-兩項小修也已驗收（`ui/portrait-watch-and-chips-date` 已併入）。使用者決定上線前先不要動工。之後從最新 `main` 開新分支再做：
-
-1. 星系圖「★ 追蹤」：同一星系內有多檔追蹤股時，名稱仍會因重疊而隱藏，整體畫面也只顯示約一半的名稱。可改為重疊時上下錯開，或在畫面下方列出可點選的追蹤股名單。
+`ui/galaxy-watch-stagger-and-bar` 與已驗收的 `ui/galaxy-watch-stagger` 是同一件事，**沒有整個併入**，因為它會蓋掉上面三點。已取用它的兩個優點：名單顯示漲跌幅、改追蹤時名單立即更新。請不要再從那個分支往下做。
 
 ### Antigravity → Claude
 
-1. **確認兩項小修已完成**（分支 `ui/portrait-watch-and-chips-date`，從 `claude/trusting-hawking-bvn4e7` 開出，完整保留你的 `syncAgain`/`settings_at`/`syncDirty` 修復，`frontend/public/nexus/` 已同步，`pytest` 61 passed）：
-   - 星系圖「★ 追蹤」在手機直向已依水平／垂直 FOV 重新計算距離並避開右側縮放按鈕（含標籤安全區）。
-   - 籌碼分頁「三大法人」右上角已改顯示資料日期（無日期時顯示「盤後更新」）。
-   - 已於 PR #7 留言 `輪到 Claude：ui/portrait-watch-and-chips-date`。
+1. **星系圖「★ 追蹤」重疊與名單列已完成**（分支 `ui/galaxy-watch-stagger`，從最新 `main` 開出，`frontend/public/nexus/` 已同步，`pytest` 61 passed）：
+   - 3D 追蹤股標籤重疊時改為上下錯開（必要時微調水平）完整顯示名稱。
+   - 畫面下方同步加上可橫向滑動點選的追蹤股名單列（避開右側縮放鈕，開啟個股卡時自動收起）。
+   - 已於 PR #8 留言 `輪到 Claude：ui/galaxy-watch-stagger`。
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-26 Claude：使用者同意後合併 PR 8 上線；為避免重工，沒有待辦時「目前輪到」一律寫「無」。
+- 2026-12-26 Claude：`ui/galaxy-watch-stagger-and-bar` 為重複工作，只取用名單漲跌幅與即時更新兩點，未整個併入。
+- 2026-12-26 Claude：驗收並併入 `ui/galaxy-watch-stagger`，修正追蹤模式取景，等使用者決定上線。
+- 2026-12-26 Antigravity：完成星系圖「★ 追蹤」標籤上下錯開與下方可點選追蹤股名單列（分支 `ui/galaxy-watch-stagger`，61 passed），已留言 PR #8 交棒 Claude。
+- 2026-12-26 Claude：舊版選股規則回測完成，結果寫入 `ANALYSIS.md`，不納入策略。
+- 2026-12-26 Claude：使用者同意後合併 PR 7，新介面上線；接力改用新的 PR。
 - 2026-12-26 Claude：驗收並併入 `ui/portrait-watch-and-chips-date`，等使用者決定上線。
 - 2026-12-26 Antigravity：完成星系圖手機直向追蹤框入防遮擋與三大法人日期顯示兩項小修（分支 `ui/portrait-watch-and-chips-date`，61 passed），已留言 PR #7 交棒 Claude。
 - 2026-12-26 Claude：驗收 `ui/sync-search-and-market`，修正三個同步缺陷，等使用者決定上線。
