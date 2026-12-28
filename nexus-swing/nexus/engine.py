@@ -36,6 +36,7 @@ class Engine:
         self.bars: dict[str, list[dict]] = store.read("intraday", {})
         self.q: dict[str, dict] = {}
         self._cum: dict[str, int] = {}
+        self._outage = 0.0
         self._news: list[dict] = store.read("dashboard", {}).get("news", [])
         self.broker_error = self.plan_error = None
         self.paper = BK.PaperBroker(cfg["daytrade"]["slippage_ticks"])
@@ -405,9 +406,20 @@ class Engine:
 
     def poll(self) -> None:
         prio = [*[c for s in KIND for c in self.state["books"][self.book_key(s)]["positions"]], *[p["code"] for p in self.state["plan"].get("picks", [])], *self.day_candidates()]
-        self.q |= self.quotes.get(self.watch(), list(dict.fromkeys(prio)))
+        codes = self.watch()
+        new = self.quotes.get(codes, list(dict.fromkeys(prio)))
+        for c in codes:
+            q, old = new.get(c), self.q.get(c)
+            if old and (not q or q.get("delayed") and old["date"] == q["date"] and old["ts"] >= q["ts"]):
+                q = old | {"delayed": True, "asks": [], "bids": []}     # keep the newer price for valuation, never trade on it
+            if q:
+                self.q[c] = q
+        late = sum(bool(self.q[c].get("delayed")) for c in codes if c in self.q)
+        if late > len(codes) // 2 and self.clock().timestamp() - self._outage > 600:
+            self._outage = self.clock().timestamp()
+            self.log("風控", "即時報價中斷，恢復前不依價格買賣")
         for c, q in self.q.items():
-            if q["date"] != self.today or q["volume"] <= 0:
+            if q["date"] != self.today or q["volume"] <= 0 or q.get("delayed"):
                 continue
             t = datetime.fromtimestamp(q["ts"], self.clock().tzinfo)
             slot = f"{t.hour:02d}:{t.minute // 5 * 5:02d}"
@@ -415,7 +427,7 @@ class Engine:
             if bars and bars[0]["d"] != self.today:
                 bars.clear()
             dv = max(0, q["volume"] - self._cum.get(c, q["volume"] if bars else 0))
-            self._cum[c] = q["volume"]
+            self._cum[c] = max(q["volume"], self._cum.get(c, 0) if bars else 0)
             px = q["price"]
             if bars and slot <= bars[-1]["t"]:
                 b = bars[-1]
@@ -434,7 +446,7 @@ class Engine:
 
     def fresh(self, code: str, kind: str) -> dict | None:
         q = self.q.get(code)
-        if not q or q["date"] != self.today or q["volume"] <= 0:
+        if not q or q["date"] != self.today or q["volume"] <= 0 or q.get("delayed"):
             return None
         age = self.clock().timestamp() - q["ts"]
         return q if age <= self.cfg["feeds"]["max_age_daytrade" if kind == "daytrade" else "max_age_swing"] else None
@@ -601,6 +613,8 @@ class Engine:
             if not q or q["date"] != self.today or q["volume"] <= 0:
                 continue
             px, why = q["price"], None
+            if q.get("delayed"):
+                px = float("nan")       # every price test fails; exits due by time or plan still go out
             if p["kind"] == "daytrade":
                 if p["opened"] != self.today:
                     why = "當沖留倉補平"

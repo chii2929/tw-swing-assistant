@@ -45,7 +45,11 @@ def parse_mis(row: dict) -> dict | None:
             "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}", "ts": ts, "source": "TWSE MIS"}
 
 
+GAP = 90        # seconds without a real-time quote after which the last trade price is no longer trusted
+
+
 class Quotes:
+    """`delayed` marks a price that must never open or close a position: Yahoo's (about 20 minutes old), or unknown after an outage."""
     def __init__(self) -> None:
         self.s = requests.Session()
         self.s.headers.update(UA | {"Referer": "https://mis.twse.com.tw/stock/fibest.jsp"})
@@ -70,7 +74,10 @@ class Quotes:
                     self.market[q["code"]] = row.get("ex") or "tse"
                     old = self.last.get(q["code"])
                     if not q["traded"] and old and old["date"] == q["date"] and old["volume"]:
-                        q["price"] = old["price"]   # no print in this snapshot: keep last trade
+                        if q["ts"] - old["ts"] <= GAP or q["volume"] == old["volume"]:
+                            q["price"] = old["price"]   # no print in this snapshot: keep last trade
+                        else:
+                            q["delayed"] = True         # trades were missed during an outage: wait for the next print
                     out[q["code"]] = q
         return out
 
@@ -106,7 +113,7 @@ class Quotes:
                           "high": max(b["h"] for b in bars), "low": min(b["l"] for b in bars),
                           "volume": sum(b["v"] for b in bars), "asks": [], "bids": [],
                           "limit_up": round(prev * 1.1, 2), "limit_down": round(prev * 0.9, 2),
-                          "date": datetime.fromtimestamp(ts, TW).strftime("%Y-%m-%d"), "ts": ts, "source": "Yahoo(延遲)"}
+                          "date": datetime.fromtimestamp(ts, TW).strftime("%Y-%m-%d"), "ts": ts, "source": "Yahoo(延遲)", "delayed": True}
         return out
 
     def get(self, codes: list[str], priority: list[str] = ()) -> dict[str, dict]:
@@ -126,7 +133,7 @@ class Quotes:
         rest = [c for c in codes if c not in out]
         if len(rest) > len(codes) // 2:
             out |= self.yahoo(rest)
-        self.last |= out
+        self.last |= {c: q for c, q in out.items() if not q.get("delayed")}
         src = sorted({q["source"] for q in out.values()})
         self.status = " + ".join(src) if src else "全部來源失敗"
         if errors:
