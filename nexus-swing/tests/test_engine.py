@@ -53,6 +53,10 @@ def eng(cfg, monkeypatch):
         e.quotes.px[r["code"]] = r["close"]
     e.quotes.px |= {"t00": 20000, "0050": 100}
     pl["picks"] = [r | {"veto": None} for r in pl["rank"][:3]]
+    rows = sorted(pl["rank"], key=lambda r: r["close"])[:5]
+    e.state["apex"] = {"asof": pl["asof"], "sector": {c: U.CLUSTER_OF[c] for c in U.CODES}, "list": {
+        r["code"]: dict(name=r["name"], short_ok=True, lists=["多方"], close=r["close"], prev_high=r["close"] * 1.06, prev_low=r["close"] * .97, hi5=r["close"] * 1.06, lo5=r["close"] * .97,
+                        hi20=r["close"] * 1.06, lo20=r["close"] * .97, atr=r["close"] * .04, avg_volume=1e7, rvol=2.0) for r in rows}}
     return e
 
 
@@ -95,26 +99,6 @@ def test_daily_loss_halts_new_entries(eng):
     e = eng
     e.step(); e.book["day"]["start"] = 110_000; e.step()
     assert e.book["day"]["halted"] and not e.book["positions"] and e.blocked()
-
-
-def test_day_trade_opens_and_is_flat_by_close(eng):
-    e = eng
-    e.state["plan"]["picks"] = []
-    dt = e.state["books"]["paper_dt"]
-    c = min(e.day_candidates(), key=lambda x: e.quotes.px[x])
-    meta = next(r for r in e.state["plan"]["rank"] if r["code"] == c)
-    base = e.quotes.prev[c] = round(meta["close"], 1)
-    meta["avg_volume"] = 1e7
-    e.clock.set("09:00"); e.quotes.px[c] = base; e.quotes.vol[c] = 1_000_000; e.step()
-    for m, k in ((5, 1.001), (10, 1.001), (15, 1.001), (20, 1.012), (25, 1.0015), (29, 1.005)):
-        e.clock.set(f"09:{m:02d}"); e.quotes.vol[c] += 3_000_000
-        e.quotes.px[c] = round(base * k, 2); e.step()
-        assert not dt["positions"]                                      # the breakout itself is not bought
-    e.clock.set("09:30"); e.step()
-    p = dt["positions"][c]
-    assert not e.book["positions"] and p["kind"] == "daytrade" and p["shares"] % 1000 == 0
-    e.clock.set("13:15"); e.step()
-    assert c not in dt["positions"] and dt["trades"][0]["why"] == "收盤前平倉" and e.book["cash"] == 100_000
 
 
 def test_ex_dividend_does_not_trigger_stop(eng):

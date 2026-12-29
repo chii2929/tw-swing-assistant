@@ -12,16 +12,19 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-IDS = {"paper": "nexus-swing", "paper_scan": "nexus-scan", "paper_dt": "nexus-daytrade-2",
-       "paper_dt_v1": "nexus-daytrade"}     # never rename; new rules need a new id
-RULES = {"paper_dt": 2}     # rule version of an account; a higher number closes its record and opens the next one
+IDS = {"paper": "nexus-swing", "paper_scan": "nexus-scan", "paper_dt": "nexus-daytrade"}     # never rename; new rules need a new id
 
 
-def ledger(state: dict, key: str, book: dict, day: str) -> dict | None:
+def record_id(key: str, rule: int) -> str:
+    """nexus-daytrade: breakout rule. -2: APEX fixed rules. -3: Claude choosing among APEX setups."""
+    return IDS[key.split("_v")[0]] + (f"-{rule}" if rule > 1 else "")
+
+
+def ledger(state: dict, key: str, book: dict, day: str, rule: int = 1) -> dict | None:
     """The account's permanent record. It can only start from an untouched, all-cash account."""
-    if key not in IDS or key.endswith("_v1"):
+    if key not in IDS:
         return None
-    all_, rule = state.setdefault("judge", {}).setdefault("books", {}), RULES.get(key, 1)
+    all_ = state.setdefault("judge", {}).setdefault("books", {})
     if key in all_ and all_[key].get("rule", 1) < rule and not book["positions"]:       # same account, new record from today's cash
         all_[f"{key}_v{all_[key].get('rule', 1)}"] = all_[key]
         all_[key] = {"start": day, "initial": round(book["cash"], 2), "trades": [], "nav": [], "rule": rule}
@@ -54,10 +57,11 @@ def files(state: dict, cfg: dict) -> dict[str, bytes]:
         if len(L["nav"]) < 2:       # the spec wants an end date after the start date
             continue
         end = L["nav"][-1][0]
-        meta = {"id": IDS[key], "author": cfg["judge"]["author"], "trials": trials, "initial_capital": L["initial"], "start_date": L["start"], "end_date": end}
-        out |= {f"{IDS[key]}/meta.json": json.dumps(meta, indent=2).encode(),
-                f"{IDS[key]}/trades.csv": _csv(["timestamp", "code", "side", "shares", "price"], [t for t in L["trades"] if t[0][:10] <= end]),
-                f"{IDS[key]}/nav.csv": _csv(["date", "nav", "cash"], [[d, f"{n:.2f}", f"{c:.2f}"] for d, n, c in L["nav"]])}
+        name = record_id(key, L.get("rule", 1))
+        meta = {"id": name, "author": cfg["judge"]["author"], "trials": trials, "initial_capital": L["initial"], "start_date": L["start"], "end_date": end}
+        out |= {f"{name}/meta.json": json.dumps(meta, indent=2).encode(),
+                f"{name}/trades.csv": _csv(["timestamp", "code", "side", "shares", "price"], [t for t in L["trades"] if t[0][:10] <= end]),
+                f"{name}/nav.csv": _csv(["date", "nav", "cash"], [[d, f"{n:.2f}", f"{c:.2f}"] for d, n, c in L["nav"]])}
     return out
 
 

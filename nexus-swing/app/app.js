@@ -146,7 +146,7 @@ async function syncGist(patch = null) {
   if (syncBusy) { syncAgain = true; return { ok: false, busy: true }; }      // the running sync goes round once more
   syncBusy = true; syncDirty = false;
   syncStatus = { ...syncStatus, error: "", msg: "同步中…" };
-  if (tab === "more" && seg.more === "set" && !["wk", "gh-pat"].includes(document.activeElement?.id)) render();
+  if (tab === "more" && seg.more === "set" && !["wk", "gh-pat", "dl"].includes(document.activeElement?.id)) render();
   const headers = { Authorization: `Bearer ${ghTok.token}`, Accept: "application/vnd.github+json" };
   try {
     const lr = await fetch(`${GH_API}/gists?per_page=100`, { cache: "no-store", headers });
@@ -184,12 +184,12 @@ async function syncGist(patch = null) {
     });
     if (!wr.ok) throw new Error(`寫入同步檔失敗 (${wr.status})`);
     syncStatus = { at: syncLocal.at, error: "", msg: "已與 GitHub Gist 同步" };
-    if (!["wk", "gh-pat", "market-q", "scan-q"].includes(document.activeElement?.id)) render();
+    if (!["wk", "gh-pat", "dl", "market-q", "scan-q"].includes(document.activeElement?.id)) render();
     return { ok: true };
   } catch (err) {
     syncDirty = true;                                  // the 90 s refresh tries again
     syncStatus = { ...syncStatus, error: err?.message || "同步失敗", msg: "" };
-    if (tab === "more" && seg.more === "set" && !["wk", "gh-pat"].includes(document.activeElement?.id)) render();
+    if (tab === "more" && seg.more === "set" && !["wk", "gh-pat", "dl"].includes(document.activeElement?.id)) render();
     return { ok: false, error: syncStatus.error };
   } finally {
     syncBusy = false;
@@ -568,14 +568,35 @@ function marketBarHTML() {
   return `<div class="mkt-bar">${tiles.join("")}</div>`;
 }
 
+function dayRiskHTML() {
+  const r = D?.day_risk;
+  if (!r) return "";
+  const want = syncLocal?.settings?.day_loss, waiting = want && want.amount !== (r.auto ? null : r.limit) && want.at > Date.parse((D.updated || "").replace(" ", "T") + "+08:00");
+  return `<section class="card">
+    <div class="hero-label"><h2>單日停損上限</h2><span class="pill ${r.halted ? "down" : "tag"}">${r.halted ? "今日已停止" : r.auto ? "自動" : "自訂"}</span></div>
+    ${list([["今天最多虧", n0(r.limit) + " 元"], ["每筆約冒", n0(r.per_trade) + " 元"], ["今日損益（含出場成本）", sg(r.today), cls(r.today)], ["進場決策", esc(r.decider)]])}
+    ${ghTok ? `<input id="dl" style="margin-top:12px" type="number" inputmode="numeric" min="${r.min}" max="${r.max}" step="100" aria-label="單日停損上限金額" placeholder="${n0(r.min)}–${n0(r.max)} 元">
+    <div class="row-actions"><button class="btn main sm" id="dl-save">儲存金額</button><button class="btn sm" id="dl-auto">恢復自動</button></div>
+    <p id="dl-msg" class="sync-msg">${waiting ? "已送出，等待引擎套用（約 1–2 分鐘）" : ""}</p>` : `<p class="dim">到「更多 → 設定」登入 GitHub 後可在這裡修改，或在 Telegram 傳 <code>/risk 3000</code>。</p>`}
+    <p class="dim" style="margin-bottom:0">達上限就全部平倉並停止。跳空或無法成交時，實際虧損仍可能超過。</p>
+  </section>`;
+}
+
+async function saveDayLoss(raw) {
+  const r = D?.day_risk, v = raw === null ? null : Number(raw), msg = (t) => { if ($("#dl-msg")) $("#dl-msg").textContent = t; };
+  if (!r || (v !== null && (!Number.isInteger(v) || v < r.min || v > r.max))) return msg(`請輸入 ${n0(r?.min)}–${n0(r?.max)} 的整數`);
+  document.activeElement?.blur();
+  const res = await syncGist({ settings: { day_loss: { amount: v, at: Date.now() } } });
+  render();
+  msg(syncStatus.error ? "同步失敗，稍後會重試：" + syncStatus.error : res?.localOnly ? "尚未登入，沒有送出" : "已送出，等待引擎套用（約 1–2 分鐘）");
+}
+
 function daytradeWatchHTML() {
   const listWatch = D?.daytrade_watch;
   if (!Array.isArray(listWatch) || !listWatch.length) return "";
   const stPill = (st) => {
     const s = String(st || "—");
-    if (s.includes("突破成立") || s.includes("持有中")) return `<span class="pill up">${esc(s)}</span>`;
-    if (s.includes("停損")) return `<span class="pill down">${esc(s)}</span>`;
-    if (s.includes("突破但")) return `<span class="pill warn-tag">${esc(s)}</span>`;
+    if (s.includes("型態成立") || s.includes("持有中")) return `<span class="pill up">${esc(s)}</span>`;
     return `<span class="pill flat">${esc(s)}</span>`;
   };
   return `<section class="card flush">
@@ -699,7 +720,7 @@ const V = {
           <span id="dt-live-ts">${liveNow ? (daytradeLiveAt ? `即時 ${esc(daytradeLiveAt)}` : "20s 即時報價") : `更新 ${esc((D.updated || "").slice(11, 16) || "—")}`}</span>
         </div>
       </div>`;
-      dtWatch = daytradeWatchHTML();
+      dtWatch = dayRiskHTML() + daytradeWatchHTML();
     }
     return mkt + headTabs + liveStrip + dtWatch + accountCard(KIND[k] + "總資產", a, pos, alert);
   },
@@ -866,7 +887,7 @@ const V = {
               <p id="gh-msg" class="sync-msg">${engSync?.error ? esc(engSync.error) : ""}</p>
             </section>`;
         return `<section class="card"><h2>系統狀態</h2>${list([["交易模式", esc(D.broker)], ["報價來源", esc(D.feed)], ["星系圖節點", `${Object.keys(g.clusters).length} 類 · ${Object.keys(g.clusterOf).length} 檔`], ["全市場掃描", D.scan?.asof ? `${esc(D.scan.asof)}（${D.scan.scored || 0} 檔）` : "尚未啟用"], ["AI 今日呼叫", (u?.calls || 0) + " 次"], ["AI 累計 Token", n0(u?.tokens_total)]])}</section>
-        <section class="card"><h2>Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>
+        <section class="card"><h2>Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/risk 3000", "當沖單日最多虧多少"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>
         ${ghCard}
         <section class="card">
           <h3>Cloudflare Worker 網址（選用）</h3>
@@ -1036,7 +1057,7 @@ function syncDaytradePolling() {
         const p = pos.find((x) => x.code === c);
         if (p && p.price !== it.close) {
           p.price = it.close;
-          p.pnl = Math.round(p.shares * p.price - p.cost);
+          p.pnl = Math.round(p.shares * (p.side < 0 ? 2 * p.entry - p.price : p.price) - p.cost);
           changed = true;
         }
       }
@@ -1053,7 +1074,7 @@ function syncDaytradePolling() {
 }
 
 function render() {
-  if ($("#pw") || ["wk", "gh-pat"].includes(document.activeElement?.id)) return;
+  if ($("#pw") || ["wk", "gh-pat", "dl"].includes(document.activeElement?.id)) return;
   $("#nav").innerHTML = Object.entries(NAV).map(([k, [t, i]]) => `<button data-tab="${k}" ${k === tab ? 'aria-current="page"' : ""}>${i}${t}</button>`).join("");
   $("#title").textContent = NAV[tab][0];
   if (!D) { $("#main").innerHTML = `<section class="card">${empty("正在讀取資料。若系統剛啟用，第一次執行完成後會自動出現。")}</section>`; return; }
@@ -1666,7 +1687,7 @@ document.addEventListener("click", async (e) => {
     await toggleWatch(watchBtn.dataset.watch);
     return;
   }
-  const t = e.target.closest("[data-tab],[data-seg],[data-rf],[data-sg],[data-sc],[data-goc],[data-nf],[data-n],[data-z],[data-mode],#forget,#gh-login,#gh-logout,#sync-now,#wk-save,#main [data-code],#stage [data-code]");
+  const t = e.target.closest("[data-tab],[data-seg],[data-rf],[data-sg],[data-sc],[data-goc],[data-nf],[data-n],[data-z],[data-mode],#forget,#gh-login,#gh-logout,#sync-now,#wk-save,#dl-save,#dl-auto,#main [data-code],#stage [data-code]");
   if (!t) return;
   const d = t.dataset;
   if (d.tab) {
@@ -1702,6 +1723,8 @@ document.addEventListener("click", async (e) => {
   else if (t.id === "gh-login") { await ghLogin($("#gh-pat")?.value); }
   else if (t.id === "gh-logout") { await ghLogout(); }
   else if (t.id === "sync-now") { await syncGist(); }
+  else if (t.id === "dl-save") { await saveDayLoss($("#dl")?.value || NaN); }
+  else if (t.id === "dl-auto") { await saveDayLoss(null); }
   else if (t.id === "wk-save") { await saveWorkerUrl($("#wk")?.value); }
   else if (t.id === "forget") {
     await Promise.all([idbDel("key"), idbDel("gh_tok"), idbDel("sync_local")]);

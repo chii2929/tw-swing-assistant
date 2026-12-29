@@ -78,11 +78,14 @@ def test_new_day_trade_rule_closes_the_old_record_and_opens_a_new_one(cfg):
     old = {"start": "2026-12-28", "initial": 100000, "trades": [["2026-12-28T10:01:00+08:00", "1", "buy", 1000, 21.25]], "nav": [["2026-12-28", 99000, 99000], ["2026-12-29", 98000, 98000]]}
     state = {"judge": {"books": {"paper_dt": old}}}
     book = {"positions": {"1": {}}, "fills": [1], "cash": 98000.123, "initial": 100000}
-    assert judge.ledger(state, "paper_dt", book, "2026-12-30") is old               # never while a position is open
-    new = judge.ledger(state, "paper_dt", book | {"positions": {}}, "2026-12-30")
+    assert judge.ledger(state, "paper_dt", book, "2026-12-30", 2) is old               # never while a position is open
+    new = judge.ledger(state, "paper_dt", book | {"positions": {}}, "2026-12-30", 2)
     assert new["trades"] == [] and new["initial"] == 98000.12 and new["start"] == "2026-12-30"
-    assert judge.ledger(state, "paper_dt", book | {"positions": {}}, "2026-12-31") is new
+    assert judge.ledger(state, "paper_dt", book | {"positions": {}}, "2026-12-31", 2) is new
     new["nav"] += [["2026-12-30", 98000.12, 98000.12], ["2026-12-31", 98000.12, 98000.12]]
+    claude = judge.ledger(state, "paper_dt", book | {"positions": {}}, "2027-01-04", 3)
+    claude["nav"] += [["2027-01-04", 98000.12, 98000.12], ["2027-01-05", 98000.12, 98000.12]]
     f = judge.files(state, cfg)
+    assert {p.split("/")[0] for p in f} == {"nexus-daytrade", "nexus-daytrade-2", "nexus-daytrade-3"}
     assert len(rows(f["nexus-daytrade/trades.csv"])) == 1 and rows(f["nexus-daytrade-2/trades.csv"]) == []
     assert json.loads(f["nexus-daytrade/meta.json"])["end_date"] == "2026-12-29" and json.loads(f["nexus-daytrade-2/meta.json"])["initial_capital"] == 98000.12

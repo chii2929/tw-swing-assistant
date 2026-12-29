@@ -7,7 +7,7 @@ from collections import defaultdict
 import numpy as np
 import pandas as pd
 
-from . import strategy as S, universe as U
+from . import apex as A, strategy as S, universe as U
 from .market import ceil_tick, fee, floor_tick, tax, tick
 
 
@@ -160,51 +160,77 @@ def walk_forward(p: S.Panel, cfg: dict, bench: pd.Series | None, train: int = 49
     }
 
 
-def day_trade_test(intraday: dict[str, list[dict]], daily: dict[str, pd.DataFrame], cfg: dict, codes=None) -> dict:
-    """ORB on Yahoo 5m bars (about 60 days exist). One lot per signal, fills one tick worse, stop checked first."""
-    dt, pnls, rets, days, log = cfg["daytrade"], [], [], set(), []
-    for code, bars in intraday.items():
-        if codes and code not in codes or code not in daily:
-            continue
-        by_day = defaultdict(list)
+def apex_trade(s: dict, x: dict, k: int, d: dict, cost: dict) -> dict | None:
+    """One APEX setup confirmed at bar k: in at the next open, out by the live rules. The stop is checked first in a bar."""
+    sd, n = s["side"], len(x["t"])
+    if k + 1 >= n:
+        return None
+    o = x["o"][k + 1]
+    e = ceil_tick(o + cost["slip"] * tick(o)) if sd > 0 else floor_tick(o - cost["slip"] * tick(o))
+    if sd * (e - s["entry"]) > s["entry"] * 0.005 or sd * (e - s["stop"]) <= 0:
+        return None
+    p, px, why, due = {"side": sd, "entry": e, "stop": s["stop"], "target": s["target"], "risk": s["risk"], "trail": s["trend"] >= d["trail_trend"]}, None, "收盤", None
+    for j in range(k + 1, n):
+        op = x["o"][j]
+        bad, good = (x["l"][j], x["h"][j]) if sd > 0 else (x["h"][j], x["l"][j])
+        if due:
+            px, why = op, due
+        elif sd * (bad - p["stop"]) <= 0:
+            px, why = min(op, p["stop"]) if sd > 0 else max(op, p["stop"]), "移動停利" if sd * (p["stop"] - e) > 0 else "停損"
+        elif not p["trail"] and j > k + 1 and sd * (good - p["target"]) > 0:
+            px, why = p["target"], "停利"
+        elif x["t"][j] >= d["flat_time"]:
+            px, why = op, "收盤前平倉"
+        if px is not None:
+            break
+        due = A.on_bar(p, x, j, k + 1, d)
+    px = x["c"][-1] if px is None else px
+    out = floor_tick(px - cost["slip"] * tick(px)) if sd > 0 else ceil_tick(px + cost["slip"] * tick(px))
+    buy, sell = (e, out) if sd > 0 else (out, e)
+    return {"net": (sell - buy - cost["fee"] * (buy + sell) - cost["tax"] * sell) / e, "entry": e, "exit": out, "why": why}
+
+
+def apex_test(intraday: dict[str, list[dict]], daily: dict[str, pd.DataFrame], cfg: dict) -> dict:
+    """The APEX day-trade rules on Yahoo 5m bars (about 60 days exist), first qualifying setup per stock and day."""
+    d, f = cfg["daytrade"], cfg["fees"]
+    cost = {"fee": f["rate"] * f["discount"], "tax": f["tax_daytrade"], "slip": d["slippage_ticks"]}
+    by: dict[str, dict] = defaultdict(dict)
+    for c, bars in intraday.items():
+        g = defaultdict(list)
         for b in bars:
-            by_day[b["d"]].append(b)
-        dd = daily[code]
-        for day, bs in sorted(by_day.items()):
-            ts = pd.Timestamp(day)
-            hist = dd[dd.index < ts]
-            if len(hist) < 20 or len(bs) < 30:
+            g[b["d"]].append(b)
+        for day, bs in g.items():
+            if len(bs) < 30 or bs[0]["t"] != "09:00" or c not in daily:
                 continue
-            days.add(day)
-            prev, av = hist["raw_close"].iloc[-1], hist["volume"].iloc[-20:].mean()
-            for i in range(3, len(bs) - 1):
-                sig = S.orb_signal(bs[:i + 1], prev, av, dt)
-                if not sig:
+            ts = pd.Timestamp(day)
+            if not bs[0]["v"] and ts in daily[c].index and (tot := daily[c].at[ts, "volume"]) == tot:       # Yahoo leaves the first bar's volume out
+                bs[0] = bs[0] | {"v": max(0, int(tot) - sum(b["v"] for b in bs))}
+            by[day][c] = A.series(bs)
+    log, days = [], sorted(x for x in by if U.BENCHMARK in by[x])
+    for day in days:
+        X, ts = by[day], pd.Timestamp(day)
+        past = {c: h for c in X if len(h := daily[c][daily[c].index < ts].iloc[-61:])}
+        if U.BENCHMARK not in past:
+            continue
+        lists = A.prescreen({c: h for c, h in past.items() if c != U.BENCHMARK}, U.CLUSTER_OF, d, 1000)
+        prev, ix = {c: float(h["raw_close"].iloc[-1]) for c, h in past.items()}, X[U.BENCHMARK]
+        core = [c for c in past if c in U.CLUSTER_OF]
+        n = max(len(X[c]["t"]) for c in core) if core else 0
+        ret = {c: np.append(v := X[c]["c"], np.full(n - len(v), v[-1])) / prev[c] - 1 for c in core}
+        breadth = np.mean([r > 0 for r in ret.values()], axis=0) if ret else []
+        for c, lv in lists.items():
+            x, m = X[c], [ret[q] for q in core if q != c and U.CLUSTER_OF[q] == U.CLUSTER_OF.get(c)]
+            for k in range(3, len(x["t"]) - 1):
+                if not d["first_entry"] <= x["t"][k + 1] < d["last_entry"] or k >= len(ix["c"]):
                     continue
-                e = ceil_tick(bs[i + 1]["o"] + tick(bs[i + 1]["o"]))
-                stop, tgt = sig["stop"], sig["target"]
-                if e > sig["entry"] * 1.005 or e <= stop:
+                ctx = {"regime": A.market(ix, k, breadth[k]), "index_ret": ix["c"][k] / prev[U.BENCHMARK] - 1,
+                       "sector_ret": float(np.mean([r[k] for r in m])) if len(m) >= 3 else None, "sector_up": float(np.mean([r[k] > 0 for r in m])) if len(m) >= 3 else None}
+                s = next((s for s in A.evaluate(x, k, lv, d, cost, ctx) if A.passes(s, d)), None)
+                if s and (r := apex_trade(s, x, k, d, cost)):
+                    log.append({"code": c, "day": day, "id": s["id"], "entry": r["entry"], "exit": r["exit"], "ret": round(r["net"], 4), "why": r["why"]})
                     break
-                px = None
-                for b in bs[i + 1:]:
-                    if b["l"] <= stop:
-                        px, why = min(b["o"], stop), "停損"
-                    elif b["h"] > tgt:
-                        px, why = max(tgt, b["o"]) if b is not bs[i + 1] else tgt, "停利"
-                    elif b["t"] >= dt["flat_time"]:
-                        px, why = b["o"], "收盤前平倉"
-                    if px:
-                        break
-                px = floor_tick((px or bs[-1]["c"]) - tick(e))
-                buy, sellv = e * 1000, px * 1000
-                pnl = sellv - buy - fee(buy, cfg) - fee(sellv, cfg) - tax(sellv, cfg, "daytrade")
-                pnls.append(pnl)
-                rets.append(pnl / buy)
-                log.append({"code": code, "day": day, "entry": e, "exit": px, "ret": round(pnl / buy, 4), "why": why})
-                break
-    win, loss = [x for x in rets if x > 0], [x for x in rets if x <= 0]
-    n = len(rets)
-    return {"days": len(days), "trades": n, "win_rate": round(len(win) / n, 4) if n else 0,
-            "avg_ret": round(float(np.mean(rets)), 5) if n else 0,
-            "t_stat": round(float(np.mean(rets) / (np.std(rets, ddof=1) / np.sqrt(n))), 2) if n > 2 else 0,
-            "profit_factor": round(sum(win) / -sum(loss), 2) if loss else None, "log": log[-40:]}
+    rets = [t["ret"] for t in log]
+    n, win, loss = len(rets), [r for r in rets if r > 0], [r for r in rets if r <= 0]
+    return {"days": len(days), "trades": n, "win_rate": round(len(win) / n, 4) if n else 0, "avg_ret": round(float(np.mean(rets)), 5) if n else 0,
+            "t_stat": round(float(np.mean(rets) / (np.std(rets, ddof=1) / np.sqrt(n))), 2) if n > 2 and np.std(rets) else 0,
+            "profit_factor": round(sum(win) / -sum(loss), 2) if sum(loss) else None, "log": log[-40:]}

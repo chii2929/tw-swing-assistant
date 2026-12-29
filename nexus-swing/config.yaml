@@ -41,20 +41,47 @@ scan:
   budget_seconds: 480         # 掃描最長時間，超過就放棄，不影響主帳戶
 
 daytrade:
+  # APEX V2 規則（說明與偏離之處見 APEX.md），只有模擬帳戶會放空
   enabled: true
   opening_range_min: 15
-  last_entry: "11:30"
+  first_entry: "09:15"
+  last_entry: "13:00"
   flat_time: "13:15"
-  max_trades_per_day: 3
-  position_pct: 0.9
-  risk_per_trade: 0.02
-  volume_pace: 1.5
-  pullback_touch: 0.002       # 突破後要先拉回到開盤區間高點，或均價線上方 0.2% 以內
-  max_above_vwap: 0.007       # 買進時最多高於均價線 0.7%，不追高
-  max_gap: 0.04
+  min_turnover: 100000000     # 前一晚選股：20 日平均成交金額
+  min_atr_pct: 0.02
+  min_watch_score: 63         # 原規格 70/100；缺新聞資料的 10 分不給，等比例為 63/90
+  watch_size: 10              # 多方、空方、雙向各最多 10 檔
+  max_above_vwap: 0.007       # 進場時離均價線最多 0.7%，不追價
+  max_move: 0.07
   max_stop_pct: 0.02
-  reward_r: 2.0
+  min_score: 80
+  min_rr: 2.0                 # 扣掉成本後的盈虧比
+  trail_atr: 2.5
+  trail_trend: 60
+  max_positions: 3
+  max_trades_per_day: 10
+  loss_streak: 3              # 連虧 3 筆休息 15 分鐘
+  rest_minutes: 15
+  position_pct: 0.9
   slippage_ticks: 1
+  # 單日停損上限：沒有設定金額時用權益的 1.2%；以下比例都是「當日上限」的一部分
+  max_daily_loss: 0.012
+  risk_share: 0.25            # 每筆分配
+  max_share: 0.417            # 一張就超過分配額時，最多放寬到這裡
+  open_share: 0.83            # 所有持倉同時停損的合計
+  max_drawdown: 0.08
+  min_user_loss: 500
+  max_user_loss: 0.10         # 使用者可設定的最高金額（本金比例）
+
+claude:
+  # 當沖模擬帳戶的決策者。需要 Secret ANTHROPIC_API_KEY 與 Variable CLAUDE_MODEL；沒有就用固定規則
+  enabled: true
+  min_score: 60               # 低於 60 分的型態不送審
+  max_candidates: 5
+  bars: 24
+  max_calls_per_day: 30
+  timeout: 60
+  max_age: 90                 # 決策超過 90 秒才回來就作廢
 
 feeds:
   poll_seconds: 20
@@ -67,7 +94,7 @@ telegram:
   status_times: ["10:30", "12:00"]
 
 ai:
-  # 大模型只用於：盤前否決審查(每日一次，只能否決)、盤後覆盤、每週兩次策略檢討、手機傳 /review。盯盤、下單、風控皆為 0 Token。
+  # 大模型只用於：盤前否決審查(每日一次，只能否決)、盤後覆盤、每週兩次策略檢討、手機傳 /review。其他帳戶的盯盤、下單、風控皆為 0 Token。
   models: ["gemini-4-neon", "gemini-3.8-flash", "gemini-3.7-flash"]
   max_calls_per_day: 5
   max_input_chars: 12000
@@ -83,4 +110,4 @@ go_live:                      # 模擬轉實盤門檻，全部通過才解鎖
 judge:                        # 獨立裁判：每週五盤後加密匯出，只有裁判能解密
   author: chii2929-nexus
   recipient: age15epyaacz4tavrxxfzfxs7hjgyw56q00spvk5t7gu0x9r6f5w0d8sptnyxh   # 裁判的公鑰，只能加密，可以公開
-  prior_trials: 307           # 開跑前看過績效的組數，取估計上限；之後每次策略檢討自動累加
+  prior_trials: 321           # 開跑前看過績效的組數，取估計上限；之後每次策略檢討自動累加

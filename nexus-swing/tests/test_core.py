@@ -7,7 +7,6 @@ import pytest
 from nexus import backtest as B, broker as BK, feeds, market as M, news, strategy as S, universe as U
 from conftest import make_hist
 
-ORB = dict(opening_range_min=15, last_entry="11:30", max_gap=.04, volume_pace=1.5, pullback_touch=.002, max_above_vwap=.007, max_stop_pct=.02, reward_r=2.0)
 
 
 def test_ticks_and_costs(cfg):
@@ -78,26 +77,6 @@ def test_random_walk_has_no_edge(cfg):
     assert np.mean(rets) < 0.03
 
 
-def _day(breakout=True):
-    bars = [dict(t=f"09:{m:02d}", o=30, h=30.2, l=29.9, c=30.1, v=2e6) for m in (0, 5, 10, 15)]
-    return bars + [dict(t="09:20", o=30.1, h=30.6, l=30.1, c=30.55 if breakout else 30.1, v=3e6)]
-
-
-def test_orb_buys_the_pullback_not_the_breakout():
-    sig = lambda bars, prev=30.0, av=1e7: S.orb_signal(bars, prev, av, ORB)
-    high = dict(t="09:25", o=30.55, h=30.9, l=30.5, c=30.85, v=1e6)
-    dip = dict(t="09:30", o=30.18, h=30.3, l=30.15, c=30.28, v=1e6)
-    assert sig(_day()) is None and sig([*_day(), high]) is None                        # never at the high
-    s = sig([*_day(), high, dip])
-    assert s and s["stop"] < 30.15 and s["stop"] < s["entry"] == 30.28 < s["target"]
-    assert s["target"] - s["entry"] == pytest.approx(2 * (s["entry"] - s["stop"]))
-    assert sig([*_day(), high, dip, dip | dict(t="09:35")]) is None                    # one entry per breakout
-    assert sig([*_day(), high, dip | dict(o=30.3, c=30.25)]) is None                   # still falling
-    assert sig([*_day(), high, dip | dict(c=30.8, h=30.8)]) is None                    # already far above the average price
-    assert sig([*_day(False), dip]) is None and sig([*_day(), high, dip], av=1e9) is None and sig([*_day(), high, dip], prev=28.0) is None
-    assert sig([*_day(), high, dip | dict(t="11:35")]) is None
-
-
 def test_news():
     assert news.score_text("台積電營收創高 外資調升") > 0 > news.score_text("公司遭搜索 涉內線交易")
     imp = news.impacts([{"codes": ["2330"], "score": 2, "title": ""}])
@@ -154,6 +133,9 @@ def test_llm_is_unreachable_from_trading_code():
     src = {f.stem: f.read_text(encoding="utf-8") for f in (Path(__file__).parent.parent / "nexus").glob("*.py")}
     assert [k for k, v in src.items() if "generativelanguage" in v] == ["ai"]
     body = src["engine"]
+    # the only other model call: Claude on the PAPER day-trade account (owner's decision, 2026-12-29)
+    assert [k for k, v in src.items() if "import anthropic" in v] == ["trader"] and "trader." not in src["broker"]
+    assert body.count("self.trader.submit(") == 1 and body.count("trader.ready()") == 1
     assert body.count("ai.write(") == 1 and body.count("self.write_diary(") == 3 and body.count("ai.premarket_veto(") == 1
 
 

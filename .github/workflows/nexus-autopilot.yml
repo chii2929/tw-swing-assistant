@@ -62,6 +62,8 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GIST_SYNC_TOKEN: ${{ secrets.GIST_SYNC_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_MODEL: ${{ vars.CLAUDE_MODEL }}
           FUGLE_API_KEY: ${{ secrets.FUGLE_API_KEY }}
           TRADING_MODE: ${{ vars.TRADING_MODE || 'paper' }}
           LIVE_TRADING_CONFIRMED: ${{ vars.LIVE_TRADING_CONFIRMED }}

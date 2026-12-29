@@ -16,7 +16,7 @@
 ## 動手前先讀（需要時才讀）
 
 - 改 NEXUS-Swing：`nexus-swing/AGENTS.md`（分工、資料格式、App 不能破壞的事）
-- 改策略或看回測結論：`nexus-swing/ANALYSIS.md`
+- 改策略或看回測結論：`nexus-swing/ANALYSIS.md`；改當沖：`nexus-swing/APEX.md`
 - 部署、實盤、Telegram 指令、加密：`nexus-swing/README.md`
 - 改舊專案的量化邏輯：`.agent/rules/quant-rules.md`（只適用舊專案）
 
@@ -48,7 +48,8 @@ cd frontend && npm ci && npm test && npm run build
 - 合併 `nexus-swing/` 的引擎改動會立刻觸發雲端引擎；盤中（台灣 09:00–13:30）避免合併。
 - 不要碰 `nexus-state` 分支，那是雲端帳戶的唯一紀錄。
 - repo 是公開的：不要 commit 金鑰、密碼、帳戶資料，Actions 日誌也不能印出交易內容。
-- 盯盤、下單、風控只用固定規則，不呼叫大模型；大模型只用於 `nexus/ai.py` 的盤前否決、覆盤與日記，且不能買進或改參數。
+- 當沖**模擬**帳戶由 Claude 決定進場與提早出場（使用者 2026-12-29 決定，`nexus/trader.py`，見 `nexus-swing/APEX.md`）。股數、停損、單日停損上限與收盤前平倉由程式強制，Claude 不能改。
+- 其他帳戶與任何真實下單只用固定規則，不呼叫大模型；`nexus/ai.py` 只做盤前否決、覆盤與日記，不能買進或改參數。
 - 實盤三道鎖不得放寬或繞過；實盤登入失敗時不可退回模擬。
 - 策略判斷只能用當下已知的資料；回測必須扣稅費與滑價，結果不如 0050 也要照實寫。
 - 需要子代理時，先說明用途和理由，使用者授權後才開。
