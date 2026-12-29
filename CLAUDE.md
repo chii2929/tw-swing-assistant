@@ -16,7 +16,7 @@
 ## 動手前先讀（需要時才讀）
 
 - 改 NEXUS-Swing：`nexus-swing/AGENTS.md`（分工、資料格式、App 不能破壞的事）
-- 改策略或看回測結論：`nexus-swing/ANALYSIS.md`；改當沖：`nexus-swing/APEX.md`
+- 改策略或看回測結論：`nexus-swing/ANALYSIS.md`；改當沖：`nexus-swing/APEX.md`；改長短線：`nexus-swing/APEX-SWING.md`
 - 部署、實盤、Telegram 指令、加密：`nexus-swing/README.md`
 - 改舊專案的量化邏輯：`.agent/rules/quant-rules.md`（只適用舊專案）
 

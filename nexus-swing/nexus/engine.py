@@ -8,19 +8,20 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 
-from . import ai, apex as A, backtest as B, broker as BK, feeds, judge, news, store, strategy as S, sync, themes, trader, universe as U
+from . import ai, apex as A, backtest as B, broker as BK, feeds, judge, multi as M, news, store, strategy as S, sync, themes, trader, universe as U
 from . import info as I
 from .market import add_business_days, ceil_tick, fee, floor_tick, hm, now, tax
 from .telegram import Bot
 
 TAIEX = "t00"
-KIND = {"swing": "波段", "daytrade": "當沖", "scan": "全市場"}     # scan last: its failures must not delay the others
+KIND = {"swing": "波段", "daytrade": "當沖", "scan": "全市場", "multi": "長短線"}     # experiments last: their failures must not delay the others
+PAPER = {"scan": "paper_scan", "multi": "paper_ms"}                    # never reach a real broker, whatever the mode
 SUFFIX = {"swing": "", "daytrade": "_dt"}
 REGIME = {"bull": "多頭", "neutral": "震盪", "bear": "空頭"}
 
 
 def new_book(cfg: dict, sleeve: str = "swing") -> dict:
-    c = cfg["account"][{"daytrade": "daytrade_cash", "scan": "scan_cash"}.get(sleeve, "initial_cash")]
+    c = cfg["account"][{"daytrade": "daytrade_cash", "scan": "scan_cash", "multi": "multi_cash"}.get(sleeve, "initial_cash")]
     return {"initial": c, "cash": c, "peak": c, "halt": 0, "week": None, "positions": {}, "trades": [], "fills": [],
             "equity": [], "settle": [], "last_close": {}, "day": {}, "stopped_out": {}}
 
@@ -70,16 +71,16 @@ class Engine:
         return self.book_key(self.sleeve)
 
     def book_key(self, sleeve: str) -> str:
-        return "paper_scan" if sleeve == "scan" else self.mode + SUFFIX[sleeve]
+        return PAPER.get(sleeve) or self.mode + SUFFIX[sleeve]
 
     @property
     def desk(self):
-        """The full-market sleeve is an experiment and never reaches a real broker, whatever the mode."""
-        return self.paper if self.sleeve == "scan" else self.broker
+        """The full-market and multi-horizon sleeves are experiments and never reach a real broker, whatever the mode."""
+        return self.paper if self.sleeve in PAPER else self.broker
 
     @property
     def source(self) -> dict:
-        return self.state.get("scan") or {} if self.sleeve == "scan" else self.state["plan"]
+        return self.state.get(self.sleeve) or {} if self.sleeve in PAPER else self.state["plan"]
 
     @property
     def book(self) -> dict:
@@ -203,9 +204,9 @@ class Engine:
             return False
 
     def _scan(self, sc: dict, deadline: float) -> None:
-        held = self.state["books"]["paper_scan"]["positions"]
+        held, own = self.state["books"]["paper_scan"]["positions"], self.state["books"]["paper_ms"]["positions"]
         listed, bad = feeds.listing(), feeds.restricted(self.today)
-        codes = [c for c, x in listed.items() if x["value"] >= sc["min_turnover"] * sc["prefilter"] or c in held]
+        codes = [c for c, x in listed.items() if x["value"] >= sc["min_turnover"] * sc["prefilter"] or c in held or c in own]
         hist = feeds.history(codes, "1y", deadline)
         if len(hist) < len(codes) * 0.9:
             raise RuntimeError(f"歷史行情只取得 {len(hist)}/{len(codes)} 檔")
@@ -239,8 +240,9 @@ class Engine:
                               "rank": [r for r in rows if r["code"] in held], "hot": [h for i, h in enumerate(themes.heat(rows)) if i < 12 or h["name"] == "資安"], "groups": themes.heat(rows, "group")}
         store.write("scan", {"asof": asof, "rows": rows})
         self.make_apex(hist, listed, bad)
+        self.make_multi(p, listed, bad)
         self.hist = {**hist, **self.hist}       # report() may have to settle from these closes
-        self.write_charts(hist, [*held, *[r["code"] for r in picks]])
+        self.write_charts(hist, [*held, *own, *[r["code"] for r in picks], *[r["code"] for r in (self.state.get("multi") or {}).get("picks", [])]])
         self.log("掃描", f"全市場 {len(listed)} 檔，{len(rows)} 檔達成交門檻，{len(picks)} 檔入選")
 
     def scan_text(self) -> str:
@@ -251,7 +253,10 @@ class Engine:
         for h in s["hot"][:6]:
             out.append(f"・{h['name']}　近5日 {h['ret5']:+.1%}｜近20日 {h['ret20']:+.1%}｜量能 {h['flow']:.1f} 倍\n   {'、'.join(x['name'] + x['code'] for x in h['top'][:3])}")
         out += ["", "大類：" + "｜".join(f"{g['name']} {g['ret20']:+.1%}" for g in s["groups"]), "", "👀 觀察帳戶入選（模擬，規則未通過回測，不是買進建議）"]
-        out += [f"{'⛔' if r['veto'] else '・'} {r['name']}({r['code']}) {r['cluster']}｜分數 {r['score']:g}" + (f"｜{r['veto']}" if r["veto"] else "")
+        with self.using("scan"):
+            eq = self.equity()
+        card = lambda r: self.fixed_card(r, S.size(eq, eq, r["limit"], self.cfg))
+        out += [f"{'⛔' if r['veto'] else '・'} {r['name']}({r['code']}) {r['cluster']}｜分數 {r['score']:g}" + (f"｜{r['veto']}" if r["veto"] else "\n" + self.card_text(x) if (x := card(r)) else "")
                 for r in s["picks"][:self.cfg["risk"]["positions"]]] or ["沒有股票符合條件"]
         return "\n".join(out)
 
@@ -279,6 +284,11 @@ class Engine:
         self.state["plan"] = {"asof": str(p.index.index[-1].date()), "regime": reg.iloc[-1], "index": round(float(p.index.iloc[-1]), 2),
                               "index_ret": round(float(p.index.iloc[-1] / p.index.iloc[-2] - 1), 4), "rank": rank, "picks": [],
                               "anchors": {a: round(float(hist[a]["close"].iloc[-1] / hist[a]["close"].iloc[-2] - 1), 4) for a in U.ANCHORS if a in hist and len(hist[a]) > 1}}
+        day = self.cut() - timedelta(days=1)
+        while not self.is_open(str(day.date())):
+            day -= timedelta(days=1)
+        if self.state["plan"]["asof"] < str(day.date()):
+            self.log("錯誤", f"⚠️ 行情來源還沒有 {day.date()} 的收盤價，名單與價位仍是 {self.state['plan']['asof']} 的", True)
         self.hist = hist
         self.write_charts(full)
 
@@ -313,7 +323,7 @@ class Engine:
 
     def extra_codes(self) -> list[str]:
         """Stocks outside the core universe that the app still needs prices and charts for."""
-        return list(dict.fromkeys([*self.state["books"]["paper_scan"]["positions"], *[p["code"] for p in (self.state.get("scan") or {}).get("picks", [])],
+        return list(dict.fromkeys([*[c for k in PAPER for c in [*self.state["books"][PAPER[k]]["positions"], *[p["code"] for p in (self.state.get(k) or {}).get("picks", [])]]],
                                    *self.state.get("watch", [])]))
 
     # ---- owner's watchlist and per-stock facts (display only, never traded because of it) ----
@@ -386,7 +396,7 @@ class Engine:
             etf = c.startswith("00")
             rows.append({"code": c, "name": name or (em or quotes.get(c) or {}).get("name", c), "market": "ETF" if etf else "興櫃" if em else "上市櫃",
                          "cats": ["指數ETF"] if etf else r.get("cats") or list(dict.fromkeys([*[k for k, m in I.CLUSTERS.items() if c in m], *themes.cats_of(c, ind)])),
-                         "ret5": ret(5), "ret20": ret(20), "score": r.get("score"), "restricted": r.get("veto")})
+                         "ret5": ret(5), "ret20": ret(20), "score": r.get("score"), "restricted": r.get("veto"), "lv": self.levels(d)})
         self.state["watch_rows"] = rows
 
     def watch_command(self, args: list[str], add: bool) -> None:
@@ -532,14 +542,14 @@ class Engine:
         sent, key = self.book["day"].setdefault("sent", []), f"{side}{code}"
         if key not in sent:
             sent.append(key)
-            loud = self.sleeve != "scan"        # the experiment only reports fills, to keep the chat readable
+            loud = self.sleeve not in PAPER     # experiments only report fills, to keep the chat readable
             self.log("訊號", signal, loud)
             self.log("委託", order, loud)
 
     def blocked(self) -> str | None:
         d = self.book["day"]
-        scan = self.sleeve == "scan"
-        stale = "全市場名單未更新" if scan and self.source.get("asof") != self.state["plan"].get("asof") else None
+        scan = self.sleeve in PAPER
+        stale = f"{KIND[self.sleeve]}名單未更新" if scan and self.source.get("asof") != self.state["plan"].get("asof") else None
         return ((not scan and self.broker_error) or stale or ("已停機 /stop" if self.state["stopped"] else None) or ("使用者暫停" if self.state["paused"] else None)
                 or (self.book["halt"] and f"回撤熔斷，剩 {self.book['halt']} 個交易日") or self.plan_error or (d.get("halted") and "單日虧損上限") or None)
 
@@ -553,9 +563,9 @@ class Engine:
         try:
             yield
         except Exception as e:
-            if self.sleeve != "scan":
+            if self.sleeve not in PAPER:
                 raise
-            msg = f"⚠️ 全市場帳戶例外 {type(e).__name__}: {str(e)[:120]}"
+            msg = f"⚠️ {KIND[self.sleeve]}帳戶例外 {type(e).__name__}: {str(e)[:120]}"
             if not any(j["text"] == msg and j["t"].startswith(self.today) for j in self.state["journal"]):
                 self.log("錯誤", msg)
 
@@ -581,7 +591,10 @@ class Engine:
                 if sleeve == "daytrade":
                     self.day_guard()
                 self.manage_exits(t)
-                if sleeve != "daytrade" and "09:01" <= t <= "10:30":
+                if sleeve == "multi":
+                    if "09:01" <= t <= "13:20":
+                        self.multi_entries()
+                elif sleeve != "daytrade" and "09:01" <= t <= "10:30":
                     self.swing_entries()
                 elif sleeve == "daytrade" and "09:15" <= t < "13:30":
                     self.day_step(t)
@@ -595,10 +608,17 @@ class Engine:
                 credit = p["shares"] * (last - q["prev"])
                 b["cash"] += credit
                 p["cost"] -= credit
-                for key in ("entry", "stop", "initial_stop", "atr"):
-                    p[key] = round(p[key] * k, 3)
+                for key in ("entry", "stop", "initial_stop", "atr", "target", "high"):
+                    if p.get(key):
+                        p[key] = round(p[key] * k, 3)
                 self.log("除權息", f"💰 {p['name']}({c}) 除權息參考價 {q['prev']:g}，入帳約 NT${credit:,.0f}，停損線同步調整", True)
-        if self.sleeve != "daytrade" and not self.plan_error and src.get("asof") == plan["asof"]:
+        if self.sleeve == "multi":
+            for c, p in b["positions"].items():
+                r = src.get("held", {}).get(c)
+                if r and src.get("asof") == plan["asof"] and p.get("reviewed") != src["asof"]:
+                    p["reviewed"] = src["asof"]
+                    p["exit"] = M.review(p, r, self.cfg["multi"]) or p["exit"]
+        elif self.sleeve != "daytrade" and not self.plan_error and src.get("asof") == plan["asof"]:
             rank = {r["code"]: r for r in src["rank"]}
             weekly = b["week"] != self.period()
             for c, p in b["positions"].items():
@@ -635,7 +655,9 @@ class Engine:
             elif p["exit"]:
                 why = p["exit"]
             elif px <= p["stop"]:
-                why = "停損"
+                why = "停損" if p["stop"] <= p["initial_stop"] else "移動停利"
+            elif p["kind"] == "multi" and p["horizon"] == "short" and px >= p["target"]:
+                why = "達到目標價"
             if why and not self.desk.live and f"{p['opened']} {p['opened_at'][:5]}" == f"{self.today} {t}":
                 continue            # the referee cannot price a round trip inside one minute; the next look is 20 s away
             if why and not self.sell(c, why):
@@ -675,6 +697,29 @@ class Engine:
             self.buy(c, "swing", stop, p["limit"],
                      f"週輪動，綜合分 {p['score']}，{label}因子最強", p["atr"], n)
 
+    def multi_entries(self) -> None:
+        """APEX swing: a day order at the planned limit. Anything not filled today is judged again tonight."""
+        b, m = self.book, self.cfg["multi"]
+        if not m["enabled"] or self.blocked():
+            return
+        cap = m["exposure"][self.state["plan"].get("regime", "bear")]
+        for r in self.source.get("picks", []):
+            c = r["code"]
+            if len(b["positions"]) >= m["positions"]:
+                return
+            if r.get("veto") or c in b["positions"] or b["stopped_out"].get(c) == self.today or sum(x.get("cluster") == r["cluster"] for x in b["positions"].values()) >= m["max_per_cluster"]:
+                continue
+            q = self.fresh(c, "swing")
+            if not q or not r["stop"] < q["price"] <= r["limit"] or not 0.9995 < q["prev"] / r["close"] < 1.0005:       # ex-dividend: the plan's prices no longer fit
+                continue
+            eq = self.equity()
+            n = M.size(r, r["horizon"], eq, b["cash"], eq * cap - sum(self.worth(p, self.price(x)) for x, p in b["positions"].items()), m)
+            risk = sum(max(0, self.price(x) - p["stop"]) * p["shares"] for x, p in b["positions"].items())
+            if not n or risk + n * r["loss"] > eq * m["max_open_risk"]:
+                continue
+            if self.buy(c, "multi", r["stop"], r["limit"], f"{M.HORIZON[r['horizon']]}｜{r['why']}，評分 {r['score']:g}", r["atr"], n, r["target"]):
+                b["positions"][c] |= {"cluster": r["cluster"], "horizon": r["horizon"], "id": r["id"]}
+
     def day_allowed(self) -> bool:
         """Real money never trades the intraday sleeve until its own backtest shows an edge."""
         r = (self.state["research"].get("daytrade") or {})
@@ -685,7 +730,7 @@ class Engine:
         """Tomorrow's candidates from the whole market. A failure leaves the old list, which then cannot trade."""
         d = self.cfg["daytrade"]
         try:
-            may = feeds.day_tradable()
+            may = self.info["day_ok"] = feeds.day_tradable()
             with self.using("daytrade"):
                 top = self.equity() * d["position_pct"] / 1000
             ok = {c: h for c, h in hist.items() if c in may and c not in bad}
@@ -696,6 +741,165 @@ class Engine:
             self.log("當沖", f"隔日候選 {len(rows)} 檔（全市場 {len(ok)} 檔中篩選）")
         except Exception as e:
             self.log("錯誤", f"當沖候選名單更新失敗（{type(e).__name__}），明日不開當沖倉")
+
+    def swing_costs(self) -> dict:
+        f = self.cfg["fees"]
+        return {"fee": f["rate"] * f["discount"], "tax": f["tax_swing"], "tax_etf": f["tax_etf"], "slip": self.cfg["daytrade"]["slippage_ticks"]}
+
+    def make_multi(self, p, listed: dict, bad: dict) -> None:
+        """APEX swing candidates with limit, stop and target. A failure leaves the old list, which then cannot trade."""
+        m = self.cfg["multi"]
+        if not m["enabled"]:
+            return
+        try:
+            get = lambda part, c, k: (self.info.get(part, {}).get(c) or {}).get(k)
+            facts = {c: {"pe": get("fundamentals", c, "pe"), "pb": get("fundamentals", c, "pb"), "rev_yoy": get("fundamentals", c, "rev_yoy"), "net": get("chips", c, "total"),
+                         "whale": get("whale", c, "diff_1000"), "margin": get("margin", c, "change")} for c in p.close.columns}
+            f = M.features(p, {c: x["industry"] for c, x in listed.items()}, facts, S.regime(p.index))
+            picks, shorts = M.screen(f, m, self.swing_costs())
+            items = news.fetch([listed[r["code"]]["name"] for r in picks], 1000) if picks else []
+            for r in [*picks, *shorts]:
+                x = listed[r["code"]]
+                r |= {"name": x["name"], "cluster": themes.cats_of(r["code"], x["industry"])[0], "veto": bad.get(r["code"])}
+            for r in picks:
+                if s := news.severe_name(items, r["name"]):
+                    r["veto"] = r["veto"] or f"重大利空: {s[:40]}"
+            row = lambda c: {k: float(f[k][c].iloc[-1]) for k in ("close", "atr", "ma60", "ma120")} | {"rev_yoy": facts[c]["rev_yoy"]}
+            self.state["multi"] = {"asof": str(p.index.index[-1].date()), "made": self.clock().strftime("%Y-%m-%d %H:%M"), "picks": picks, "shorts": shorts,
+                                   "held": {c: r for c in self.state["books"]["paper_ms"]["positions"] if c in p.close.columns and (r := row(c))["close"] > 0}}
+            self.log("長短線", f"候選 {len(picks)} 檔，空方觀察 {len(shorts)} 檔")
+        except Exception as e:
+            self.log("錯誤", f"長短線名單更新失敗（{type(e).__name__}: {str(e)[:80]}），明日不開新倉")
+
+    # ---- price cards: limit, stop, target and what they mean in money ----
+    def card(self, r: dict | None, kind: str, equity: float | None = None) -> dict | None:
+        """One plan per share, plus the number of shares the simulated account would use."""
+        if not r:
+            return None
+        d = self.cfg["daytrade"]
+        with self.using("daytrade" if kind == "day" else "multi"):
+            eq = equity or self.equity()
+            if kind != "day":
+                return r | {"kind": kind, "side": 1, "shares": M.size(r, kind, eq, eq, eq, self.cfg["multi"]), "over": False}
+            lot, L = r["loss"], self.day_limit()
+            n = min(int(L * d["risk_share"] / lot), int(eq * d["position_pct"] / (r["limit"] * 1000))) or int(lot <= L * d["max_share"] and r["limit"] * 1000 <= eq * d["position_pct"])
+            return r | {"kind": kind, "win": r["win"] / 1000, "loss": lot / 1000, "shares": max(n, 1) * 1000, "over": not n}
+
+    def price_cards(self, code: str, lv: dict | None) -> list[dict]:
+        """Day, short, medium and long plans from stored levels."""
+        if not lv:
+            return []
+        etf, may = code.startswith("00"), self.info.get("day_ok", {})
+        day = [self.card(A.reference(lv["day"], s, self.cfg["daytrade"], self.day_costs()), "day") for s in (1, -1) if lv.get("day") and code in may and (s > 0 or may[code])]
+        return [x for x in [*day, *[self.card(M.plan(lv["swing"], h, self.cfg["multi"], self.swing_costs(), etf), h) for h in M.HORIZON if lv.get("swing")]] if x]
+
+    @staticmethod
+    def card_text(r: dict, n: int | None = None) -> str:
+        odd = bool(n and n % 1000 and r.get("kind") == "day")
+        n = n or r["shares"]
+        name = ("當沖" + ("做多" if r["side"] > 0 else "放空")) if r.get("kind") == "day" else M.HORIZON.get(r.get("kind"), "")
+        return (f"　{name + '　' if name else ''}限價 {r['limit']:g}｜停損 {r['stop']:g}｜目標 {r['target']:g}\n"
+                + (f"　　{n:,} 股：賺 +{r['win'] * n:,.0f}／賠 −{r['loss'] * n:,.0f}（盈虧比 {r['rr']:g}）" if n else "　　資金太小，系統不會買") + ("　⚠️ 超過單筆上限" if r.get("over") else "") + ("　⚠️ 當沖只能買賣整張" if odd else ""))
+
+    def fixed_card(self, r: dict, shares: int) -> dict | None:
+        """For accounts whose own rules set limit and stop. They do not sell at the target."""
+        x = M.fixed(r["limit"], r["stop"], self.swing_costs())
+        return x and x | {"side": 1, "shares": shares}
+
+    def multi_text(self) -> str:
+        s = self.state.get("multi")
+        if not s:
+            return "📐 長短線名單還沒做出來"
+        with self.using("multi"):
+            eq = self.equity()
+        out = [f"📐 長短線候選與價位（依 {s['asof']} 收盤）", ""]
+        for r in s["picks"][:10]:
+            out.append(f"{'⛔' if r['veto'] else '・'} {r['name']}({r['code']}) 收盤 {r['close']:g}｜{r['why']}｜{r['score']:g} 分" + (f"｜{r['veto']}" if r["veto"] else ""))
+            out.append(self.card_text(self.card(r, r["horizon"], eq)))
+        if not s["picks"]:
+            out.append("今天沒有股票通過條件，保留現金。")
+        if s["shorts"]:
+            out += ["", "空方觀察（只提醒，不放空）：" + "、".join(f"{r['name']}({r['code']}) {r['why']}" for r in s["shorts"][:6])]
+        return "\n".join(out + ["", "盈虧已扣手續費、稅與滑價。模擬用途；回測沒有勝過 0050。"])
+
+    def plan_text(self, args: list[str]) -> str:
+        """/plan: the whole watchlist. /plan 2330 500: one stock, for that many shares."""
+        rows, n = {r["code"]: r for r in self.state.get("watch_rows", [])}, None
+        if args:
+            names = store.read("names", {})
+            c = args[0].upper()
+            c = c if re.fullmatch(r"\d{4,6}[A-Z]?", c) else next((k for k, v in names.items() if v[0].upper() == c), "")
+            if not c or len(args) > 1 and not (args[1].isdigit() and 0 < int(args[1]) <= 10_000_000):
+                return "用法：/plan 看整份追蹤清單，/plan 2330 看一檔，/plan 2330 500 用 500 股換算"
+            n = int(args[1]) if len(args) > 1 else None
+            if c not in rows:
+                try:
+                    h = {k: d[d.index < self.cut()] for k, d in feeds.history([c], "2y").items()}
+                    rows[c] = {"code": c, "name": names.get(c, [U.NAMES.get(c, c)])[0], "lv": self.levels(h[c])}
+                except Exception:
+                    return f"{c} 暫時查不到歷史股價"
+            rows = {c: rows[c]}
+        if not rows:
+            return "追蹤清單是空的。用法：/watch 2330，或 /plan 2330 直接查一檔"
+        out = [f"💰 {'追蹤清單' if not args else ''}參考價位（依前一日收盤；{'自訂股數' if n else '系統預設股數'}）"]
+        for r in rows.values():
+            cards = self.price_cards(r["code"], r.get("lv"))
+            out += ["", f"{r['name']}({r['code']})" + (f" 收盤 {r['lv']['close']:g}" if r.get("lv") else ""), *([self.card_text(x, n) for x in cards] or ["　資料不足，無法計算"])]
+        return "\n".join(out + ["", "盈虧已扣手續費、稅與滑價。這是依支撐壓力計算的參考價，不是買賣建議。"])
+
+    @staticmethod
+    def levels(d: pd.DataFrame | None) -> dict | None:
+        if d is None or not len(d):
+            return None
+        sw, day = M.levels_of(d), A.day_levels(d.dropna(subset=["raw_close"]))
+        clean = lambda x: x and {k: round(v, 4) for k, v in x.items() if v == v}
+        return {"close": round(sw["close"], 2), "swing": clean(sw), "day": clean(day)} if sw else None
+
+    def day_plan(self, code: str) -> list[dict]:
+        """Reference limit, stop and target per direction this candidate was picked for."""
+        lv, d = self.state["apex"]["list"][code], self.cfg["daytrade"]
+        sides = [1] * ("空方" not in lv["lists"] or len(lv["lists"]) > 1) + [-1] * (lv["short_ok"] and lv["lists"] != ["多方"])
+        return [r for s in sides if (r := A.reference(lv, s, d, self.day_costs()))]
+
+    def day_list_text(self) -> str:
+        codes = self.day_candidates()
+        if not codes:
+            return "🎯 當沖候選清單還沒做出來，系統會自動重試"
+        with self.using("daytrade"):
+            most = self.day_limit() * self.cfg["daytrade"]["max_share"]
+        out = [f"🎯 當沖候選與參考價位（依 {self.state['apex']['asof']} 收盤，共 {len(codes)} 檔）", "每張盈虧已扣手續費、稅與滑價。⚠️ 代表一張停損就超過單筆上限 " + f"{most:,.0f} 元，系統不會買", ""]
+        for c in codes:
+            lv = self.state["apex"]["list"][c]
+            out.append(f"{lv['name']}({c}) 收盤 {lv['close']:g}｜{'、'.join(lv['lists'])}")
+            for r in self.day_plan(c):
+                out.append(f"　{'🔴做多' if r['side'] > 0 else '🟢放空'} 限價 {r['limit']:g}（{r['gap']:+.1%}）停損 {r['stop']:g} 停利 {r['target']:g}\n　　賺 +{r['win']:,}／賠 −{r['loss']:,}　盈虧比 {r['rr']:g}{'　⚠️' if r['loss'] > most else ''}{'　（離收盤遠，不易成交）' if abs(r['gap']) * lv['close'] > lv['atr'] else ''}")
+        return "\n".join(out + ["", "這是開盤前的參考，不是預掛單。實際要等盤中型態成立才進場，並用當時的走勢重算停損與停利。模擬用途，回測扣成本後為虧損。"])
+
+    def prepare_list(self) -> bool:
+        """Evening before a trading day: redo the screens when they failed earlier. True when new lists were made."""
+        if self.lists_ready():
+            return False
+        self.make_plan()
+        self.make_scan()
+        if not self.lists_ready():
+            return False
+        self.make_info()
+        if not self.quiet:
+            self.send_lists()
+        return True
+
+    def lists_ready(self) -> bool:
+        asof = self.state["plan"].get("asof")
+        return bool(asof) and all((self.state.get(k) or {}).get("asof") == asof for k, part in (("apex", "daytrade"), ("multi", "multi")) if self.cfg[part]["enabled"])
+
+    def send_lists(self) -> None:
+        """Prices for every candidate and for the owner's watchlist."""
+        if self.cfg["daytrade"]["enabled"]:
+            self.bot.send(self.day_list_text())
+        if self.cfg["multi"]["enabled"]:
+            self.bot.send(self.multi_text())
+        if n := len(self.state.get("watch_rows", [])):              # a long list would flood the chat
+            self.bot.send(self.plan_text([]) if n <= 12 else f"💰 追蹤清單有 {n} 檔，價位請看 App，或傳 /plan、/plan 代號")
 
     def day_limit(self) -> float:
         """The most the day-trade account may lose today, in NT$: the owner's amount, else a share of the opening equity."""
@@ -974,7 +1178,7 @@ class Engine:
             s = hits.get(c)
             status = ("持有中" if c in b["positions"] else "今日已出場" if b["stopped_out"].get(c) == self.today else "等待開盤資料" if not x else "建立開盤區間" if k < 3 else
                       "已過進場時間" if hm(slot) >= d["last_entry"] else f"型態成立：{A.NAMES[s['id']]}（{s['score']} 分）" if s else "觀察：" + "、".join(lv["lists"]))
-            row = {"code": c, "name": lv["name"], "status": status, "need_pace": 1.5, "short_ok": lv["short_ok"]}
+            row = {"code": c, "name": lv["name"], "status": status, "need_pace": 1.5, "short_ok": lv["short_ok"], "close": lv["close"], "plan": self.day_plan(c)}
             if x:
                 pace = x["v"].sum() / (lv["avg_volume"] * min(1.0, 0.15 + 0.85 * (k + 1) / 54))
                 row |= {"bar": x["t"][-1], "range_high": round(float(x["h"][:3].max()), 2), "range_low": round(float(x["l"][:3].min()), 2), "vwap": round(float(x["vw"][-1]), 2), "pace": round(float(pace), 2)}
@@ -1019,6 +1223,8 @@ class Engine:
     def advice(self) -> str:
         p = self.state["plan"]
         cap = self.cfg["risk"]["exposure"][p["regime"]]
+        with self.using("swing"):
+            eq = self.equity()
         out = [f"大盤{REGIME[p['regime']]}（加權 {p['index']:,.0f}，{p['index_ret']:+.2%}），建議持股上限 {cap:.0%}", "換股時點：每週第一個交易日 09:01–10:30；其他日子只做出場。"]
         if not cap:
             out.append("大盤偏空，建議空手。以下只是轉強觀察名單，現在不買。")
@@ -1026,7 +1232,8 @@ class Engine:
             out.append("沒有股票通過趨勢與流動性條件，建議空手觀望。")
         for x in p["picks"][:self.cfg["risk"]["positions"]]:
             out.append(f"{'⛔' if x['veto'] else '✅' if cap else '👀'} {x['name']}({x['code']}) 分數 {x['score']}｜{x['cluster']}\n   "
-                       + (f"否決：{x['veto']}" if x["veto"] else f"買進上限 {x['limit']:g}｜停損 {x['stop']:g}"))
+                       + (f"否決：{x['veto']}" if x["veto"] else self.card_text(y).strip() if (y := self.fixed_card(x, S.size(eq, eq, x["limit"], self.cfg))) else f"買進上限 {x['limit']:g}｜停損 {x['stop']:g}"))
+        out.append("目標價是盈虧比 2 倍的位置，供參考；這個帳戶依週輪動、季線與停損出場，不會在目標價自動賣。")
         return "\n".join(out)
 
     def stats(self) -> dict:
@@ -1151,6 +1358,12 @@ class Engine:
                         self.bot.send(err)
                 else:
                     self.bot.send(self.day_risk_text() + "\n\n要改請傳 /risk 3000，恢復自動請傳 /risk auto")
+            elif c == "/day":
+                self.bot.send(self.day_list_text())
+            elif c == "/plan":
+                self.bot.send(self.plan_text(args))
+            elif c == "/multi":
+                self.bot.send(self.multi_text())
             elif c == "/advice":
                 self.bot.send("💡 投資建議\n" + self.advice() if self.state["plan"] else "尚無計畫")
             elif c in ("/watch", "/unwatch"):
@@ -1161,7 +1374,7 @@ class Engine:
                 ts = self.both("trades", KIND)[:10]
                 self.bot.send("🧾 最近交易\n" + ("\n".join(f"{t['out'][5:16]} {t['name']} {KIND[t['kind']]} {t['pnl']:+,}（{t['ret']:+.2%}）" for t in ts) or "尚無已平倉交易"))
             else:
-                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/scan 全市場與熱門分類\n/watch 代號… 加入追蹤　/unwatch 代號… 移除　/review AI 覆盤\n/risk 金額 設定當沖單日最多虧多少\n/pause 暫停買進（停損照常）\n/stop 完全停機（不送任何單）\n/flat 全部平倉並暫停\n/resume 恢復")
+                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/scan 全市場與熱門分類\n/watch 代號… 加入追蹤　/unwatch 代號… 移除　/review AI 覆盤\n/day 當沖候選與參考價位\n/multi 長短線候選與價位\n/plan 追蹤清單價位（/plan 2330 500 用 500 股換算）\n/risk 金額 設定當沖單日最多虧多少\n/pause 暫停買進（停損照常）\n/stop 完全停機（不送任何單）\n/flat 全部平倉並暫停\n/resume 恢復")
 
     def session(self, publish, deadline: float) -> str:
         """Run until the close. Returns 'handoff' when the host's time limit is near."""
@@ -1180,9 +1393,10 @@ class Engine:
                 self.plan_error = "今日選股計畫更新失敗"
                 self.log("錯誤", f"⚠️ {self.plan_error}（{type(e).__name__}），今日只執行停損，不買進", True)
             self.bot.send(f"🌅 {day} 盤前計畫\n{self.advice()}\n\n以上為模型輸出，非投資顧問建議。")
-            if not self.plan_error and any((self.state.get(k) or {}).get("asof") != self.state["plan"]["asof"] for k in ("scan", "apex")) and hm(self.clock()) < "08:45":
+            if not self.plan_error and any((self.state.get(k) or {}).get("asof") != self.state["plan"]["asof"] for k in ("scan", "apex", "multi")) and hm(self.clock()) < "08:45":
                 self.make_scan()
                 self.make_info()
+            self.send_lists()
         publish()
         while hm(self.clock()) < "08:59":
             if time.time() > deadline:
@@ -1250,6 +1464,7 @@ class Engine:
         self.bot.send(f"🌙 {day} 盤後報告與次日建議\n{self.advice()}\n\n帳戶\n{self.summary()}\n\n以上為模型輸出，非投資顧問建議。")
         if scanned:
             self.bot.send(self.scan_text())
+            self.send_lists()
         self.write_diary("review", day)
         if datetime.fromisoformat(day).weekday() == 4:
             self.weekly()
@@ -1330,20 +1545,25 @@ class Engine:
                          p["shares"] * self.price(c) * (self.cfg["fees"]["rate"] * self.cfg["fees"]["discount"] + self.cfg["fees"]["tax_swing"])))} for c, p in self.book["positions"].items()]
         with self.using("swing"):
             eq = self.equity()
-        picks = [{**p, "shares": (n := S.size(eq, eq, p["close"], self.cfg)), "amount": round(n * p["close"])} for p in plan.get("picks", [])]
+        picks = [{**p, "shares": (n := S.size(eq, eq, p["close"], self.cfg)), "amount": round(n * p["close"]), "plan": self.fixed_card(p, n)} for p in plan.get("picks", [])]
+        sc, ms = self.state.get("scan") or {}, self.state.get("multi") or {}
+        with self.using("scan"):
+            seq = self.equity()
+        lab = {k: {"account": acc.pop(k), "positions": [p for p in pos if p["kind"] == k], "trades": self.both("trades", (k,))[:200], "fills": self.both("fills", (k,))[:200]} for k in PAPER}
+        watch = [{**{k: v for k, v in r.items() if k != "lv"}, "close": (r.get("lv") or {}).get("close"), "plans": self.price_cards(r["code"], r.get("lv"))} for r in self.state.get("watch_rows", [])]
         need = {*U.CODES, *self.extra_codes()}
         board = {c: q for c, q in self.info.get("emerging", {}).items() if c in need}
         return {
             "chips": {c: {"institutional": x, "margin": self.info.get("margin", {}).get(c), "whale": self.info.get("whale", {}).get(c), "top_buy": [], "top_sell": []} for c, x in self.info.get("chips", {}).items() if c in need},
             "fundamentals": {c: x for c, x in self.info.get("fundamentals", {}).items() if c in need}, "info_at": self.info.get("at"),
-            "daytrade_watch": self.day_watch(), "watchlist": self.state.get("watch_rows", []), "graph": I.graph(self.state.get("watch_rows", [])),
+            "daytrade_watch": self.day_watch(), "watchlist": watch, "graph": I.graph(self.state.get("watch_rows", [])),
             "updated": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "mode": self.mode, "broker": self.broker.label, "feed": self.quotes.status,
-            "paused": self.state["paused"], "stopped": self.state["stopped"], "blocked": self.blocked(), "accounts": acc, "positions": [p for p in pos if p["kind"] != "scan"],
+            "paused": self.state["paused"], "stopped": self.state["stopped"], "blocked": self.blocked(), "accounts": acc, "positions": [p for p in pos if p["kind"] not in PAPER],
             "trades": self.both("trades")[:200], "fills": self.both("fills")[:200], "gate": self.gate(), "diary": self.state["diary"][:60], "ai_usage": self.state.get("ai_usage"),
             "plan": {**{k: v for k, v in plan.items() if k != "rank"}, "picks": picks}, "rank": [{k: v for k, v in r.items() if k not in ("avg_volume", "turnover")} for r in plan.get("rank", [])],
             "quotes": {c: {k: q.get(k) for k in ("name", "price", "prev", "open", "high", "low", "volume", "asks", "bids", "limit_up", "limit_down", "date", "ts", "source")} for c, q in (board | self.q | self.index_quotes()).items()},
             "index_night": (self.index_quotes().get("TXF") or {}).get("night"), "bot": self.state.get("bot_name"), "watch_at": self.state.get("watch_at", {}), "sync": {"at": self.state.get("sync_at"), "error": self.state.get("sync_error")},
-            "scan": {**{k: v for k, v in (self.state.get("scan") or {}).items() if k != "rank"}, "account": acc.pop("scan"), "positions": [p for p in pos if p["kind"] == "scan"],
-                     "trades": self.both("trades", ("scan",))[:200], "fills": self.both("fills", ("scan",))[:200]},
+            "scan": {**{k: v for k, v in sc.items() if k != "rank"}, **lab["scan"], "picks": [{**r, "plan": self.fixed_card(r, S.size(seq, seq, r["limit"], self.cfg))} for r in sc.get("picks", [])]},
+            "multi": {**{k: v for k, v in ms.items() if k != "held"}, **lab["multi"], "picks": [{**r, "plan": self.card({k: r[k] for k in ("limit", "stop", "target", "win", "loss", "rr", "gap")}, r["horizon"])} for r in ms.get("picks", [])]},
             "day_risk": self.day_risk(), "news": self._news, "journal": self.state["journal"][:200], "risk": self.cfg["risk"], "params": self.params,
         }

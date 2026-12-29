@@ -12,7 +12,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-IDS = {"paper": "nexus-swing", "paper_scan": "nexus-scan", "paper_dt": "nexus-daytrade"}     # never rename; new rules need a new id
+IDS = {"paper": "nexus-swing", "paper_scan": "nexus-scan", "paper_dt": "nexus-daytrade", "paper_ms": "nexus-multi"}     # never rename; new rules need a new id
 
 
 def record_id(key: str, rule: int) -> str:

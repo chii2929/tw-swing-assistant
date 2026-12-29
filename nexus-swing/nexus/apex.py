@@ -9,7 +9,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .market import tick
+from .market import ceil_tick, floor_tick, tick
 
 NAMES = {"L01": "開盤區間突破回測", "L02": "多頭回踩", "L03": "假跌破反轉", "L04": "跳空延續", "L05": "開低收復", "L06": "強勢整理再突破",
          "S01": "開高走弱", "S02": "弱勢反彈", "S03": "假突破", "S04": "開盤區間跌破反彈", "S05": "跳空走弱延續", "S06": "弱勢整理再跌破",
@@ -57,6 +57,35 @@ def prescreen(hist: dict[str, pd.DataFrame], sector: dict[str, str], cfg: dict, 
         for c in codes:
             out.setdefault(c, {k: (v if isinstance(v, str) else round(float(v), 4)) for k, v in t.loc[c].items()} | {"lists": []})["lists"].append(name)
     return out
+
+
+def day_levels(d: pd.DataFrame) -> dict | None:
+    """The prices `reference` needs, for any one stock."""
+    h, l, k = (d[x].to_numpy(float)[-21:] for x in ("raw_high", "raw_low", "raw_close"))
+    if len(k) < 21 or not (np.isfinite(k).all() and np.isfinite(h).all() and np.isfinite(l).all()):
+        return None
+    tr = np.maximum(h[1:] - l[1:], np.maximum(abs(h[1:] - k[:-1]), abs(l[1:] - k[:-1])))[-14:].mean()
+    return {n: float(v) for n, v in dict(close=k[-1], prev_high=h[-1], prev_low=l[-1], hi5=h[-5:].max(), lo5=l[-5:].min(), hi20=h[-20:].max(), lo20=l[-20:].min(), atr=tr).items()}
+
+
+def reference(lv: dict, side: int, cfg: dict, cost: dict) -> dict | None:
+    """Pre-open price plan for one lot from daily levels: the worst entry that still leaves the required net reward/risk.
+
+    For the owner to read. Real entries wait for an intraday setup and compute their own stop and target.
+    """
+    c = side * lv["close"]
+    tk = tick(lv["close"])
+    fees = lv["close"] * (2 * cost["fee"] + cost["tax"]) + 2 * cost["slip"] * tk
+    under, over = (("prev_low", "lo5", "lo20"), ("prev_high", "hi5", "hi20")) if side > 0 else (("prev_high", "hi5", "hi20"), ("prev_low", "lo5", "lo20"))
+    stop = max([side * lv[k] for k in under if side * lv[k] < c], default=c - lv["atr"]) - tk
+    cap = side * lv["close"] * (1 + side * 0.095)               # beyond the daily price limit nothing can be reached
+    for goal in sorted({min(cap, x) for x in [*(side * lv[k] for k in over if side * lv[k] > c + tk), c + lv["atr"]]}):
+        e = min((goal + cfg["min_rr"] * stop - (1 + cfg["min_rr"]) * fees) / (1 + cfg["min_rr"]), stop + lv["close"] * cfg["max_stop_pct"], c)
+        limit, st, tg = (floor_tick(e), floor_tick(stop), floor_tick(goal)) if side > 0 else (ceil_tick(-e), ceil_tick(-stop), ceil_tick(-goal))
+        win, loss = side * (tg - limit) - fees, side * (limit - st) + fees
+        if side * (limit - st) >= 2 * tk and win > 0:
+            return {"side": side, "limit": limit, "stop": st, "target": tg, "win": round(win * 1000), "loss": round(loss * 1000), "rr": round(win / loss, 2), "gap": round(limit / lv["close"] - 1, 4)}
+    return None
 
 
 # ---- intraday state (modules 4, 8, 10) ----

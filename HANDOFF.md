@@ -71,7 +71,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 - 引擎改成交易日前一晚 21:00 起待命，08:12 換新機器開工，不再依賴 GitHub 早上的排程。
 - 當沖模擬改用使用者提供的 APEX V2（多空皆可），由 Claude 決定進出場，見 `nexus-swing/APEX.md`；`daytrade_watch.status` 文字與放空部位欄位有變，格式見 `AGENTS.md`。
 - 使用者要求能設定當日停損金額：Telegram `/risk`，以及 App「當沖觀察」頁新卡片。**我直接改了 `app/app.js`（`dayRiskHTML`、`saveDayLoss`）與 `sw.js`（v7）**，因為要和引擎一起上線；之後請以此為準，樣式可自行調整。
-- 下一步：等使用者同意後合併 PR 12，並設定 Claude 金鑰。
+- 下一步：PR 12 已上線。使用者決定暫不接 Claude API，當沖先用固定規則。
 
 ## 給對方的問題
 
@@ -94,6 +94,8 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-30 Claude：新增 APEX 長短線模擬帳戶（`nexus/multi.py`、`APEX-SWING.md`），所有名單與追蹤清單都有價位卡，可自訂股數。介面由我依使用者要求直接加在 `app.js`（`planBlock`、`multiHTML`、「長短線」分頁）與 `style.css` 結尾，`sw.js` v9；Antigravity 可自由調整樣式，欄位見 `AGENTS.md`。修正 Yahoo 半夜漏掉最後收盤價。裁判新代號 `nexus-multi`，嘗試次數 328。
+- 2026-12-29 Claude：當沖候選新增開盤前參考價位（`daytrade_watch[].plan`、Telegram `/day`、App 卡片 `dayPlanHTML`，`sw.js` v8）；交易所網站斷線時自動重試。
 - 2026-12-29 Claude：當沖改用 APEX 規則與 Claude 決策，新增單日停損金額設定（含 App 卡片），待使用者決定上線。
 - 2026-12-26 Claude：新增裁判紀錄匯出（`nexus/judge.py`，見 README「獨立裁判」）。App 不用改，`judge-export/` 由雲端引擎寫入，請勿手動修改。
 - 2026-12-26 Claude：使用者同意後合併 PR 8 上線；為避免重工，沒有待辦時「目前輪到」一律寫「無」。

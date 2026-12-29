@@ -7,7 +7,7 @@ from collections import defaultdict
 import numpy as np
 import pandas as pd
 
-from . import apex as A, strategy as S, universe as U
+from . import multi as M, apex as A, strategy as S, universe as U
 from .market import ceil_tick, fee, floor_tick, tax, tick
 
 
@@ -234,3 +234,63 @@ def apex_test(intraday: dict[str, list[dict]], daily: dict[str, pd.DataFrame], c
     return {"days": len(days), "trades": n, "win_rate": round(len(win) / n, 4) if n else 0, "avg_ret": round(float(np.mean(rets)), 5) if n else 0,
             "t_stat": round(float(np.mean(rets) / (np.std(rets, ddof=1) / np.sqrt(n))), 2) if n > 2 and np.std(rets) else 0,
             "profit_factor": round(sum(win) / -sum(loss), 2) if sum(loss) else None, "log": log[-40:]}
+
+
+def multi_test(p: S.Panel, sector: dict[str, str], cfg: dict, start: int = 260) -> dict:
+    """The APEX swing account on daily bars, price and sector data only: today's fundamentals must not leak into the past."""
+    m, fc, reg = cfg["multi"], cfg["fees"], S.regime(p.index)
+    cost = {"fee": fc["rate"] * fc["discount"], "tax": fc["tax_swing"], "tax_etf": fc["tax_etf"], "slip": cfg["daytrade"]["slippage_ticks"]}
+    f = M.features(p, sector, None, reg)
+    sig, sc = M.setups(f), {h: M.scores(f, h) for h in M.HORIZON}
+    O, H, L, C = (f[k] for k in ("open", "high", "low", "close"))
+    cash, pos, log, curve, used = float(cfg["account"]["multi_cash"]), {}, [], [], []
+    def out(c, px, why, day):
+        nonlocal cash
+        x = pos.pop(c)
+        px -= tick(px) * cost["slip"]
+        net = x["shares"] * px * (1 - cost["fee"] - cost["tax"])
+        cash += net
+        log.append({"code": c, "id": x["id"], "horizon": x["horizon"], "in": x["in"], "out": day, "pnl": net - x["cost"], "ret": net / x["cost"] - 1, "r": (net - x["cost"]) / x["risk"], "held": x["held"], "why": why})
+    for i in range(start, len(C)):
+        day = str(C.index[i].date())
+        for c in list(pos):                                     # sells first, as the live account does
+            x, o, h, l = pos[c], O[c].iloc[i], H[c].iloc[i], L[c].iloc[i]
+            if not l > 0:
+                continue
+            if x["exit"]:
+                out(c, o, x["exit"], day)
+            elif l <= x["stop"]:
+                out(c, min(o, x["stop"]), "停損", day)
+            elif x["horizon"] == "short" and h >= x["target"]:
+                out(c, max(o, x["target"]), "達到目標價", day)
+        eq = cash + sum(x["shares"] * C[c].iloc[:i].ffill().iloc[-1] for c, x in pos.items())
+        cap = m["exposure"][reg.iloc[i - 1]]
+        for r in M.screen(f, m, cost, i - 1, sig, sc)[0]:
+            c = r["code"]
+            o, l = O[c].iloc[i], L[c].iloc[i]
+            if len(pos) >= m["positions"] or c in pos or not l > 0 or l > r["limit"] or o <= r["stop"] or any(g["code"] == c and g["out"] == day for g in log[-9:]):
+                continue
+            if sum(sector.get(y) == sector.get(c) for y in pos) >= m["max_per_cluster"]:
+                continue
+            held = sum(x["shares"] * x["last"] for x in pos.values())
+            risk = sum(max(0, x["last"] - x["stop"]) * x["shares"] for x in pos.values())
+            n = M.size(r, r["horizon"], eq, cash, eq * cap - held, m)
+            if not n or risk + n * r["loss"] > eq * m["max_open_risk"]:
+                continue
+            e = min(o, r["limit"])
+            px = e + tick(e) * cost["slip"]
+            cash -= n * px * (1 + cost["fee"])
+            pos[c] = r | {"shares": n, "entry": px, "initial_stop": r["stop"], "cost": n * px * (1 + cost["fee"]), "risk": n * r["loss"], "held": 0, "in": day, "exit": None, "last": px}
+            if l <= r["stop"]:
+                pos[c]["exit"] = "停損（零股不得當沖，次日出場）"
+        for c, x in pos.items():
+            if C[c].iloc[i] > 0:
+                x["held"] += 1
+                x["last"] = float(C[c].iloc[i])
+                x["exit"] = x["exit"] or M.review(x, {k: float(f[k][c].iloc[i]) for k in ("close", "atr", "ma60", "ma120")}, m)
+        curve.append(cash + sum(x["shares"] * x["last"] for x in pos.values()))
+        used.append(1 - cash / curve[-1])
+    eq = pd.Series(curve, C.index[start:])
+    t = pd.DataFrame(log)
+    by = lambda k: {a: {"n": len(g), "avg_r": round(g["r"].mean(), 3), "avg_ret": round(g["ret"].mean(), 4), "win": round((g["r"] > 0).mean(), 3)} for a, g in t.groupby(k)} if len(t) else {}
+    return metrics(eq, [x["pnl"] for x in log]) | {"avg_r": round(t["r"].mean(), 3) if len(t) else 0, "exposure": round(float(np.mean(used)), 3), "by_setup": by("id"), "by_horizon": by("horizon"), "equity": eq, "log": log}
