@@ -49,6 +49,8 @@ daytrade:
   position_pct: 0.9
   risk_per_trade: 0.02
   volume_pace: 1.5
+  pullback_touch: 0.002       # 突破後要先拉回到開盤區間高點，或均價線上方 0.2% 以內
+  max_above_vwap: 0.007       # 買進時最多高於均價線 0.7%，不追高
   max_gap: 0.04
   max_stop_pct: 0.02
   reward_r: 2.0
@@ -81,4 +83,4 @@ go_live:                      # 模擬轉實盤門檻，全部通過才解鎖
 judge:                        # 獨立裁判：每週五盤後加密匯出，只有裁判能解密
   author: chii2929-nexus
   recipient: age15epyaacz4tavrxxfzfxs7hjgyw56q00spvk5t7gu0x9r6f5w0d8sptnyxh   # 裁判的公鑰，只能加密，可以公開
-  prior_trials: 300           # 開跑前看過績效的組數，取估計上限；之後每次策略檢討自動累加
+  prior_trials: 307           # 開跑前看過績效的組數，取估計上限；之後每次策略檢討自動累加

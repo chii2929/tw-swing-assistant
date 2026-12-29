@@ -87,7 +87,7 @@ def test_daytrade_watch_explains_each_candidate(eng):
     e.bars[c] = first[:2]; assert row()["status"] == "建立開盤區間"
     e.bars[c] = [*first, bar("09:15", 101, 100.5, 10)]; assert row()["status"] == "未突破" and row()["range_high"] == 101
     e.bars[c] = [*first, bar("09:15", 103, 102, 10)]; assert row()["status"] == "突破但量不足"
-    e.bars[c] = [*first, bar("09:15", 103, 102.9, meta["avg_volume"])]; assert row()["status"] == "突破成立"
+    e.bars[c] = [*first, bar("09:15", 103, 102.9, meta["avg_volume"])]; assert row()["status"] == "突破，等待拉回"
     e.clock.set("12:00"); assert row()["status"] == "已過進場時間"
 
 

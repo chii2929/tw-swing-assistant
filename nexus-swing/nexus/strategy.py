@@ -136,37 +136,46 @@ def size(equity: float, cash: float, price: float, cfg: dict) -> int:
     return n if n * price >= 3000 else 0
 
 
-# ---- day trade: opening range breakout, long only ----
+# ---- day trade: opening range breakout, bought on the pullback, long only ----
 
 def orb_state(bars: list[dict], prev_close: float, avg_volume: float, d: dict) -> dict | None:
-    """Where a day-trade candidate stands against the opening-range rule, for display and for `orb_signal`."""
+    """Where a day-trade candidate stands against the rule, for display and for `orb_signal`.
+
+    `broke`: None before the first close above the opening range, then "ok" or why that breakout does not count.
+    `entry_at`: index of the first bar that pulled back to support after a valid breakout and closed up again.
+    """
     n = d["opening_range_min"] // 5
     if not bars or prev_close <= 0 or avg_volume <= 0:
         return None
-    last, vol = bars[-1], sum(b["v"] for b in bars)
-    # Taiwan volume is front-loaded: roughly 25% in the first 20 min, then linear.
-    expected = avg_volume * min(1.0, 0.15 + 0.85 * len(bars) / 54)
-    return {"t": last["t"], "last": last["c"], "range_high": max(b["h"] for b in bars[:n]), "range_low": min(b["l"] for b in bars[:n]), "ready": len(bars) > n,
-            "vwap": sum((b["h"] + b["l"] + b["c"]) / 3 * b["v"] for b in bars) / vol if vol else last["c"], "pace": vol / expected}
+    hi, lo = max(b["h"] for b in bars[:n]), min(b["l"] for b in bars[:n])
+    vol = val = 0.0
+    broke, at, entry_at, low = None, None, None, None
+    for i, b in enumerate(bars):
+        vol += b["v"]
+        val += (b["h"] + b["l"] + b["c"]) / 3 * b["v"]
+        vwap = val / vol if vol else b["c"]
+        # Taiwan volume is front-loaded: roughly 25% in the first 20 min, then linear.
+        pace = vol / (avg_volume * min(1.0, 0.15 + 0.85 * (i + 1) / 54))
+        if i < n:
+            continue
+        if at is None:
+            if b["c"] > hi:
+                at, broke = i, "below_vwap" if b["c"] <= vwap else "low_volume" if pace < d["volume_pace"] else "ok"
+        elif broke == "ok" and entry_at is None:
+            low = b["l"] if low is None else min(low, b["l"])
+            if b["l"] <= max(hi, vwap * (1 + d["pullback_touch"])) and b["c"] > b["o"] and vwap < b["c"] <= vwap * (1 + d["max_above_vwap"]):
+                entry_at = i
+    return {"t": bars[-1]["t"], "last": bars[-1]["c"], "range_high": hi, "range_low": lo, "ready": len(bars) > n, "vwap": vwap, "pace": pace,
+            "broke": broke, "entry_at": entry_at, "pullback_low": low}
 
 
 def orb_signal(bars: list[dict], prev_close: float, avg_volume: float, d: dict) -> dict | None:
     """Evaluate the last completed 5m bar of today's `bars`. avg_volume = 20d mean daily shares."""
-    n = d["opening_range_min"] // 5
     s = orb_state(bars, prev_close, avg_volume, d)
-    if not s or not s["ready"]:
+    if not s or s["entry_at"] != len(bars) - 1 or bars[-1]["t"] > d["last_entry"]:
         return None
-    last = bars[-1]
-    if last["t"] > d["last_entry"]:
+    entry = bars[-1]["c"]
+    if not 0 <= entry / prev_close - 1 <= 0.07 or bars[0]["o"] / prev_close - 1 > d["max_gap"]:
         return None
-    hi, lo, vwap = s["range_high"], s["range_low"], s["vwap"]
-    first_break = last["c"] > hi and all(b["c"] <= hi for b in bars[n:-1])
-    if not (first_break and last["c"] > vwap and s["pace"] >= d["volume_pace"]):
-        return None
-    if not 0 <= last["c"] / prev_close - 1 <= 0.07 or bars[0]["o"] / prev_close - 1 > d["max_gap"]:
-        return None
-    entry = last["c"]
-    stop = max(lo, vwap * 0.997, entry * (1 - d["max_stop_pct"]))
-    if entry - stop < entry * 0.004:
-        stop = entry * 0.996
+    stop = max(min(s["pullback_low"] * 0.999, entry * 0.996), entry * (1 - d["max_stop_pct"]))
     return {"entry": entry, "stop": stop, "target": entry + d["reward_r"] * (entry - stop)}

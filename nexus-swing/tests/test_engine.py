@@ -106,10 +106,11 @@ def test_day_trade_opens_and_is_flat_by_close(eng):
     base = e.quotes.prev[c] = round(meta["close"], 1)
     meta["avg_volume"] = 1e7
     e.clock.set("09:00"); e.quotes.px[c] = base; e.quotes.vol[c] = 1_000_000; e.step()
-    for i, m in enumerate((5, 10, 15, 20)):
+    for m, k in ((5, 1.001), (10, 1.001), (15, 1.001), (20, 1.012), (25, 1.0015), (29, 1.005)):
         e.clock.set(f"09:{m:02d}"); e.quotes.vol[c] += 3_000_000
-        e.quotes.px[c] = round(base * (1.012 if m == 20 else 1.001), 2); e.step()
-    e.clock.set("09:25"); e.step()
+        e.quotes.px[c] = round(base * k, 2); e.step()
+        assert not dt["positions"]                                      # the breakout itself is not bought
+    e.clock.set("09:30"); e.step()
     p = dt["positions"][c]
     assert not e.book["positions"] and p["kind"] == "daytrade" and p["shares"] % 1000 == 0
     e.clock.set("13:15"); e.step()
@@ -153,7 +154,7 @@ def test_failed_live_login_never_falls_back_to_paper_trading(cfg, monkeypatch):
 def test_scheduler_survives_any_delay():
     at = lambda s: datetime.fromisoformat(s).replace(tzinfo=TW)
     ok = {"plan": {"x": 1}, "research": {"x": 1}, "done": {}}
-    assert decide(ok, at("2026-12-24T05:10"))[0] == "session"
+    assert decide(ok, at("2026-12-24T08:12"))[0] == "session"
     assert decide(ok, at("2026-12-24T11:47"))[0] == "session"
     assert decide(ok, at("2026-12-24T14:00"))[0] == "close"
     assert decide(ok, at("2026-12-24T18:00")) == ("report", "2026-12-24")
@@ -167,6 +168,31 @@ def test_scheduler_survives_any_delay():
     wed = ok | {"done": {"2026-12-23": ["report"]}}
     assert decide(wed, at("2026-12-23T19:00")) == ("research", "2026-52-midweek")
     assert decide(wed, at("2026-12-24T02:00")) == ("research", "2026-52-midweek")
+
+
+def test_engine_waits_for_the_open_instead_of_relying_on_the_scheduler():
+    at = lambda s: datetime.fromisoformat(s).replace(tzinfo=TW)
+    s = {"plan": {"x": 1}, "research": {"x": 1}, "holidays": {"2027-01-01": "元旦"},
+         "done": {"2026-12-28": ["session", "close", "report"], "2026-12-31": ["report"], "2027-01-01": ["report"], "2027-01-04": ["report"],
+                  "research": ["2026-53-weekend", "2026-53-midweek"]}}
+    for t in ("2026-12-28T21:05", "2026-12-28T23:50", "2026-12-29T00:56", "2026-12-29T03:57", "2026-12-29T08:11", "2027-01-03T22:00"):
+        assert decide(s, at(t))[0] == "wait", t
+    assert decide(s, at("2026-12-29T08:12"))[0] == "session"
+    for t in ("2026-12-28T20:30", "2026-12-31T22:00", "2027-01-01T03:00", "2027-01-01T22:00"):
+        assert decide(s, at(t))[0] == "idle", t
+    late = s | {"done": {}}
+    assert decide(late, at("2026-12-29T00:56")) == ("report", "2026-12-28")       # unfinished work comes first
+
+
+def test_wait_answers_commands_then_hands_over(eng, monkeypatch):
+    from nexus import __main__ as M
+    monkeypatch.setattr(M.time, "sleep", lambda s: setattr(eng.clock, "t", eng.clock.t + timedelta(minutes=1)))
+    saved, eng.bot.queue = [], ["/pause"]
+    eng.clock.set("07:50")
+    assert M.wait(eng, lambda: saved.append(1), 9e18) == "handoff" and hm(eng.clock()) == "08:12"
+    assert eng.state["paused"] and 1 <= len(saved) <= 2 and not eng.book["positions"]
+    eng.clock.set("22:00")
+    assert M.wait(eng, lambda: None, 0) == "handoff" and hm(eng.clock()) == "22:00"
 
 
 def test_stop_sends_no_orders_until_resume(eng):

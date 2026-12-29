@@ -12,18 +12,23 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-IDS = {"paper": "nexus-swing", "paper_scan": "nexus-scan", "paper_dt": "nexus-daytrade"}      # never rename; new rules need a new id
+IDS = {"paper": "nexus-swing", "paper_scan": "nexus-scan", "paper_dt": "nexus-daytrade-2",
+       "paper_dt_v1": "nexus-daytrade"}     # never rename; new rules need a new id
+RULES = {"paper_dt": 2}     # rule version of an account; a higher number closes its record and opens the next one
 
 
 def ledger(state: dict, key: str, book: dict, day: str) -> dict | None:
     """The account's permanent record. It can only start from an untouched, all-cash account."""
-    if key not in IDS:
+    if key not in IDS or key.endswith("_v1"):
         return None
-    all_ = state.setdefault("judge", {}).setdefault("books", {})
+    all_, rule = state.setdefault("judge", {}).setdefault("books", {}), RULES.get(key, 1)
+    if key in all_ and all_[key].get("rule", 1) < rule and not book["positions"]:       # same account, new record from today's cash
+        all_[f"{key}_v{all_[key].get('rule', 1)}"] = all_[key]
+        all_[key] = {"start": day, "initial": round(book["cash"], 2), "trades": [], "nav": [], "rule": rule}
     if key not in all_:
         if book["positions"] or book["fills"] or book["cash"] != book["initial"]:
             return None
-        all_[key] = {"start": day, "initial": book["initial"], "trades": [], "nav": []}
+        all_[key] = {"start": day, "initial": book["initial"], "trades": [], "nav": [], "rule": rule}
     return all_[key]
 
 

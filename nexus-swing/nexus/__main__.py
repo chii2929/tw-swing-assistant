@@ -1,6 +1,7 @@
 """CLI: python -m nexus [auto|decide|serve|plan|report|research|status|test-telegram]"""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -12,7 +13,8 @@ from .config import data_dir, load
 from .market import hm, now
 
 MAX_RUN = float(os.getenv("MAX_RUN_SECONDS", 5.4 * 3600))   # GitHub kills jobs at 6h
-SESSION_FROM, SESSION_TO, REPORT_FROM = "05:00", "13:32", "16:30"
+# A run that starts at 08:12 lasts until the close, so the session needs no handover while the market is open.
+SESSION_FROM, SESSION_TO, REPORT_FROM, WAIT_FROM = "08:12", "13:32", "16:30", "21:00"
 
 
 def decide(state: dict, t: datetime) -> tuple[str, str]:
@@ -33,7 +35,24 @@ def decide(state: dict, t: datetime) -> tuple[str, str]:
     week = f"{rd:%G-%V}-{slot or 'first'}"
     if (slot or not state.get("research")) and week not in state.get("done", {}).get("research", []):
         return "research", week
-    return ("bootstrap", day) if not state.get("plan") else ("idle", day)
+    if not state.get("plan"):
+        return "bootstrap", day
+    # GitHub may skip every tick for 7 hours (2026-12-29: no session at all), so stay up from the evening before a trading day
+    nxt = t if clock < SESSION_FROM else t + timedelta(days=1)
+    if (clock < SESSION_FROM or clock >= WAIT_FROM) and nxt.weekday() < 5 and f"{nxt:%Y-%m-%d}" not in state.get("holidays", {}) and not done(f"{nxt:%Y-%m-%d}", "session"):
+        return "wait", day
+    return "idle", day
+
+
+def wait(e, publish, deadline: float) -> str:
+    """Answer Telegram until the session is due, then let a fresh runner (with the latest code) take over."""
+    while not SESSION_FROM <= hm(e.clock()) < WAIT_FROM and time.time() < deadline:
+        before = json.dumps(e.state, sort_keys=True, default=str)
+        e.commands()
+        if json.dumps(e.state, sort_keys=True, default=str) != before:
+            publish()
+        time.sleep(30)
+    return "handoff"
 
 
 def git_publish() -> None:
@@ -51,7 +70,8 @@ def git_publish() -> None:
         print("[發布失敗]", r.stderr.strip()[-300:], flush=True)
 
 
-def run_phase(phase: str, day: str) -> str:
+def run_phase(phase: str, day: str, deadline: float | None = None) -> str:
+    deadline = deadline or time.time() + MAX_RUN
     from .engine import Engine
     e = Engine(load())
 
@@ -68,7 +88,7 @@ def run_phase(phase: str, day: str) -> str:
         if e.broker_error:
             e.log("錯誤", f"🛑 {e.broker_error}，本次不會開新倉", True)
         if phase == "session":
-            result = e.session(publish, time.time() + MAX_RUN)
+            result = e.session(publish, deadline)
         elif phase == "close":
             e.close()
         elif phase == "report":
@@ -85,6 +105,8 @@ def run_phase(phase: str, day: str) -> str:
         elif phase == "status":
             e.poll()
             print("ok" if store.on_public_host() else e.summary())
+        elif phase == "wait":
+            result = wait(e, publish, deadline)
         elif phase == "idle":
             pass                    # still answers Telegram commands below
         elif phase == "test-telegram":
@@ -116,9 +138,10 @@ def main() -> int:
         if cmd == "decide":
             print(decide(state, now())[0])
             return 0
+        deadline = time.time() + MAX_RUN    # shared by all phases of this run
         for _ in range(4):          # catch up on everything that is due, not just one phase per tick
             phase, day = decide(state, now())
-            result = run_phase(phase, day)
+            result = run_phase(phase, day, deadline)
             print(f"phase={phase} result={result}")
             if phase == "idle" or result != "done":
                 break

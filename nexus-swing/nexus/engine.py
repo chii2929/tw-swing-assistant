@@ -694,7 +694,7 @@ class Engine:
             lots = int(min(self.equity() * d["position_pct"], b["cash"] * 0.99) // (q["price"] * 1000))
             risk_lots = int(self.equity() * d["risk_per_trade"] // max(1e-9, (sig["entry"] - sig["stop"]) * 1000))
             n = min(lots, risk_lots)
-            if n and self.buy(c, "daytrade", floor_tick(sig["stop"]), floor_tick(sig["entry"] * 1.005), "開盤區間帶量突破且站上均價線", meta[c]["atr"], n * 1000, sig["target"]):
+            if n and self.buy(c, "daytrade", floor_tick(sig["stop"]), floor_tick(sig["entry"] * 1.005), "帶量突破後拉回均價線附近，止跌回升", meta[c]["atr"], n * 1000, sig["target"]):
                 b["day"]["dt"] += 1
                 return
 
@@ -711,8 +711,9 @@ class Engine:
             done = [x for x in self.bars.get(c, []) if x["d"] == self.today and x["t"] < cur]
             s = S.orb_state(done, q["prev"], meta[c]["avg_volume"], d) if q else None
             status = ("持有中" if c in b["positions"] else "今日已停損" if b["stopped_out"].get(c) == self.today else "等待開盤資料" if not s else
-                      "建立開盤區間" if not s["ready"] else "已過進場時間" if now > d["last_entry"] else "未突破" if s["last"] <= s["range_high"] else
-                      "突破但低於均價線" if s["last"] <= s["vwap"] else "突破但量不足" if s["pace"] < d["volume_pace"] else "突破成立")
+                      "建立開盤區間" if not s["ready"] else "已過進場時間" if now > d["last_entry"] else "未突破" if not s["broke"] else
+                      "突破但低於均價線" if s["broke"] == "below_vwap" else "突破但量不足" if s["broke"] == "low_volume" else
+                      "突破，等待拉回" if s["entry_at"] is None else "突破成立，已拉回")
             rows.append({"code": c, "name": meta[c]["name"], "status": status, "need_pace": d["volume_pace"],
                          **({k: round(s[k], 2) for k in ("range_high", "range_low", "vwap", "pace")} | {"bar": s["t"]} if s else {})})
         return rows
