@@ -9,7 +9,7 @@ const px = (v) => (v == null || !Number.isFinite(+v) ? "—" : (+v).toLocaleStri
 const sg = (v) => (v > 0 ? "+" : "") + n0(v);
 const pct = (v, d = 2) => (v == null || !Number.isFinite(+v) ? "—" : (v > 0 ? "+" : "") + ((v || 0) * 100).toFixed(d) + "%");
 const cls = (v) => (v > 0 ? "up" : v < 0 ? "down" : "");
-const KIND = { swing: "波段", daytrade: "當沖", scan: "全市場" }, REG = { bull: "多頭", neutral: "震盪", bear: "空頭" };
+const KIND = { swing: "波段", daytrade: "當沖", scan: "全市場", multi: "長短線" }, REG = { bull: "多頭", neutral: "震盪", bear: "空頭" };
 const FACT = { technical: "技術", strength: "強弱", network: "關聯", flow: "量能", stability: "穩定" };
 const NAMES = Object.assign({ "0050": "元大台灣50", t00: "加權指數", TWII: "加權指數", TXF: "台指期近月" }, NET.anchors, ...Object.values(NET.clusters));
 const CLUSTER_OF = Object.fromEntries(Object.entries(NET.clusters).flatMap(([g, m]) => Object.keys(m).map((c) => [c, g])));
@@ -114,7 +114,8 @@ function mergeSyncObj(a, b, patchSettings = null) {
 async function initSyncState() {
   if (syncLoaded || !key) return;
   syncLoaded = true;
-  const [tok, loc] = await Promise.all([idbGetEnc("gh_tok"), idbGetEnc("sync_local")]);
+  const [tok, loc, sh] = await Promise.all([idbGetEnc("gh_tok"), idbGetEnc("sync_local"), idbGetEnc("plan_shares")]);
+  if (sh && typeof sh === "object") myShares = sh;
   if (tok && typeof tok === "object" && tok.token && tok.login === GH_OWNER) ghTok = tok;
   if (loc && typeof loc === "object" && loc.kind === SYNC_KIND) {
     syncLocal = { kind: SYNC_KIND, v: 1, at: Number(loc.at) || 0, settings_at: Number(loc.settings_at) || 0, watch: loc.watch || {}, settings: loc.settings || {} };
@@ -146,7 +147,7 @@ async function syncGist(patch = null) {
   if (syncBusy) { syncAgain = true; return { ok: false, busy: true }; }      // the running sync goes round once more
   syncBusy = true; syncDirty = false;
   syncStatus = { ...syncStatus, error: "", msg: "同步中…" };
-  if (tab === "more" && seg.more === "set" && !["wk", "gh-pat", "dl"].includes(document.activeElement?.id)) render();
+  if (tab === "more" && seg.more === "set" && !(document.activeElement?.dataset?.shares || ["wk", "gh-pat", "dl"].includes(document.activeElement?.id))) render();
   const headers = { Authorization: `Bearer ${ghTok.token}`, Accept: "application/vnd.github+json" };
   try {
     const lr = await fetch(`${GH_API}/gists?per_page=100`, { cache: "no-store", headers });
@@ -189,7 +190,7 @@ async function syncGist(patch = null) {
   } catch (err) {
     syncDirty = true;                                  // the 90 s refresh tries again
     syncStatus = { ...syncStatus, error: err?.message || "同步失敗", msg: "" };
-    if (tab === "more" && seg.more === "set" && !["wk", "gh-pat", "dl"].includes(document.activeElement?.id)) render();
+    if (tab === "more" && seg.more === "set" && !(document.activeElement?.dataset?.shares || ["wk", "gh-pat", "dl"].includes(document.activeElement?.id))) render();
     return { ok: false, error: syncStatus.error };
   } finally {
     syncBusy = false;
@@ -582,20 +583,50 @@ function dayRiskHTML() {
   </section>`;
 }
 
-function dayPlanHTML() {
-  const rows = (D?.daytrade_watch || []).flatMap((x) => (x.plan || []).map((r) => [x, r]));
-  if (!rows.length) return "";
+// Price plans: limit, stop, target, and the money at stake for the owner's own share count (blank = the system's).
+const PLAN_KIND = { day: "當沖", short: "短線", medium: "中線", long: "長線" };
+let myShares = {};
+const planMoney = (code, r) => {
+  const n = myShares[code] || r.shares;
+  return n ? `<b>${n0(n)} 股</b> · 約 ${n0(n * r.limit)} 元<br><span class="up">賺 +${n0(r.win * n)}</span> <span class="down">賠 −${n0(r.loss * n)}</span>${r.kind === "day" && n % 1000 ? `<br><span class="warn">當沖只能買賣整張</span>` : ""}` : "資金太小，系統不會買";
+};
+function planCardsHTML(title, sub, stocks, note) {
+  const l = stocks.filter((x) => x.plans?.length);
+  if (!l.length) return "";
   return `<section class="card flush">
-    <div class="card-h"><h2>參考價位（一張）</h2><span class="sub">依前一日收盤</span></div>
-    ${table(["股票", "限價", "停損 / 停利", "賺 / 賠"], rows.map(([x, r]) => [
-      x.code,
-      stockCell(x.code, x.name, `${r.side > 0 ? "做多" : "放空"} · 收盤 ${px(x.close)}`),
-      two(px(r.limit), pct(r.gap, 1)),
-      two(px(r.stop), "停利 " + px(r.target)),
-      two(`<span class="up">+${n0(r.win)}</span>`, `−${n0(r.loss)} · ${r.rr} 倍`),
-    ]))}
-    <p class="dim" style="padding:0 16px 14px;margin:8px 0 0">盈虧已扣手續費、稅與滑價。這是參考，不是預掛單；實際等盤中型態成立才進場，停損停利會重算。</p>
+    <div class="card-h"><h2>${title}</h2><span class="sub">${esc(sub)}</span></div>
+    ${l.map((x) => `<div class="plan">
+      <div class="plan-h"><button class="plan-n" data-code="${esc(x.code)}"><b>${esc(x.name || stockName(x.code))}</b><small>${esc(x.code)}${x.close ? " · 收盤 " + px(x.close) : ""}${x.why ? " · " + esc(x.why) : ""}</small></button>
+        <input type="number" inputmode="numeric" min="1" max="10000000" step="1" data-shares="${esc(x.code)}" value="${myShares[x.code] || ""}" placeholder="系統股數" aria-label="${esc(x.name || x.code)} 自訂股數"></div>
+      ${x.veto ? `<p class="warn">${esc(x.veto)}，不買</p>` : ""}
+      ${x.plans.map((r, i) => `<div class="plan-r"><div class="plan-k">${r.kind ? PLAN_KIND[r.kind] + (r.kind === "day" ? (r.side > 0 ? "做多" : "放空") : "") : "計畫"}<small>${r.rr} 倍${r.over && !myShares[x.code] ? "<br>超過單筆上限" : ""}</small></div>
+        <dl><div><dt>限價</dt><dd>${px(r.limit)}</dd></div><div><dt>停損</dt><dd>${px(r.stop)}</dd></div><div><dt>目標</dt><dd>${px(r.target)}</dd></div></dl>
+        <p data-money="${esc(x.code)}:${i}">${planMoney(x.code, r)}</p></div>`).join("")}
+    </div>`).join("")}
+    <p class="dim plan-f">右上角可填自己的股數，清空就用系統股數。盈虧已扣手續費、稅與滑價。${note}</p>
   </section>`;
+}
+const planSource = {};
+function planBlock(id, title, sub, stocks, note = "") { for (const x of stocks) planSource[x.code + "@" + id] = x; return planCardsHTML(title, sub, stocks, note).replaceAll('data-money="', `data-money="${id}|`); }
+function repriceShares(code) {
+  document.querySelectorAll("[data-money]").forEach((el) => {
+    const [id, rest] = el.dataset.money.split("|"), [c, i] = rest.split(":");
+    if (c === code) el.innerHTML = planMoney(c, planSource[c + "@" + id].plans[i]);
+  });
+}
+
+function dayPlanHTML() {
+  const l = (D?.daytrade_watch || []).map((x) => ({ ...x, plans: (x.plan || []).map((r) => (r.kind ? r : { ...r, kind: "day", win: r.win / 1000, loss: r.loss / 1000, shares: 1000 })) }));
+  return planBlock("day", "當沖候選參考價位", "依前一日收盤", l, "這是參考，不是預掛單；實際等盤中型態成立才進場，停損停利會重算。");
+}
+
+function multiHTML() {
+  const m = D.multi;
+  if (!m?.asof) return "";
+  const l = (m.picks || []).map((x) => ({ ...x, plans: x.plan ? [x.plan] : [] }));
+  return `<section class="card"><p class="lead">APEX 長短線模擬</p><p class="dim" style="margin-bottom:0">短線 2–10 天、中線 2–12 週、長線 3 個月以上。只做多，隔天股價到限價才買。近四年回測輸給 0050，僅供觀察。</p></section>`
+    + (planBlock("multi", "明日候選與價位", `依 ${m.asof} 收盤`, l, "移動停利啟動後，中長線可能超過目標價才賣。") || `<section class="card">${empty("今天沒有股票通過條件，保留現金。")}</section>`)
+    + (m.shorts?.length ? `<section class="card flush"><div class="card-h"><h2>空方觀察</h2><span class="sub">只提醒，不放空</span></div>${table(["股票", "型態", "空方評分"], m.shorts.map((x) => [x.code, stockCell(x.code, x.name, x.code), esc(x.why), Math.round(x.score)]))}</section>` : "");
 }
 
 async function saveDayLoss(raw) {
@@ -706,7 +737,8 @@ const V = {
   home() {
     const k = seg.home;
     const mkt = marketBarHTML();
-    const headTabs = tabs({ swing: "波段帳戶", daytrade: "當沖觀察", scan: "全市場觀察" });
+    const headTabs = tabs({ swing: "波段帳戶", daytrade: "當沖觀察", scan: "全市場觀察", multi: "長短線" });
+    if (k === "multi") return mkt + headTabs + (D.multi?.account ? multiHTML() + accountCard("長短線帳戶（模擬）", D.multi.account, D.multi.positions || [], "", "永遠模擬") : `<section class="card">${empty("長短線帳戶尚未啟用，引擎更新後會自動出現。")}</section>`);
     if (k === "scan") {
       const sc = D.scan;
       if (!sc?.account) {
@@ -753,7 +785,7 @@ const V = {
         <section class="card flush">
           <div class="card-h"><h2>本週選股建議</h2><span class="sub">最多 ${D.risk.positions} 檔</span></div>
           ${l.length ? table(["股票", "買進上限 / 停損", "股數", "約需金額"], l.map((x) => [x.code, stockCell(x.code, x.name, `${x.code} · ${CLUSTER_OF[x.code] || ""}`), two(px(x.limit), "停損 " + px(x.stop)), x.veto ? "不買" : wait ? "—" : n0(x.shares) + " 股", x.veto ? `<small class="wraps warn">${esc(x.veto)}</small>` : wait ? "—" : two(n0(x.amount), "評分 " + Math.round(x.score))])) : empty("目前沒有股票通過篩選條件。")}
-        </section>`;
+        </section>${planBlock("adv", "價位與盈虧", "依前一日收盤", l.filter((x) => !x.veto).map((x) => ({ ...x, plans: x.plan ? [x.plan] : [] })), "目標是盈虧比 2 倍的位置；這個帳戶依輪動、季線與停損出場，不會在目標價自動賣。")}`;
       },
       watch() {
         const wl = effectiveWatchlist();
@@ -783,7 +815,7 @@ const V = {
               x.score != null ? `<b>${Math.round(x.score)}</b>` : `<span class="dim">—</span>`,
             ];
           }))}
-        </section>`;
+        </section>${planBlock("watch", "追蹤清單價位", "依前一日收盤", wl, "依支撐壓力計算的參考價，不是買賣建議，也不會自動下單。")}`;
       },
       scan() {
         const sc = D.scan;
@@ -805,7 +837,7 @@ const V = {
           ${sc?.picks?.length ? `<section class="card flush">
             <div class="card-h"><h2>全市場入選標的</h2><span class="sub">${esc(sc.asof || "")} · 共評分 ${sc.scored || rows.length} 檔</span></div>
             ${table(["股票", "分類", "20日報酬", "評分 / 買進上限"], sc.picks.map((x) => [x.code, stockCell(x.code, x.name, x.code), `<span class="pill tag">${esc((x.cats && x.cats[0]) || x.cluster || x.group || "")}</span>`, pill(x.ret20, pct(x.ret20, 1)), two(`<b>${Math.round(x.score)}</b>`, x.veto ? esc(x.veto) : "上限 " + px(x.limit), x.veto ? "warn" : "")]))}
-          </section>` : ""}
+          </section>${planBlock("scan", "入選股價位與盈虧", sc.asof || "", sc.picks.filter((x) => !x.veto).slice(0, 8).map((x) => ({ ...x, plans: x.plan ? [x.plan] : [] })), "目標是盈虧比 2 倍的位置；這個帳戶每月換股，不會在目標價自動賣。")}` : ""}
           <section class="card">
             <div class="hero-label"><h3>全市場篩選</h3><span class="dim">${SCAN ? `${filtered.length} / ${rows.length} 檔` : "讀取完整清單中…"}</span></div>
             <div style="margin:10px 0 8px"><input id="scan-q" type="search" placeholder="搜尋代號或股名（如 2330、資安、台積電）" value="${esc(scanQuery)}"></div>
@@ -903,7 +935,7 @@ const V = {
               <p id="gh-msg" class="sync-msg">${engSync?.error ? esc(engSync.error) : ""}</p>
             </section>`;
         return `<section class="card"><h2>系統狀態</h2>${list([["交易模式", esc(D.broker)], ["報價來源", esc(D.feed)], ["星系圖節點", `${Object.keys(g.clusters).length} 類 · ${Object.keys(g.clusterOf).length} 檔`], ["全市場掃描", D.scan?.asof ? `${esc(D.scan.asof)}（${D.scan.scored || 0} 檔）` : "尚未啟用"], ["AI 今日呼叫", (u?.calls || 0) + " 次"], ["AI 累計 Token", n0(u?.tokens_total)]])}</section>
-        <section class="card"><h2>Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/day", "當沖候選與參考價位"], ["/risk 3000", "當沖單日最多虧多少"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>
+        <section class="card"><h2>Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/day", "當沖候選與參考價位"], ["/multi", "長短線候選與價位"], ["/plan 2330 500", "用自己的股數換算價位"], ["/risk 3000", "當沖單日最多虧多少"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>
         ${ghCard}
         <section class="card">
           <h3>Cloudflare Worker 網址（選用）</h3>
@@ -1090,11 +1122,11 @@ function syncDaytradePolling() {
 }
 
 function render() {
-  if ($("#pw") || ["wk", "gh-pat", "dl"].includes(document.activeElement?.id)) return;
+  if ($("#pw") || (document.activeElement?.dataset?.shares || ["wk", "gh-pat", "dl"].includes(document.activeElement?.id))) return;
   $("#nav").innerHTML = Object.entries(NAV).map(([k, [t, i]]) => `<button data-tab="${k}" ${k === tab ? 'aria-current="page"' : ""}>${i}${t}</button>`).join("");
   $("#title").textContent = NAV[tab][0];
   if (!D) { $("#main").innerHTML = `<section class="card">${empty("正在讀取資料。若系統剛啟用，第一次執行完成後會自動出現。")}</section>`; return; }
-  const isSim = D.mode !== "live" || (tab === "home" && seg.home === "scan");
+  const isSim = D.mode !== "live" || (tab === "home" && ["scan", "multi"].includes(seg.home));
   $("#sim-badge").hidden = !isSim;
   const stEl = $("#state");
   stEl.textContent = `${offline ? "離線" : D.stopped ? "已停機" : D.paused ? "暫停買進" : D.broker} · ${D.updated.slice(5, 16)}`;
@@ -1104,7 +1136,7 @@ function render() {
   charts.forEach((c) => c.remove()); charts = [];
   $("#main").innerHTML = V[tab]();
   if ($("#eq")) {
-    const a = seg.home === "scan" ? D.scan?.account : D.accounts[seg.home];
+    const a = ["scan", "multi"].includes(seg.home) ? D[seg.home]?.account : D.accounts[seg.home];
     const b0 = a?.curve?.find((e) => e.bench)?.bench;
     if (a?.curve?.length > 1 && b0) {
       lines($("#eq"), a.curve.map((e) => e.date), [a.curve.map((e) => e.equity / a.initial), a.curve.map((e) => e.bench / b0)]);
@@ -1743,7 +1775,7 @@ document.addEventListener("click", async (e) => {
   else if (t.id === "dl-auto") { await saveDayLoss(null); }
   else if (t.id === "wk-save") { await saveWorkerUrl($("#wk")?.value); }
   else if (t.id === "forget") {
-    await Promise.all([idbDel("key"), idbDel("gh_tok"), idbDel("sync_local")]);
+    await Promise.all([idbDel("key"), idbDel("gh_tok"), idbDel("sync_local"), idbDel("plan_shares")]);
     await self.caches?.delete("nexus-app-data");
     location.reload();
   }
@@ -1751,6 +1783,14 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("input", (e) => {
+  if (e.target.dataset?.shares) {
+    const c = e.target.dataset.shares, n = Math.floor(Number(e.target.value));
+    if (n > 0 && n <= 1e7) myShares[c] = n; else delete myShares[c];
+    document.querySelectorAll(`[data-shares="${CSS.escape(c)}"]`).forEach((x) => { if (x !== e.target) x.value = e.target.value; });
+    repriceShares(c);
+    idbPutEnc("plan_shares", myShares).catch(() => {});
+    return;
+  }
   if (e.target.id === "market-q") {
     marketQuery = e.target.value;
     if (marketQuery.trim()) ensureNames();

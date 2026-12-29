@@ -89,3 +89,13 @@ def test_time_exit_is_still_sent_on_a_late_price(eng, monkeypatch):  # noqa: F81
     with e.using("daytrade"):
         e.manage_exits("13:16")
     assert asked == ["收盤前平倉"]
+
+
+def test_blank_last_close_is_filled_from_the_same_reply():
+    t = [1798419600, 1798506000]            # 2026-12-28 and 12-29, 09:00 Taiwan
+    res = {"meta": {"gmtoffset": 28800, "regularMarketTime": 1798522205, "regularMarketPrice": 2140.0, "regularMarketDayHigh": 2155.0, "regularMarketDayLow": 2125.0, "regularMarketVolume": 9}, "timestamp": t,
+           "indicators": {"quote": [{"open": [2100.0, 2150.0], "high": [2130.0, None], "low": [2090.0, None], "close": [2120.0, None], "volume": [5, 9]}], "adjclose": [{"adjclose": [2120.0, None]}]}}
+    d = feeds.daily_frame(res)
+    assert str(d.index[-1].date()) == "2026-12-29" and d["raw_close"].iloc[-1] == d["close"].iloc[-1] == 2140 and d["high"].iloc[-1] == 2155
+    res["meta"]["regularMarketTime"] = t[0] + 9000
+    assert len(feeds.daily_frame(res)) == 1            # a price from another day is not used

@@ -363,13 +363,14 @@ def test_waiting_engine_retries_a_failed_list(eng, monkeypatch):  # noqa: F811
     e, good, tries = eng, eng.state["apex"], []
     e.state["apex"] = None
     monkeypatch.setattr(e, "make_plan", lambda: None)
-    monkeypatch.setattr(e, "make_scan", lambda: tries.append(1) or len(tries) > 1 and e.state.update(apex=good))
+    monkeypatch.setattr(e, "make_scan", lambda: tries.append(1) or len(tries) > 1 and e.state.update(apex=good, multi={"asof": good["asof"], "picks": [], "shorts": [], "held": {}}))
+    monkeypatch.setattr(e, "make_info", lambda: None)
     now = [0.0]
     monkeypatch.setattr(M.time, "time", lambda: 1e6 + now[0])
     monkeypatch.setattr(M.time, "sleep", lambda s: now.__setitem__(0, now[0] + 300))
     e.clock.set("23:00")
     M.wait(e, lambda: None, 1e6 + 6000)
-    assert len(tries) == 2 and sum("參考價位" in t for t in e.bot.sent) == 1
+    assert len(tries) == 2 and sum("當沖候選與參考價位" in t for t in e.bot.sent) == 1 and any("長短線候選" in t for t in e.bot.sent)
 
 
 def test_exchange_sites_are_asked_again(monkeypatch):

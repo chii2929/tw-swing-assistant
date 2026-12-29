@@ -705,3 +705,18 @@ button.mkt-tile:hover{border-color:rgba(30,58,95,.25);background:rgba(30,58,95,.
 .sync-msg{font-size:12.5px;color:var(--dim);margin-top:8px}
 .sync-msg.warn{color:var(--up)}
 
+
+/* price plans */
+.plan{padding:12px 16px;border-top:1px solid var(--line)}
+.plan-h{display:flex;align-items:center;gap:10px;justify-content:space-between}
+.plan-n{all:unset;cursor:pointer;min-width:0;flex:1}
+.plan-n small,.plan-k small{display:block;color:var(--dim);font-size:12px;font-weight:400}
+.plan-h input{width:112px;flex:none;padding:8px 10px;text-align:right}
+.plan-r{display:grid;grid-template-columns:72px 1fr;gap:2px 10px;margin-top:10px}
+.plan-k{font-weight:600;font-size:13.5px;grid-row:span 2}
+.plan-r dl{display:grid;grid-template-columns:repeat(3,1fr);margin:0}
+.plan-r dl div{display:block;padding:0;border:0}
+.plan-r dt{font-size:12px;color:var(--dim)}
+.plan-r dd{margin:0;text-align:left;font-variant-numeric:tabular-nums}
+.plan-r p{margin:2px 0 0;font-size:13px;font-variant-numeric:tabular-nums}
+.plan-f{padding:4px 16px 14px;margin:0}

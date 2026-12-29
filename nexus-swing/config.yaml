@@ -2,6 +2,7 @@
 account:
   initial_cash: 100000        # 波段帳戶本金 (NT$)
   scan_cash: 100000           # 全市場觀察帳戶本金
+  multi_cash: 100000          # APEX 長短線帳戶本金
   daytrade_cash: 100000       # 當沖帳戶本金，與波段完全分開計算績效
 
 fees:
@@ -73,6 +74,26 @@ daytrade:
   min_user_loss: 500
   max_user_loss: 0.10         # 使用者可設定的最高金額（本金比例）
 
+multi:
+  # APEX Swing V1 長短線模擬帳戶（說明與偏離之處見 APEX-SWING.md），永遠是模擬，只做多
+  enabled: true
+  min_price: 10
+  min_turnover: 50000000      # 20 日平均成交金額
+  min_score: 70               # 原規格 B 級以上
+  min_known: 0.6              # 能評的配分不到 60% 就不交易
+  min_rr: 2.0                 # 扣掉成本後的盈虧比
+  watch_size: 16
+  order: [medium, long, short]   # 資金優先順序：短線放最後，因為回測單獨做短線是虧的
+  positions: 8
+  max_per_cluster: 2
+  max_weight: 0.20            # 單一股票
+  max_open_risk: 0.05         # 所有持倉同時停損的合計
+  exposure: {bull: 1.0, neutral: 0.7, bear: 0.4}
+  # stop_atr 停損距離範圍、goal_atr 沒有壓力時的目標、reach_atr 限價最多低於收盤多少、trail_atr 移動停利（皆為 ATR 倍數）
+  short: {risk: 0.005, stop_atr: [1.0, 2.0], goal_atr: 4.5, reach_atr: 0.5, trail_atr: 2.0, max_days: 10}
+  medium: {risk: 0.0075, stop_atr: [2.0, 3.5], goal_atr: 9, reach_atr: 1.0, trail_atr: 3.0, max_days: 60}
+  long: {risk: 0.01, stop_atr: [3.5, 6.0], goal_atr: 16, reach_atr: 1.5, trail_atr: 5.0, max_days: 245}
+
 claude:
   # 當沖模擬帳戶的決策者。需要 Secret ANTHROPIC_API_KEY 與 Variable CLAUDE_MODEL；沒有就用固定規則
   enabled: true
@@ -110,4 +131,4 @@ go_live:                      # 模擬轉實盤門檻，全部通過才解鎖
 judge:                        # 獨立裁判：每週五盤後加密匯出，只有裁判能解密
   author: chii2929-nexus
   recipient: age15epyaacz4tavrxxfzfxs7hjgyw56q00spvk5t7gu0x9r6f5w0d8sptnyxh   # 裁判的公鑰，只能加密，可以公開
-  prior_trials: 321           # 開跑前看過績效的組數，取估計上限；之後每次策略檢討自動累加
+  prior_trials: 328           # 開跑前看過績效的組數，取估計上限；之後每次策略檢討自動累加

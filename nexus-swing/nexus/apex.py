@@ -59,6 +59,15 @@ def prescreen(hist: dict[str, pd.DataFrame], sector: dict[str, str], cfg: dict, 
     return out
 
 
+def day_levels(d: pd.DataFrame) -> dict | None:
+    """The prices `reference` needs, for any one stock."""
+    h, l, k = (d[x].to_numpy(float)[-21:] for x in ("raw_high", "raw_low", "raw_close"))
+    if len(k) < 21 or not (np.isfinite(k).all() and np.isfinite(h).all() and np.isfinite(l).all()):
+        return None
+    tr = np.maximum(h[1:] - l[1:], np.maximum(abs(h[1:] - k[:-1]), abs(l[1:] - k[:-1])))[-14:].mean()
+    return {n: float(v) for n, v in dict(close=k[-1], prev_high=h[-1], prev_low=l[-1], hi5=h[-5:].max(), lo5=l[-5:].min(), hi20=h[-20:].max(), lo20=l[-20:].min(), atr=tr).items()}
+
+
 def reference(lv: dict, side: int, cfg: dict, cost: dict) -> dict | None:
     """Pre-open price plan for one lot from daily levels: the worst entry that still leaves the required net reward/risk.
 

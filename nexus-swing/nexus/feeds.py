@@ -194,6 +194,10 @@ def daily_frame(res: dict) -> pd.DataFrame:
     off = res["meta"].get("gmtoffset", 28800)
     df = pd.DataFrame({k: q[k] for k in ("open", "high", "low", "close", "volume")}, dtype=float)
     df.index = pd.to_datetime([t + off for t in res["timestamp"]], unit="s").normalize()
+    m = res["meta"]             # around midnight Yahoo blanks the last close for a while; the same reply still carries it here
+    if len(df) and pd.isna(df["close"].iloc[-1]) and m.get("regularMarketPrice") and pd.Timestamp(m.get("regularMarketTime", 0) + off, unit="s").normalize() == df.index[-1]:
+        px = float(m["regularMarketPrice"])
+        df.iloc[-1] = [df["open"].iloc[-1], m.get("regularMarketDayHigh") or px, m.get("regularMarketDayLow") or px, px, m.get("regularMarketVolume") or df["volume"].iloc[-1]]
     adj = (res["indicators"].get("adjclose") or [{}])[0].get("adjclose")
     df["adj"] = pd.Series(adj, index=df.index, dtype=float) if adj else df["close"]
     df = df[(df["close"] > 0) & (df["open"] > 0)]
