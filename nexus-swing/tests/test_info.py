@@ -77,18 +77,13 @@ def test_weekly_whale_share_and_change(monkeypatch):
 def test_daytrade_watch_explains_each_candidate(eng):
     e = eng
     c = e.day_candidates()[0]
-    meta = next(p for p in e.state["plan"]["rank"] if p["code"] == c)
     e.clock.set("09:30")
-    bar = lambda t, hi, cl, v: {"d": e.today, "t": t, "o": 100, "h": hi, "l": 99, "c": cl, "v": v}
-    e.q[c] = {"code": c, "prev": 100, "price": 100, "date": e.today}
-    first = [bar(t, 101, 100, 10) for t in ("09:00", "09:05", "09:10")]
+    bar = lambda t: {"d": e.today, "t": t, "o": 100, "h": 101, "l": 99, "c": 100, "v": 10}
     row = lambda: next(r for r in e.day_watch() if r["code"] == c)
     e.bars[c] = []; assert row()["status"] == "等待開盤資料"
-    e.bars[c] = first[:2]; assert row()["status"] == "建立開盤區間"
-    e.bars[c] = [*first, bar("09:15", 101, 100.5, 10)]; assert row()["status"] == "未突破" and row()["range_high"] == 101
-    e.bars[c] = [*first, bar("09:15", 103, 102, 10)]; assert row()["status"] == "突破但量不足"
-    e.bars[c] = [*first, bar("09:15", 103, 102.9, meta["avg_volume"])]; assert row()["status"] == "突破成立"
-    e.clock.set("12:00"); assert row()["status"] == "已過進場時間"
+    e.bars[c] = [bar("09:00"), bar("09:05")]; assert row()["status"] == "建立開盤區間"
+    e.bars[c] = [bar(t) for t in ("09:00", "09:05", "09:10", "09:15")]; assert row()["status"] == "觀察：多方" and row()["range_high"] == 101
+    e.clock.set("13:00"); assert row()["status"] == "已過進場時間"
 
 
 def test_add_by_name_or_app_button(ready):

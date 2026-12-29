@@ -264,6 +264,17 @@ def restricted(today: str) -> dict[str, str]:
     return out | {x["SecuritiesCompanyCode"]: "變更交易方法" for x in _open_data(TPEX + "tpex_cmode")}
 
 
+def day_tradable() -> dict[str, bool]:
+    """{code: may be sold first}. Stocks missing from the exchanges' lists cannot be day-traded at all."""
+    out = {x["Code"]: not x["Suspension"].strip() for x in _open_data(TWSE + "exchangeReport/TWTB4U")}
+    r = requests.get("https://www.tpex.org.tw/www/zh-tw/intraday/list", params={"response": "json"}, headers=UA, timeout=30)
+    r.raise_for_status()
+    otc = {x[0]: not x[2].strip() for x in r.json()["tables"][0]["data"]}
+    if len(out) < 300 or len(otc) < 200:
+        raise RuntimeError("當沖標的清單不完整")
+    return out | otc
+
+
 def holidays() -> dict[str, str]:
     """Weekday market closures announced by TWSE. The list also names first/last trading days, which are open."""
     out = {}

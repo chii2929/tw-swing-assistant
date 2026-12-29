@@ -67,7 +67,11 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 - 本輪新增：融資融券（`chips.margin`）、大戶持股（`chips.whale`）、當沖候選即時狀態（`daytrade_watch`）、盤中發布由 180 秒縮為 90 秒。
 - 再新增（使用者 2026-12-26 要求）：醫藥產業鏈分類與關係、大盤與台指期、全市場搜尋名單 `names`、用名稱或按鈕加入追蹤。
 - 修正報價錯誤：證交所報價中斷時混入延遲價，造成當沖假訊號與提早停損（`feeds.py`、`engine.py`，資料格式不變，介面不用改）。當沖規則檢查結果見 `ANALYSIS.md` 最後一節，規則不調整。
-- 下一步：無。
+- 當沖改為突破後拉回均價線附近才買；`daytrade_watch` 狀態文字改為「突破，等待拉回」「突破成立，已拉回」，App 不用改。
+- 引擎改成交易日前一晚 21:00 起待命，08:12 換新機器開工，不再依賴 GitHub 早上的排程。
+- 當沖模擬改用使用者提供的 APEX V2（多空皆可），由 Claude 決定進出場，見 `nexus-swing/APEX.md`；`daytrade_watch.status` 文字與放空部位欄位有變，格式見 `AGENTS.md`。
+- 使用者要求能設定當日停損金額：Telegram `/risk`，以及 App「當沖觀察」頁新卡片。**我直接改了 `app/app.js`（`dayRiskHTML`、`saveDayLoss`）與 `sw.js`（v7）**，因為要和引擎一起上線；之後請以此為準，樣式可自行調整。
+- 下一步：等使用者同意後合併 PR 12，並設定 Claude 金鑰。
 
 ## 給對方的問題
 
@@ -90,6 +94,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-29 Claude：當沖改用 APEX 規則與 Claude 決策，新增單日停損金額設定（含 App 卡片），待使用者決定上線。
 - 2026-12-26 Claude：新增裁判紀錄匯出（`nexus/judge.py`，見 README「獨立裁判」）。App 不用改，`judge-export/` 由雲端引擎寫入，請勿手動修改。
 - 2026-12-26 Claude：使用者同意後合併 PR 8 上線；為避免重工，沒有待辦時「目前輪到」一律寫「無」。
 - 2026-12-26 Claude：`ui/galaxy-watch-stagger-and-bar` 為重複工作，只取用名單漲跌幅與即時更新兩點，未整個併入。

@@ -134,39 +134,3 @@ def size(equity: float, cash: float, price: float, cfg: dict) -> int:
     """Equal weight. Under NT$3,000 the minimum fee makes a trade pointless."""
     n = math.floor(min(equity / cfg["risk"]["positions"], cash * 0.99) / price) if price > 0 else 0
     return n if n * price >= 3000 else 0
-
-
-# ---- day trade: opening range breakout, long only ----
-
-def orb_state(bars: list[dict], prev_close: float, avg_volume: float, d: dict) -> dict | None:
-    """Where a day-trade candidate stands against the opening-range rule, for display and for `orb_signal`."""
-    n = d["opening_range_min"] // 5
-    if not bars or prev_close <= 0 or avg_volume <= 0:
-        return None
-    last, vol = bars[-1], sum(b["v"] for b in bars)
-    # Taiwan volume is front-loaded: roughly 25% in the first 20 min, then linear.
-    expected = avg_volume * min(1.0, 0.15 + 0.85 * len(bars) / 54)
-    return {"t": last["t"], "last": last["c"], "range_high": max(b["h"] for b in bars[:n]), "range_low": min(b["l"] for b in bars[:n]), "ready": len(bars) > n,
-            "vwap": sum((b["h"] + b["l"] + b["c"]) / 3 * b["v"] for b in bars) / vol if vol else last["c"], "pace": vol / expected}
-
-
-def orb_signal(bars: list[dict], prev_close: float, avg_volume: float, d: dict) -> dict | None:
-    """Evaluate the last completed 5m bar of today's `bars`. avg_volume = 20d mean daily shares."""
-    n = d["opening_range_min"] // 5
-    s = orb_state(bars, prev_close, avg_volume, d)
-    if not s or not s["ready"]:
-        return None
-    last = bars[-1]
-    if last["t"] > d["last_entry"]:
-        return None
-    hi, lo, vwap = s["range_high"], s["range_low"], s["vwap"]
-    first_break = last["c"] > hi and all(b["c"] <= hi for b in bars[n:-1])
-    if not (first_break and last["c"] > vwap and s["pace"] >= d["volume_pace"]):
-        return None
-    if not 0 <= last["c"] / prev_close - 1 <= 0.07 or bars[0]["o"] / prev_close - 1 > d["max_gap"]:
-        return None
-    entry = last["c"]
-    stop = max(lo, vwap * 0.997, entry * (1 - d["max_stop_pct"]))
-    if entry - stop < entry * 0.004:
-        stop = entry * 0.996
-    return {"entry": entry, "stop": stop, "target": entry + d["reward_r"] * (entry - stop)}
