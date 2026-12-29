@@ -46,8 +46,15 @@ def decide(state: dict, t: datetime) -> tuple[str, str]:
 
 def wait(e, publish, deadline: float) -> str:
     """Answer Telegram until the session is due, then let a fresh runner (with the latest code) take over."""
+    tried = 0.0
     while not SESSION_FROM <= hm(e.clock()) < WAIT_FROM and time.time() < deadline:
         before = json.dumps(e.state, sort_keys=True, default=str)
+        if time.time() - tried > 1200 and not "07:30" < hm(e.clock()) < WAIT_FROM:
+            tried = time.time()
+            try:
+                e.prepare_list()
+            except Exception as ex:
+                e.log("錯誤", f"當沖候選清單重試失敗（{type(ex).__name__}）")
         e.commands()
         if json.dumps(e.state, sort_keys=True, default=str) != before:
             publish()

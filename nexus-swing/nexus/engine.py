@@ -697,6 +697,38 @@ class Engine:
         except Exception as e:
             self.log("錯誤", f"當沖候選名單更新失敗（{type(e).__name__}），明日不開當沖倉")
 
+    def day_plan(self, code: str) -> list[dict]:
+        """Reference limit, stop and target per direction this candidate was picked for."""
+        lv, d = self.state["apex"]["list"][code], self.cfg["daytrade"]
+        sides = [1] * ("空方" not in lv["lists"] or len(lv["lists"]) > 1) + [-1] * (lv["short_ok"] and lv["lists"] != ["多方"])
+        return [r for s in sides if (r := A.reference(lv, s, d, self.day_costs()))]
+
+    def day_list_text(self) -> str:
+        codes = self.day_candidates()
+        if not codes:
+            return "🎯 當沖候選清單還沒做出來，系統會自動重試"
+        with self.using("daytrade"):
+            most = self.day_limit() * self.cfg["daytrade"]["max_share"]
+        out = [f"🎯 當沖候選與參考價位（依 {self.state['apex']['asof']} 收盤，共 {len(codes)} 檔）", "每張盈虧已扣手續費、稅與滑價。⚠️ 代表一張停損就超過單筆上限 " + f"{most:,.0f} 元，系統不會買", ""]
+        for c in codes:
+            lv = self.state["apex"]["list"][c]
+            out.append(f"{lv['name']}({c}) 收盤 {lv['close']:g}｜{'、'.join(lv['lists'])}")
+            for r in self.day_plan(c):
+                out.append(f"　{'🔴做多' if r['side'] > 0 else '🟢放空'} 限價 {r['limit']:g}（{r['gap']:+.1%}）停損 {r['stop']:g} 停利 {r['target']:g}\n　　賺 +{r['win']:,}／賠 −{r['loss']:,}　盈虧比 {r['rr']:g}{'　⚠️' if r['loss'] > most else ''}{'　（離收盤遠，不易成交）' if abs(r['gap']) * lv['close'] > lv['atr'] else ''}")
+        return "\n".join(out + ["", "這是開盤前的參考，不是預掛單。實際要等盤中型態成立才進場，並用當時的走勢重算停損與停利。模擬用途，回測扣成本後為虧損。"])
+
+    def prepare_list(self) -> bool:
+        """Evening before a trading day: redo the screen when it failed earlier. True when a new list was made."""
+        if self.day_candidates() or not self.cfg["daytrade"]["enabled"]:
+            return False
+        self.make_plan()
+        self.make_scan()
+        if not self.day_candidates():
+            return False
+        if not self.quiet:
+            self.bot.send(self.day_list_text())
+        return True
+
     def day_limit(self) -> float:
         """The most the day-trade account may lose today, in NT$: the owner's amount, else a share of the opening equity."""
         return float(self.state.get("day_loss") or self.book["day"].get("start", self.book["initial"]) * self.cfg["daytrade"]["max_daily_loss"])
@@ -974,7 +1006,7 @@ class Engine:
             s = hits.get(c)
             status = ("持有中" if c in b["positions"] else "今日已出場" if b["stopped_out"].get(c) == self.today else "等待開盤資料" if not x else "建立開盤區間" if k < 3 else
                       "已過進場時間" if hm(slot) >= d["last_entry"] else f"型態成立：{A.NAMES[s['id']]}（{s['score']} 分）" if s else "觀察：" + "、".join(lv["lists"]))
-            row = {"code": c, "name": lv["name"], "status": status, "need_pace": 1.5, "short_ok": lv["short_ok"]}
+            row = {"code": c, "name": lv["name"], "status": status, "need_pace": 1.5, "short_ok": lv["short_ok"], "close": lv["close"], "plan": self.day_plan(c)}
             if x:
                 pace = x["v"].sum() / (lv["avg_volume"] * min(1.0, 0.15 + 0.85 * (k + 1) / 54))
                 row |= {"bar": x["t"][-1], "range_high": round(float(x["h"][:3].max()), 2), "range_low": round(float(x["l"][:3].min()), 2), "vwap": round(float(x["vw"][-1]), 2), "pace": round(float(pace), 2)}
@@ -1151,6 +1183,8 @@ class Engine:
                         self.bot.send(err)
                 else:
                     self.bot.send(self.day_risk_text() + "\n\n要改請傳 /risk 3000，恢復自動請傳 /risk auto")
+            elif c == "/day":
+                self.bot.send(self.day_list_text())
             elif c == "/advice":
                 self.bot.send("💡 投資建議\n" + self.advice() if self.state["plan"] else "尚無計畫")
             elif c in ("/watch", "/unwatch"):
@@ -1161,7 +1195,7 @@ class Engine:
                 ts = self.both("trades", KIND)[:10]
                 self.bot.send("🧾 最近交易\n" + ("\n".join(f"{t['out'][5:16]} {t['name']} {KIND[t['kind']]} {t['pnl']:+,}（{t['ret']:+.2%}）" for t in ts) or "尚無已平倉交易"))
             else:
-                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/scan 全市場與熱門分類\n/watch 代號… 加入追蹤　/unwatch 代號… 移除　/review AI 覆盤\n/risk 金額 設定當沖單日最多虧多少\n/pause 暫停買進（停損照常）\n/stop 完全停機（不送任何單）\n/flat 全部平倉並暫停\n/resume 恢復")
+                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/scan 全市場與熱門分類\n/watch 代號… 加入追蹤　/unwatch 代號… 移除　/review AI 覆盤\n/day 當沖候選與參考價位\n/risk 金額 設定當沖單日最多虧多少\n/pause 暫停買進（停損照常）\n/stop 完全停機（不送任何單）\n/flat 全部平倉並暫停\n/resume 恢復")
 
     def session(self, publish, deadline: float) -> str:
         """Run until the close. Returns 'handoff' when the host's time limit is near."""
@@ -1183,6 +1217,8 @@ class Engine:
             if not self.plan_error and any((self.state.get(k) or {}).get("asof") != self.state["plan"]["asof"] for k in ("scan", "apex")) and hm(self.clock()) < "08:45":
                 self.make_scan()
                 self.make_info()
+            if self.cfg["daytrade"]["enabled"]:
+                self.bot.send(self.day_list_text())
         publish()
         while hm(self.clock()) < "08:59":
             if time.time() > deadline:
@@ -1250,6 +1286,8 @@ class Engine:
         self.bot.send(f"🌙 {day} 盤後報告與次日建議\n{self.advice()}\n\n帳戶\n{self.summary()}\n\n以上為模型輸出，非投資顧問建議。")
         if scanned:
             self.bot.send(self.scan_text())
+        if self.day_candidates():
+            self.bot.send(self.day_list_text())
         self.write_diary("review", day)
         if datetime.fromisoformat(day).weekday() == 4:
             self.weekly()

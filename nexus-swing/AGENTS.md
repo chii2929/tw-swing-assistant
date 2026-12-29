@@ -74,7 +74,7 @@ NEXUS-Swing 由兩個代理一起維護。**介面設計由 Antigravity 負責�
 - `chips{代號}`：`institutional{foreign,trust,dealer,total}`（張，每日盤後）；`top_buy`、`top_sell` 目前永遠是空陣列，券商分點沒有可用的官方來源
   - `margin{balance,change,short_balance,short_change}`：融資餘額、比前一日增減、融券餘額、比前一日增減（張，每日），可能為 null
   - `whale{date,pct_400,pct_1000,diff_1000}`：400 張以上、1,000 張以上大戶持股比例（小數，每週），`diff_1000` 為比前一週增減，第一週為 null；整個欄位可能為 null
-- `daytrade_watch[]`：當沖候選的即時狀態，`code name status need_pace`，有資料時另有 `bar range_high range_low vwap pace`。`status` 是可直接顯示的中文（等待開盤資料、建立開盤區間、觀察：多方／空方／雙向、型態成立：名稱（分數）、持有中、今日已出場、已過進場時間）；`short_ok` 為可否先賣後買
+- `daytrade_watch[]`：當沖候選的即時狀態，`code name status need_pace`，有資料時另有 `bar range_high range_low vwap pace`。`status` 是可直接顯示的中文（等待開盤資料、建立開盤區間、觀察：多方／空方／雙向、型態成立：名稱（分數）、持有中、今日已出場、已過進場時間）；`short_ok` 為可否先賣後買；`close` 為前一日收盤，`plan[{side,limit,stop,target,win,loss,rr,gap}]` 為開盤前參考價位（`win`、`loss` 是一張的淨盈虧金額，`gap` 是限價離收盤的比例），可能是空陣列
 - `day_risk`：當沖單日停損上限，`limit auto min max per_trade today halted decider`（元；`decider` 為 Claude 或固定規則）。App 修改時寫入同步檔 `settings.day_loss{amount(整數或 null＝自動), at(毫秒)}`，引擎檢查範圍後套用
 - 放空部位：`positions[].side` 為 -1（沒有這欄或 1 為做多），名稱後面加「（空）」，市值為 `股數 × (2 × 進價 − 現價)`；`fills` 先賣後買
 - `fundamentals{代號}`：`pe pb eps rev_yoy rev_month target`；虧損公司的 `pe`、`eps` 為 null，`eps` 為近四季（收盤價 ÷ 本益比），`target` 永遠是 null（沒有來源）

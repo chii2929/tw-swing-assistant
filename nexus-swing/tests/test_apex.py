@@ -334,3 +334,54 @@ def test_morning_rebuilds_a_missing_candidate_list(eng, monkeypatch):  # noqa: F
     monkeypatch.setattr(e, "make_info", lambda: None)
     e.clock.set("08:12")
     assert e.session(lambda: None, 0) == "handoff" and made
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_reference_plan_keeps_its_promises(cfg, side):
+    d = cfg["daytrade"]
+    for close, atr in ((12.3, .6), (30.0, 1.2), (88.0, 4.0)):
+        lv = {"close": close, "prev_high": close * 1.02, "prev_low": close * .985, "hi5": close * 1.05, "lo5": close * .95, "hi20": close * 1.08, "lo20": close * .9, "atr": atr}
+        r = A.reference(lv, side, d, COST)
+        assert r and side * (r["target"] - r["limit"]) > 0 < side * (r["limit"] - r["stop"]) <= close * .021 + .1
+        assert side * (r["limit"] - close) <= 0 and r["rr"] >= 1.8                              # never worse than the close; rounding to a tick costs a little
+        assert r["win"] < side * (r["target"] - r["limit"]) * 1000 and r["loss"] > side * (r["limit"] - r["stop"]) * 1000
+
+
+def test_list_is_sent_and_shown(eng):  # noqa: F811
+    e = eng
+    e.bot.queue = ["/day"]; e.commands()
+    text, rows = e.bot.sent[-1], e.dashboard()["daytrade_watch"]
+    assert all(r["name"] in text and r["plan"] and r["plan"][0]["side"] == 1 for r in rows) and "停利" in text and "不是預掛單" in text
+    c = rows[0]["code"]
+    e.state["apex"]["list"][c]["lists"] = ["空方"]; assert [r["side"] for r in e.day_plan(c)] == [-1]
+    e.state["apex"]["list"][c] |= {"lists": ["雙向"]}; assert [r["side"] for r in e.day_plan(c)] == [1, -1]
+    e.state["apex"]["list"][c]["short_ok"] = False; assert [r["side"] for r in e.day_plan(c)] == [1]
+
+
+def test_waiting_engine_retries_a_failed_list(eng, monkeypatch):  # noqa: F811
+    from nexus import __main__ as M
+    e, good, tries = eng, eng.state["apex"], []
+    e.state["apex"] = None
+    monkeypatch.setattr(e, "make_plan", lambda: None)
+    monkeypatch.setattr(e, "make_scan", lambda: tries.append(1) or len(tries) > 1 and e.state.update(apex=good))
+    now = [0.0]
+    monkeypatch.setattr(M.time, "time", lambda: 1e6 + now[0])
+    monkeypatch.setattr(M.time, "sleep", lambda s: now.__setitem__(0, now[0] + 300))
+    e.clock.set("23:00")
+    M.wait(e, lambda: None, 1e6 + 6000)
+    assert len(tries) == 2 and sum("參考價位" in t for t in e.bot.sent) == 1
+
+
+def test_exchange_sites_are_asked_again(monkeypatch):
+    import requests
+    codes, slept = [525, 522, 200], []
+    def get(*a, **k):
+        r = requests.Response(); r.status_code = codes.pop(0); r._content = b"[1]"; return r
+    monkeypatch.setattr(feeds.requests, "get", get); monkeypatch.setattr(feeds.time, "sleep", slept.append)
+    assert feeds._open_data("x") == [1] and len(slept) == 2
+    codes[:] = [404]
+    with pytest.raises(requests.HTTPError):
+        feeds._open_data("x")
+    codes[:] = [525] * 4
+    with pytest.raises(requests.HTTPError):
+        feeds._open_data("x")

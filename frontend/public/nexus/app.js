@@ -582,6 +582,22 @@ function dayRiskHTML() {
   </section>`;
 }
 
+function dayPlanHTML() {
+  const rows = (D?.daytrade_watch || []).flatMap((x) => (x.plan || []).map((r) => [x, r]));
+  if (!rows.length) return "";
+  return `<section class="card flush">
+    <div class="card-h"><h2>參考價位（一張）</h2><span class="sub">依前一日收盤</span></div>
+    ${table(["股票", "限價", "停損 / 停利", "賺 / 賠"], rows.map(([x, r]) => [
+      x.code,
+      stockCell(x.code, x.name, `${r.side > 0 ? "做多" : "放空"} · 收盤 ${px(x.close)}`),
+      two(px(r.limit), pct(r.gap, 1)),
+      two(px(r.stop), "停利 " + px(r.target)),
+      two(`<span class="up">+${n0(r.win)}</span>`, `−${n0(r.loss)} · ${r.rr} 倍`),
+    ]))}
+    <p class="dim" style="padding:0 16px 14px;margin:8px 0 0">盈虧已扣手續費、稅與滑價。這是參考，不是預掛單；實際等盤中型態成立才進場，停損停利會重算。</p>
+  </section>`;
+}
+
 async function saveDayLoss(raw) {
   const r = D?.day_risk, v = raw === null ? null : Number(raw), msg = (t) => { if ($("#dl-msg")) $("#dl-msg").textContent = t; };
   if (!r || (v !== null && (!Number.isInteger(v) || v < r.min || v > r.max))) return msg(`請輸入 ${n0(r?.min)}–${n0(r?.max)} 的整數`);
@@ -720,7 +736,7 @@ const V = {
           <span id="dt-live-ts">${liveNow ? (daytradeLiveAt ? `即時 ${esc(daytradeLiveAt)}` : "20s 即時報價") : `更新 ${esc((D.updated || "").slice(11, 16) || "—")}`}</span>
         </div>
       </div>`;
-      dtWatch = dayRiskHTML() + daytradeWatchHTML();
+      dtWatch = dayRiskHTML() + dayPlanHTML() + daytradeWatchHTML();
     }
     return mkt + headTabs + liveStrip + dtWatch + accountCard(KIND[k] + "總資產", a, pos, alert);
   },
@@ -887,7 +903,7 @@ const V = {
               <p id="gh-msg" class="sync-msg">${engSync?.error ? esc(engSync.error) : ""}</p>
             </section>`;
         return `<section class="card"><h2>系統狀態</h2>${list([["交易模式", esc(D.broker)], ["報價來源", esc(D.feed)], ["星系圖節點", `${Object.keys(g.clusters).length} 類 · ${Object.keys(g.clusterOf).length} 檔`], ["全市場掃描", D.scan?.asof ? `${esc(D.scan.asof)}（${D.scan.scored || 0} 檔）` : "尚未啟用"], ["AI 今日呼叫", (u?.calls || 0) + " 次"], ["AI 累計 Token", n0(u?.tokens_total)]])}</section>
-        <section class="card"><h2>Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/risk 3000", "當沖單日最多虧多少"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>
+        <section class="card"><h2>Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/day", "當沖候選與參考價位"], ["/risk 3000", "當沖單日最多虧多少"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>
         ${ghCard}
         <section class="card">
           <h3>Cloudflare Worker 網址（選用）</h3>

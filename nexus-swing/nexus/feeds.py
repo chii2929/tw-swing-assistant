@@ -227,10 +227,22 @@ def institutional() -> dict[str, int]:
 TWSE, TPEX = "https://openapi.twse.com.tw/v1/", "https://www.tpex.org.tw/openapi/v1/"
 
 
+def _json(url: str, **params):
+    """The exchanges' sites drop connections or answer 5xx now and then (TPEx, evening of 2026-12-29), so ask up to four times."""
+    for wait in (3, 10, 25, None):
+        try:
+            r = requests.get(url, params=params, headers=UA, timeout=40)
+            r.raise_for_status()
+            return r.json()
+        except (requests.RequestException, ValueError) as e:
+            code = getattr(getattr(e, "response", None), "status_code", 500)
+            if wait is None or 400 <= code < 500 and code != 429:
+                raise
+            time.sleep(wait)
+
+
 def _open_data(url: str) -> list[dict]:
-    r = requests.get(url, headers=UA, timeout=40)
-    r.raise_for_status()
-    return r.json()
+    return _json(url)
 
 
 def listing() -> dict[str, dict]:
@@ -267,9 +279,7 @@ def restricted(today: str) -> dict[str, str]:
 def day_tradable() -> dict[str, bool]:
     """{code: may be sold first}. Stocks missing from the exchanges' lists cannot be day-traded at all."""
     out = {x["Code"]: not x["Suspension"].strip() for x in _open_data(TWSE + "exchangeReport/TWTB4U")}
-    r = requests.get("https://www.tpex.org.tw/www/zh-tw/intraday/list", params={"response": "json"}, headers=UA, timeout=30)
-    r.raise_for_status()
-    otc = {x[0]: not x[2].strip() for x in r.json()["tables"][0]["data"]}
+    otc = {x[0]: not x[2].strip() for x in _json("https://www.tpex.org.tw/www/zh-tw/intraday/list", response="json")["tables"][0]["data"]}
     if len(out) < 300 or len(otc) < 200:
         raise RuntimeError("當沖標的清單不完整")
     return out | otc
