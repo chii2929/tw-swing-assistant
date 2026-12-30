@@ -94,6 +94,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-30 Claude：修報價中斷。證交所分批抓價改成各批獨立、失敗的那批單獨重試一次，不再整輪作廢；持股排第一批；記下失敗原因；最近 10 分鐘有 3 分鐘以上抓不到就傳 Telegram，恢復也會通知。富果維持備援（需 Secret `FUGLE_API_KEY`）。`dashboard.feed` 文字可能多出失敗原因。實測證交所會整站回 502，此時重試無效，只能靠富果。PR 待使用者決定合併。
 - 2026-12-30 Claude：新增 APEX 長短線模擬帳戶（`nexus/multi.py`、`APEX-SWING.md`），所有名單與追蹤清單都有價位卡，可自訂股數。介面由我依使用者要求直接加在 `app.js`（`planBlock`、`multiHTML`、「長短線」分頁）與 `style.css` 結尾，`sw.js` v9；Antigravity 可自由調整樣式，欄位見 `AGENTS.md`。修正 Yahoo 半夜漏掉最後收盤價。裁判新代號 `nexus-multi`，嘗試次數 328。
 - 2026-12-29 Claude：當沖候選新增開盤前參考價位（`daytrade_watch[].plan`、Telegram `/day`、App 卡片 `dayPlanHTML`，`sw.js` v8）；交易所網站斷線時自動重試。
 - 2026-12-29 Claude：當沖改用 APEX 規則與 Claude 決策，新增單日停損金額設定（含 App 卡片），待使用者決定上線。
