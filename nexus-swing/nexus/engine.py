@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import pandas as pd
 
-from . import ai, apex as A, backtest as B, broker as BK, feeds, judge, multi as M, news, store, strategy as S, sync, themes, trader, universe as U
+from . import ai, apex as A, backtest as B, broker as BK, feeds, judge, multi as M, news, replay as R, store, strategy as S, sync, themes, trader, universe as U
 from . import info as I
 from .market import add_business_days, ceil_tick, fee, floor_tick, hm, now, tax
 from .telegram import Bot
@@ -767,6 +767,7 @@ class Engine:
             self.state["apex"] = {"asof": self.state["plan"]["asof"], "sector": {c: sector[c] for c in {*U.CODES, *rows} if c in sector},
                                   "list": {c: r | {"name": listed[c]["name"], "short_ok": may[c]} for c, r in rows.items()}}
             self.log("當沖", f"隔日候選 {len(rows)} 檔（全市場 {len(ok)} 檔中篩選）")
+            self.replay_plans(hist)
         except Exception as e:
             self.log("錯誤", f"當沖候選名單更新失敗（{type(e).__name__}），明日不開當沖倉")
 
@@ -883,11 +884,29 @@ class Engine:
         clean = lambda x: x and {k: round(v, 4) for k, v in x.items() if v == v}
         return {"close": round(sw["close"], 2), "swing": clean(sw), "day": clean(day)} if sw else None
 
+    def replay_plans(self, hist: dict) -> None:
+        """Odds for each reference plan. Shown only: no order depends on them, and a missing answer costs nothing."""
+        rows, d, end = self.state["apex"]["list"], self.cfg["daytrade"], time.time() + 90
+        self.state["apex"]["replayed"] = True       # tried; a list made by an older version is redone once
+        last = str((self.cut() - timedelta(days=1)).date())
+        for c, res in feeds._pool(list(rows), lambda c: feeds.yahoo_chart(c, "60d", "5m"), deadline=end):
+            try:
+                day = hist[c].dropna(subset=["raw_close"])
+                names, rel = R.sessions([b for b in feeds.intraday_bars(res, False) if b["d"] <= last], day["raw_close"])
+                out = {}
+                for r in self.day_plan(c):
+                    make = lambda past, s=r["side"]: (q := A.day_levels(past)) and (p := A.reference(q, s, d, self.day_costs())) and p | {"win": p["win"] / 1000}
+                    if x := R.odds(rel, r | {"win": r["win"] / 1000}, rows[c]["close"]):
+                        out[str(r["side"])] = x | {"days": len(names), "past": R.history(names, rel, day, make)}
+                rows[c]["odds"] = out
+            except Exception as e:
+                print(f"[回放] {type(e).__name__}", flush=True)
+
     def day_plan(self, code: str) -> list[dict]:
         """Reference limit, stop and target per direction this candidate was picked for."""
         lv, d = self.state["apex"]["list"][code], self.cfg["daytrade"]
         sides = [1] * ("空方" not in lv["lists"] or len(lv["lists"]) > 1) + [-1] * (lv["short_ok"] and lv["lists"] != ["多方"])
-        return [r for s in sides if (r := A.reference(lv, s, d, self.day_costs()))]
+        return [r | ({"odds": o} if (o := lv.get("odds", {}).get(str(s))) else {}) for s in sides if (r := A.reference(lv, s, d, self.day_costs()))]
 
     def day_list_text(self) -> str:
         codes = self.day_candidates()
@@ -901,15 +920,21 @@ class Engine:
             out.append(f"{lv['name']}({c}) 收盤 {lv['close']:g}｜{'、'.join(lv['lists'])}")
             for r in self.day_plan(c):
                 out.append(f"　{'🔴做多' if r['side'] > 0 else '🟢放空'} 限價 {r['limit']:g}（{r['gap']:+.1%}）停損 {r['stop']:g} 停利 {r['target']:g}\n　　賺 +{r['win']:,}／賠 −{r['loss']:,}　盈虧比 {r['rr']:g}{'　⚠️' if r['loss'] > most else ''}{'　（離收盤遠，不易成交）' if abs(r['gap']) * lv['close'] > lv['atr'] else ''}")
+                if (o := r.get("odds")) and o["filled"]:
+                    p = o["past"]
+                    out.append(f"　　🎲 成交 {o['fill']:.0%}｜停利 {o['target']:.0%} 停損 {o['stop']:.0%}｜平均每張 {o['avg'] * 1000:+,.0f}" + (f"（實際 {p['filled']} 次 {p['avg'] * 1000:+,.0f}）" if p["filled"] else ""))
+        if any("🎲" in x for x in out):
+            out += ["", "🎲 用最近約 60 天的 5 分鐘走勢重播 1 萬次「直接掛限價」的結果，已扣成本；括號是同規則過去的真實結果。平均是負的，代表直接掛單不划算。"]
         return "\n".join(out + ["", "這是開盤前的參考，不是預掛單。實際要等盤中型態成立才進場，並用當時的走勢重算停損與停利。模擬用途，回測扣成本後為虧損。"])
 
     def prepare_list(self) -> bool:
         """Evening before a trading day: redo the screens when they failed earlier. True when new lists were made."""
-        if self.lists_ready():
+        done = lambda: self.lists_ready() and (not self.cfg["daytrade"]["enabled"] or self.state["apex"].get("replayed", False))
+        if done():
             return False
         self.make_plan()
         self.make_scan()
-        if not self.lists_ready():
+        if not done():
             return False
         self.make_info()
         if not self.quiet:

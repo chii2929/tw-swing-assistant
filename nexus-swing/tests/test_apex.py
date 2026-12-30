@@ -360,7 +360,7 @@ def test_list_is_sent_and_shown(eng):  # noqa: F811
 
 def test_waiting_engine_retries_a_failed_list(eng, monkeypatch):  # noqa: F811
     from nexus import __main__ as M
-    e, good, tries = eng, eng.state["apex"], []
+    e, good, tries = eng, eng.state["apex"] | {"replayed": True}, []
     e.state["apex"] = None
     monkeypatch.setattr(e, "make_plan", lambda: None)
     monkeypatch.setattr(e, "make_scan", lambda: tries.append(1) or len(tries) > 1 and e.state.update(apex=good, multi={"asof": good["asof"], "picks": [], "shorts": [], "held": {}}))
@@ -371,6 +371,18 @@ def test_waiting_engine_retries_a_failed_list(eng, monkeypatch):  # noqa: F811
     e.clock.set("23:00")
     M.wait(e, lambda: None, 1e6 + 6000)
     assert len(tries) == 2 and sum("當沖候選與參考價位" in t for t in e.bot.sent) == 1 and any("長短線候選" in t for t in e.bot.sent)
+
+
+def test_list_without_odds_is_redone_and_never_resent_when_that_fails(eng, monkeypatch):  # noqa: F811
+    e = eng
+    e.state["multi"] = {"asof": e.state["apex"]["asof"], "picks": [], "shorts": [], "held": {}}
+    for f in ("make_plan", "make_scan", "make_info"):
+        monkeypatch.setattr(e, f, lambda: None)
+    e.clock.set("23:00")
+    assert e.lists_ready() and not e.prepare_list() and not e.bot.sent                         # the new scan failed
+    monkeypatch.setattr(e, "make_scan", lambda: e.replay_plans({}))
+    monkeypatch.setattr(feeds, "yahoo_chart", lambda *a: None)
+    assert e.prepare_list() and e.bot.sent and not e.prepare_list()
 
 
 def test_exchange_sites_are_asked_again(monkeypatch):
