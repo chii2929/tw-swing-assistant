@@ -99,3 +99,91 @@ def test_blank_last_close_is_filled_from_the_same_reply():
     assert str(d.index[-1].date()) == "2026-12-29" and d["raw_close"].iloc[-1] == d["close"].iloc[-1] == 2140 and d["high"].iloc[-1] == 2155
     res["meta"]["regularMarketTime"] = t[0] + 9000
     assert len(feeds.daily_frame(res)) == 1            # a price from another day is not used
+
+
+class Site:
+    """The exchange: `bad(batch, nth request)` decides which requests fail."""
+    def __init__(self, bad): self.bad, self.asked = bad, []
+    def get(self, url, params=None, **k):
+        codes = list(dict.fromkeys(x.split("_")[1][:-3] for x in params["ex_ch"].split("|")))
+        self.asked.append(codes)
+        rows = [{"c": c, "n": c, "y": "10", "z": "11", "v": "5", "tlong": "1000", "d": "20261230", "ex": "tse"} for c in codes]
+        return type("R", (), {"status_code": 502 if self.bad(codes, len(self.asked)) else 200, "json": lambda s: {"msgArray": rows}})()
+
+
+def exchange(monkeypatch, bad):
+    x = feeds.Quotes()
+    site = Site(bad)
+    monkeypatch.setattr(x.s, "get", site.get)
+    monkeypatch.setattr(feeds.time, "sleep", lambda s: None)
+    monkeypatch.setattr(x, "yahoo", lambda cs: {})
+    return x, site
+
+
+CODES = [str(1000 + i) for i in range(110)]
+
+
+def test_one_failed_batch_is_asked_again_alone(monkeypatch):
+    x, site = exchange(monkeypatch, lambda codes, n: n == 2)
+    assert len(x.get(CODES)) == 110 and not x.errors
+    assert len(site.asked) == 6 and site.asked[5] == site.asked[1]
+
+
+def test_a_batch_that_stays_down_keeps_the_others(monkeypatch):
+    x, site = exchange(monkeypatch, lambda codes, n: "1000" in codes)
+    out = x.get(CODES)
+    assert len(out) == 85 and "1000" not in out and "1/5" in x.errors[0] and "502" in x.status
+
+
+def test_dead_exchange_is_not_hammered_and_the_backup_covers_holdings(monkeypatch):
+    x, site = exchange(monkeypatch, lambda codes, n: True)
+    x.fugle_key, asked = "k", []
+    monkeypatch.setattr(x, "fugle", lambda cs: asked.extend(cs) or {c: q(1, 1, 1, code=c, source="Fugle") for c in cs[:12]})
+    out = x.get(CODES, ["1099"])
+    assert asked == ["1099"] and list(out) == ["1099"] and len(site.asked) == 6 and site.asked[0][0] == "1099"
+    assert "5/5" in x.errors[0]
+
+
+def test_slow_exchange_stops_at_the_time_limit(monkeypatch):
+    now = [0.0]
+    x, site = exchange(monkeypatch, lambda codes, n: now.__setitem__(0, now[0] + 6) or True)
+    monkeypatch.setattr(feeds.time, "time", lambda: now[0])
+    x.get(CODES)
+    assert len(site.asked) == 3 and "5/5" in x.errors[0]
+
+
+def test_wrong_fugle_key_is_reported_once(monkeypatch):
+    x = feeds.Quotes()
+    n = []
+    monkeypatch.setattr(x.s, "get", lambda *a, **k: n.append(1) or type("R", (), {"status_code": 401})())
+    assert x.fugle(["1", "2"]) == {} and len(n) == 1 and x.errors == ["富果：HTTP 401"]
+
+
+def run_feed(e, minutes, broken, monkeypatch, start):
+    real = type(e.quotes).get
+    for i in range(minutes * 3):
+        monkeypatch.setattr(e.quotes, "get", (lambda *a: {}) if broken(i) else (lambda *a: real(e.quotes, *a)))
+        s = start * 60 + i * 20
+        e.clock.t = e.clock.t.replace(hour=s // 3600, minute=s // 60 % 60, second=s % 60)
+        e.poll()
+
+
+@pytest.mark.parametrize("broken", [lambda i: True, lambda i: i % 2 == 0], ids=["down", "flapping"])
+def test_long_outage_reaches_telegram_once_and_so_does_the_recovery(eng, monkeypatch, broken):  # noqa: F811
+    e = eng
+    e.poll()
+    hold(e, e.day_candidates()[0], 1)
+    e.bot.sent.clear()
+    run_feed(e, 12, broken, monkeypatch, 600)
+    warn = [m for m in e.bot.sent if "報價不穩" in m]
+    assert len(warn) == 1 and "停損暫時不會執行" in warn[0] and "富果備援未設定" in warn[0]
+    run_feed(e, 5, lambda i: False, monkeypatch, 613)
+    assert sum("已恢復" in m for m in e.bot.sent) == 1
+
+
+def test_a_short_gap_stays_quiet(eng, monkeypatch):  # noqa: F811
+    eng.poll()
+    eng.bot.sent.clear()
+    run_feed(eng, 2, lambda i: True, monkeypatch, 600)
+    run_feed(eng, 12, lambda i: False, monkeypatch, 602)
+    assert not eng.bot.sent

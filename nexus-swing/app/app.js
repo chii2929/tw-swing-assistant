@@ -601,11 +601,14 @@ function planCardsHTML(title, sub, stocks, note) {
       ${x.veto ? `<p class="warn">${esc(x.veto)}，不買</p>` : ""}
       ${x.plans.map((r, i) => `<div class="plan-r"><div class="plan-k">${r.kind ? PLAN_KIND[r.kind] + (r.kind === "day" ? (r.side > 0 ? "做多" : "放空") : "") : "計畫"}<small>${r.rr} 倍${r.over && !myShares[x.code] ? "<br>超過單筆上限" : ""}</small></div>
         <dl><div><dt>限價</dt><dd>${px(r.limit)}</dd></div><div><dt>停損</dt><dd>${px(r.stop)}</dd></div><div><dt>目標</dt><dd>${px(r.target)}</dd></div></dl>
-        <p data-money="${esc(x.code)}:${i}">${planMoney(x.code, r)}</p></div>`).join("")}
+        <p data-money="${esc(x.code)}:${i}">${planMoney(x.code, r)}</p>${oddsLine(r.odds)}</div>`).join("")}
     </div>`).join("")}
     <p class="dim plan-f">右上角可填自己的股數，清空就用系統股數。盈虧已扣手續費、稅與滑價。${note}</p>
   </section>`;
 }
+// Replayed odds of the plan as a resting limit order (engine: nexus/replay.py). Average is per share.
+const oddsLine = (o) => !o?.filled ? "" : `<p class="odds"><b>回放</b> 成交 ${pct0(o.fill)} · 停利 ${pct0(o.target)} · 停損 ${pct0(o.stop)}<br>平均每張 <span class="${cls(o.avg)}">${sg(Math.round(o.avg * 1000))}</span> 元${o.past?.filled ? `，過去實際 ${o.past.filled} 次平均 <span class="${cls(o.past.avg)}">${sg(Math.round(o.past.avg * 1000))}</span>` : ""}</p>`;
+const pct0 = (v) => Math.round(v * 100) + "%";
 const planSource = {};
 function planBlock(id, title, sub, stocks, note = "") { for (const x of stocks) planSource[x.code + "@" + id] = x; return planCardsHTML(title, sub, stocks, note).replaceAll('data-money="', `data-money="${id}|`); }
 function repriceShares(code) {
@@ -617,7 +620,7 @@ function repriceShares(code) {
 
 function dayPlanHTML() {
   const l = (D?.daytrade_watch || []).map((x) => ({ ...x, plans: (x.plan || []).map((r) => (r.kind ? r : { ...r, kind: "day", win: r.win / 1000, loss: r.loss / 1000, shares: 1000 })) }));
-  return planBlock("day", "當沖候選參考價位", "依前一日收盤", l, "這是參考，不是預掛單；實際等盤中型態成立才進場，停損停利會重算。");
+  return planBlock("day", "當沖候選參考價位", "依前一日收盤", l, "回放是用最近約 60 天走勢重播「直接掛限價」1 萬次，平均為負代表這樣掛不划算。這是參考，不是預掛單；實際等盤中型態成立才進場，停損停利會重算。");
 }
 
 function multiHTML() {

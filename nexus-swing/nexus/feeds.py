@@ -45,6 +45,13 @@ def parse_mis(row: dict) -> dict | None:
             "date": f"{d[:4]}-{d[4:6]}-{d[6:8]}", "ts": ts, "source": "TWSE MIS"}
 
 
+MIS_SECONDS = 15    # one round of exchange quotes may take this long before the backup is asked
+
+
+class FeedError(Exception):
+    pass
+
+
 GAP = 90        # seconds without a real-time quote after which the last trade price is no longer trusted
 
 
@@ -57,37 +64,64 @@ class Quotes:
         self.last: dict[str, dict] = {}
         self.fugle_key = os.getenv("FUGLE_API_KEY", "").strip()
         self.status = "尚未連線"
+        self.errors: list[str] = []           # why the last round was incomplete
+
+    def _mis_batch(self, codes: list[str]) -> dict[str, dict]:
+        out = {}
+        ch = "|".join(f"{m}_{c}.tw" for c in codes for m in ([self.market[c]] if c in self.market else ("tse", "otc")))
+        r = self.s.get("https://mis.twse.com.tw/stock/api/getStockInfo.jsp", timeout=6,
+                       params={"ex_ch": ch, "json": 1, "delay": 0, "_": int(time.time() * 1000)})
+        if r.status_code != 200:
+            raise FeedError(f"HTTP {r.status_code}")
+        for row in r.json().get("msgArray") or []:
+            if q := parse_mis(row):
+                self.market[q["code"]] = row.get("ex") or "tse"
+                old = self.last.get(q["code"])
+                if not q["traded"] and old and old["date"] == q["date"] and old["volume"]:
+                    if q["ts"] - old["ts"] <= GAP or q["volume"] == old["volume"]:
+                        q["price"] = old["price"]   # no print in this snapshot: keep last trade
+                    else:
+                        q["delayed"] = True         # trades were missed during an outage: wait for the next print
+                out[q["code"]] = q
+        return out
 
     def mis(self, codes: list[str]) -> dict[str, dict]:
-        out = {}
-        for i in range(0, len(codes), 25):
-            ch = "|".join(f"{m}_{c}.tw" for c in codes[i:i + 25] for m in ([self.market[c]] if c in self.market else ("tse", "otc")))
-            for attempt in range(3):          # MIS answers an occasional 502
-                r = self.s.get("https://mis.twse.com.tw/stock/api/getStockInfo.jsp", timeout=10,
-                               params={"ex_ch": ch, "json": 1, "delay": 0, "_": int(time.time() * 1000)})
-                if r.status_code < 500:
+        """Every batch stands alone: a failed one is asked once more, and never discards the answers of the others."""
+        out, why, end = {}, {}, time.time() + MIS_SECONDS
+        todo = [codes[i:i + 25] for i in range(0, len(codes), 25)]
+        total = len(todo)
+        for again in (False, True):
+            failed = []
+            for i, batch in enumerate(todo):
+                if time.time() > end or again and i == 1 and len(failed) == 1 and total == len(todo):
+                    failed += todo[i:]              # out of time, or the whole site is down: leave the rest to the backup
                     break
-                time.sleep(1 + attempt)
-            r.raise_for_status()
-            for row in r.json().get("msgArray") or []:
-                if q := parse_mis(row):
-                    self.market[q["code"]] = row.get("ex") or "tse"
-                    old = self.last.get(q["code"])
-                    if not q["traded"] and old and old["date"] == q["date"] and old["volume"]:
-                        if q["ts"] - old["ts"] <= GAP or q["volume"] == old["volume"]:
-                            q["price"] = old["price"]   # no print in this snapshot: keep last trade
-                        else:
-                            q["delayed"] = True         # trades were missed during an outage: wait for the next print
-                    out[q["code"]] = q
+                try:
+                    out |= self._mis_batch(batch)
+                except Exception as e:
+                    failed.append(batch)
+                    why[str(e) if isinstance(e, FeedError) else type(e).__name__] = 1
+            todo = failed
+            if not todo or again or time.time() > end:
+                break
+            time.sleep(1)
+        if todo:
+            self.errors.append(f"證交所 {len(todo)}/{total} 批失敗：{'、'.join(why) or '逾時'}")
         return out
 
     def fugle(self, codes: list[str]) -> dict[str, dict]:
         """Fugle free tier is 60 req/min, so it is only used for the short priority list."""
-        out = {}
+        out, bad, end = {}, set(), time.time() + 12
         for c in codes[:12]:
+            if time.time() > end:
+                bad.add("逾時")
+                break
             r = self.s.get(f"https://api.fugle.tw/marketdata/v1.0/stock/intraday/quote/{c}",
-                           headers={"X-API-KEY": self.fugle_key}, timeout=8)
+                           headers={"X-API-KEY": self.fugle_key}, timeout=6)
             if r.status_code != 200:
+                bad.add(f"HTTP {r.status_code}")
+                if r.status_code in (401, 403, 429):    # bad key or quota used up: more requests cannot help
+                    break
                 continue
             j = r.json()
             lv = lambda k: [[_num(x["price"]), int(x["size"])] for x in j.get(k) or [] if _num(x.get("price")) > 0]
@@ -97,6 +131,8 @@ class Quotes:
                       "low": _num(j.get("lowPrice")), "volume": int(_num((j.get("total") or {}).get("tradeVolume")) * 1000),
                       "asks": lv("asks"), "bids": lv("bids"), "limit_up": round(prev * 1.1, 2), "limit_down": round(prev * 0.9, 2),
                       "date": j.get("date", ""), "ts": _num(j.get("lastUpdated")) / 1e6, "source": "Fugle"}
+        if bad:
+            self.errors.append(f"富果：{'、'.join(sorted(bad))}")
         return out
 
     def yahoo(self, codes: list[str]) -> dict[str, dict]:
@@ -117,27 +153,24 @@ class Quotes:
         return out
 
     def get(self, codes: list[str], priority: list[str] = ()) -> dict[str, dict]:
-        out: dict[str, dict] = {}
-        errors = []
-        try:
-            out |= self.mis(list(codes))
-        except Exception as e:
-            errors.append(f"MIS {type(e).__name__}")
+        self.errors = []
+        known = set(codes)
+        out = self.mis(list(dict.fromkeys([*[c for c in priority if c in known], *codes])))     # holdings go first
         # The Fugle key is shared with the owner's other app (60 requests a minute in all), so it is only a backup here.
         lack = [c for c in priority if c not in out]
         if self.fugle_key and lack:
             try:
                 out |= self.fugle(lack)
             except Exception as e:
-                errors.append(f"Fugle {type(e).__name__}")
+                self.errors.append(f"富果：{type(e).__name__}")
         rest = [c for c in codes if c not in out]
         if len(rest) > len(codes) // 2:
             out |= self.yahoo(rest)
         self.last |= {c: q for c, q in out.items() if not q.get("delayed")}
         src = sorted({q["source"] for q in out.values()})
         self.status = " + ".join(src) if src else "全部來源失敗"
-        if errors:
-            self.status += f"（{'、'.join(errors)}）"
+        if self.errors:
+            self.status += f"（{'；'.join(self.errors)}）"
         return out
 
 

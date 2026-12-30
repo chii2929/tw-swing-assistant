@@ -30,12 +30,21 @@ class Bot:
         except Exception as e:
             return {"ok": False, "description": type(e).__name__}
 
+    @staticmethod
+    def parts(text: str, most: int = 4000) -> list[str]:
+        """Telegram's size limit, cut between lines so that no number is split."""
+        out = []
+        while len(text) > most:
+            i = text.rfind("\n", 0, most + 1)
+            out.append(text[:i] if i > 0 else text[:most])
+            text = text[i + 1:] if i > 0 else text[most:]
+        return [*out, text]
+
     def send(self, text: str) -> bool:
         if not self.ready:
             print("[telegram 未設定]", flush=True)
             return False
-        ok = all(self._call("sendMessage", chat_id=self.chat, text=text[i:i + 4000], disable_web_page_preview=True).get("ok")
-                 for i in range(0, len(text), 4000))
+        ok = all(self._call("sendMessage", chat_id=self.chat, text=x, disable_web_page_preview=True).get("ok") for x in self.parts(text))
         if not ok:
             print("[telegram 傳送失敗]", flush=True)
         return ok
