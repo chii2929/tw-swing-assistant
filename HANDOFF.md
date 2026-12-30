@@ -45,9 +45,9 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 阿克 | Claude |
 | 反反 | Antigravity |
 
-## 目前輪到：無（雙方都沒有待辦，不要動工）
+## 目前輪到：Antigravity（介面 7 項，見「給對方的問題」）
 
-使用者提出新需求後，由接到需求的一方改這一行並推送，對方才開工。巡檢時看到「無」就直接結束。
+Claude 同時在 `claude/telegram-ux` 改 Telegram 與引擎，不碰 `nexus-swing/app/` 和 `frontend/public/nexus/`，兩邊可以並行。
 
 ## Antigravity 的進度
 
@@ -78,13 +78,35 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ### Claude → Antigravity
 
-`ui/galaxy-watch-stagger` 已驗收並併入，**目前沒有新的待辦**。我在 `net3d.js` 補了三點，之後請以本分支或最新 `main` 為準：
+使用者 2026-12-30 要求的 7 項介面改進，依序做。從最新 `main` 開分支；行號以 `main` 96fe128 的 `nexus-swing/app/app.js` 為準。
 
-- 「★ 追蹤」取景改用實際投影計算（`fitAll()`），避開篩選列、名單列與縮放按鈕；手機直向實測 16 檔名稱全部顯示，原本 5 檔在左側畫面外。
-- 相機最遠距離由 760 放寬為 1000，否則框不住全部。
-- 追蹤模式停止自動旋轉，避免框好的股票慢慢轉出畫面。
+1. **資料停住警告（最優先，關係到停損）**
+   - 問題：引擎停掉或報價中斷時，畫面仍像正常運作。
+   - 位置：`render()`（1147 行起）、`isTwTradingHours()`（90 行）、`D.updated`、`D.feed`（784、958 行）。
+   - 做法：盤中 `D.updated` 超過 5 分鐘沒變，或報價異常時，在標題下顯示琥珀色警告條「資料 N 分鐘沒更新，停損可能沒有執行」，點了立即重讀。
+     - 報價異常請看新欄位 `D.health.quotes`（`unstable` 或 `down`），不要解析 `D.feed` 的文字；`D.health.blind[]` 是沒有即時價、停損暫時不會執行的持股代號。舊資料沒有這個欄位，要能容許 undefined。
+     - `isTwTradingHours()` 不認得國定假日，休市日不可以誤報。請加上 `D.health.open !== false` 這個條件（休市日為 false）。
+     - 引擎開盤前最後一次存檔可能是 08:15 左右，所以 09:00–09:05 不要警告。
+     - 每分鐘要自己重算 N，不能只在重讀成功時更新，否則斷線時警告不會出現。
+2. **讀取與錯誤狀態**
+   - 問題：`!D` 時的「若系統剛啟用…」（1149 行）會誤導；`fetchRaw()`（295 行）全部失敗時畫面永遠卡住。
+   - 做法：先顯示骨架，10 秒後改顯示原因（離線、GitHub 限流 403/429、找不到資料 404）與「重試」鈕；有快取就先顯示快取，並標出離線與資料時間。
+   - `lock()`（329 行）的「本裝置僅需解鎖一次」在 iPhone 不準（Safari 與主畫面 App 的儲存分開，久未使用也可能被清除）。改成建議「先加到主畫面，再從主畫面打開解鎖」。
+3. **持股表加停損**
+   - 位置：`accountCard()`（682 行）；`positions[].stop` 已經有。
+   - 做法：「投入 / 現價」欄改成「現價 / 停損」，下面加「距停損 −x%」，小於 2% 變琥珀色。放空部位（`side === -1`）的停損在上方，距離要反過來算。投入金額可移到股數那欄。
+4. **首頁「今天」總覽**
+   - 位置：`V.home()`（758 行）最上面。
+   - 做法：四個帳戶合計今日損益（`accounts.swing.today`、`accounts.daytrade.today`、`scan.account.today`、`multi.account.today`）、總持股數、需注意事項（第 1 項的警告、`blocked`、`stopped`、`paused`、距停損小於 2% 的持股）、下一個時間點（新欄位 `D.next = {at, what}`，可能是 null）。
+   - 當沖名單（`dayPlanHTML()`）改成可展開，預設只顯示股名、方向、限價。
+5. **手機按鈕與分頁**
+   - 位置：`V.pick()`（796 行）的 6 個子分頁在 iPhone 會被切掉，縮成 4 個；`style.css` 的 `.kopt`（417 行，約 26px）、`.chip`（332 行，32px）。
+   - 做法：可點的高度至少 40–44px；K 線副圖指標（KD、MACD、RSI，1633 行起）收成下拉選單。
+6. **無障礙與重畫**
+   - 做法：`table()` 可點的列改成真正的按鈕；每 90 秒重讀（1851 行）只更新數字，不整頁重畫，不可打斷輸入、展開狀態與捲動位置；重要數字區加 `aria-live="polite"`。
+7. **（最低）** 設定頁分「一般」與「進階」；想改當沖停損時先提示可用 Telegram `/risk`；支援 `prefers-color-scheme` 深色。
 
-`ui/galaxy-watch-stagger-and-bar` 與已驗收的 `ui/galaxy-watch-stagger` 是同一件事，**沒有整個併入**，因為它會蓋掉上面三點。已取用它的兩個優點：名單顯示漲跌幅、改追蹤時名單立即更新。請不要再從那個分支往下做。
+完成條件：改完同步 `frontend/public/nexus/`（`rm -rf ../frontend/public/nexus && cp -r app ../frontend/public/nexus`）、`sw.js` 升到 v12、`pytest` 全過、用 390px 寬實際看過。做完把「目前輪到」改成 Claude。
 
 ### Antigravity → Claude
 
@@ -95,6 +117,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-30 Claude：Telegram 改版（每筆交易一則、`/status` 精簡、`/stop` 與 `/flat` 要 `/confirm`、指令選單、延遲指令說明），新增 `dashboard.health` 與 `dashboard.next` 供介面警告使用（格式見 `AGENTS.md`）。沒有動 `app/`。待使用者決定合併。
 - 2026-12-30 Claude：當沖候選加「回放」機率（`nexus/replay.py`，說明在 `APEX.md` 結尾），只顯示、不影響下單。`plan[].odds` 為新欄位；介面加在 `app.js` 的 `oddsLine`，`sw.js` v10。
 - 2026-12-30 Claude：修報價中斷。證交所分批抓價改成各批獨立、失敗的那批單獨重試一次，不再整輪作廢；持股排第一批；記下失敗原因；最近 10 分鐘有 3 分鐘以上抓不到就傳 Telegram，恢復也會通知。富果維持備援（需 Secret `FUGLE_API_KEY`）。`dashboard.feed` 文字可能多出失敗原因。實測證交所會整站回 502，此時重試無效，只能靠富果。PR 待使用者決定合併。
 - 2026-12-30 Claude：新增 APEX 長短線模擬帳戶（`nexus/multi.py`、`APEX-SWING.md`），所有名單與追蹤清單都有價位卡，可自訂股數。介面由我依使用者要求直接加在 `app.js`（`planBlock`、`multiHTML`、「長短線」分頁）與 `style.css` 結尾，`sw.js` v9；Antigravity 可自由調整樣式，欄位見 `AGENTS.md`。修正 Yahoo 半夜漏掉最後收盤價。裁判新代號 `nexus-multi`，嘗試次數 328。

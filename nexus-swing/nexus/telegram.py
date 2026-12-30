@@ -11,6 +11,16 @@ class Rich(str):
     """Text with Telegram HTML tags. Everything that is not a tag must already be escaped."""
 
 
+class Command(str):
+    """A command line plus when the owner sent it (epoch seconds)."""
+    at: float | None = None
+
+
+MENU = {"status": "帳戶與持股", "day": "當沖名單與價位", "multi": "長短線掛單", "plan": "追蹤清單價位", "advice": "波段建議", "scan": "全市場與熱門分類", "trades": "最近交易",
+        "watch": "追蹤清單", "risk": "當沖單日停損上限", "pause": "暫停買進（停損照常）", "resume": "恢復自動交易", "flat": "全部平倉（會再確認）", "stop": "完全停機（會再確認）",
+        "review": "AI 覆盤", "help": "所有指令"}
+
+
 class Bot:
     def __init__(self) -> None:
         self.token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -57,6 +67,10 @@ class Bot:
             print("[telegram 傳送失敗]", flush=True)
         return ok
 
+    def menu(self) -> bool:
+        """The list behind Telegram's menu button."""
+        return bool(self.ready and self._call("setMyCommands", commands=[{"command": k, "description": v} for k, v in MENU.items()]).get("ok"))
+
     def commands(self, offset: int) -> tuple[list[str], int]:
         """New commands (with their arguments) from the owner's chat only."""
         if not self.ready:
@@ -67,5 +81,6 @@ class Bot:
             m = u.get("message") or {}
             if str((m.get("chat") or {}).get("id")) == self.chat and str(m.get("text", "")).startswith("/"):
                 head, *args = m["text"].split()
-                out.append(" ".join([head.split("@")[0].lower(), *args]))
+                out.append(c := Command(" ".join([head.split("@")[0].lower(), *args])))
+                c.at = m.get("date")
         return out, offset

@@ -12,10 +12,13 @@ import pandas as pd
 from . import ai, apex as A, backtest as B, broker as BK, feeds, judge, multi as M, news, pick, replay as R, store, strategy as S, sync, themes, trader, universe as U
 from . import info as I
 from .market import add_business_days, ceil_tick, fee, floor_tick, hm, now, tax
-from .telegram import Bot, Rich
+from .telegram import MENU, Bot, Rich
 
 TAIEX = "t00"
 KIND = {"swing": "波段", "daytrade": "當沖", "scan": "全市場", "multi": "長短線"}     # experiments last: their failures must not delay the others
+LATE, CONFIRM = 120, 600              # seconds: a command this old was sent while no engine was running; how long a confirmation stays valid
+ASK = {"/stop": "🛑 要完全停機嗎？\n停機後不再送出任何委託，停損也不會執行。只想停止買進請改用 /pause。",
+       "/flat": "🛑 要全部平倉嗎？\n會賣出四個帳戶的所有持股，並暫停買進。現在不能賣的，排到下次開盤。"}
 PAPER = {"scan": "paper_scan", "multi": "paper_ms"}                    # never reach a real broker, whatever the mode
 SUFFIX = {"swing": "", "daytrade": "_dt"}
 REGIME = {"bull": "多頭", "neutral": "震盪", "bear": "空頭"}
@@ -42,6 +45,8 @@ class Engine:
         self._gaps: list[tuple[float, float]] = []      # (time, seconds without live quotes) over the last ten minutes
         self._polled = self._warned = 0.0
         self._down = False
+        self._blind: list[str] = []
+        self._menu = False
         self.trader = trader.Desk()
         self._bar_done = ""
         self._news: list[dict] = store.read("dashboard", {}).get("news", [])
@@ -435,6 +440,7 @@ class Engine:
         now, t = self.clock().timestamp(), hm(self.clock())
         held = list(dict.fromkeys(c for s in KIND for c in self.state["books"][self.book_key(s)]["positions"]))
         blind = [c for c in held if c not in new or str(new[c].get("source", "")).startswith("Yahoo")]
+        self._blind = blind
         gap, self._polled = min(now - self._polled, 60) if self._polled else 0, now
         if not "09:00" <= t <= "13:30":
             return
@@ -449,6 +455,24 @@ class Engine:
         elif self._down and not (bad or blind) and (not self._gaps or now - self._gaps[-1][0] >= 180):
             self._down = False
             self.log("風控", "✅ 即時報價已恢復，停損與買賣照常", True)
+
+    def health(self) -> dict:
+        """For the app's warning bar: are live prices arriving, and which holdings have none (their stops cannot fire)."""
+        on = "09:00" <= hm(self.clock()) <= "13:30" and self.is_open(self.today) and self._polled > 0
+        missing = sum(g[1] for g in self._gaps)
+        failing = bool(self._gaps) and self._gaps[-1][0] >= self._polled - 60       # not merely some gaps nine minutes ago
+        return {"open": self.is_open(self.today), "quotes": "idle" if not on else "down" if failing and missing >= 180 else "unstable" if failing and missing >= 60 or self._blind else "ok",
+                "missing": round(missing), "blind": self._blind if on else [], "reason": self.feed_reason() if on and (failing or self._blind) else None}
+
+    def next_event(self) -> dict | None:
+        """The next thing the owner may want to be around for."""
+        t = self.clock()
+        for i in range(12):
+            day = (t + timedelta(days=i)).strftime("%Y-%m-%d")
+            for at, what in (("08:12", "當沖名單定案"), ("09:00", "開盤"), ("13:15", "當沖全部平倉"), ("13:30", "收盤"), ("16:30", "盤後報告")):
+                if self.is_open(day) and (i or at > hm(t)):
+                    return {"at": f"{day} {at}", "what": what}
+        return None
 
     def poll(self) -> None:
         prio = [*[c for s in KIND for c in self.state["books"][self.book_key(s)]["positions"]], *[p["code"] for p in self.state["plan"].get("picks", [])], *self.day_candidates()]
@@ -504,6 +528,8 @@ class Engine:
         return U.NAMES.get(code) or (pos or next((r for r in self.source.get("picks", []) if r["code"] == code), {})).get("name", code)
 
     def _fill(self, side: str, code: str, n: int, px: float, kind: str, why: str, name: str, sent: datetime) -> None:
+        for x in (f"{side}{code}", f"{'short' if side == 'sell' else 'cover'}{code}"):
+            (self.book["day"].get("waiting") or {}).pop(x, None)
         if (rec := self.state.get("judge", {}).get("books", {}).get(self.key)) is not None:
             rec["trades"].append([sent.strftime("%Y-%m-%dT%H:%M:%S+08:00"), code, side, n, round(px, 4)])
         self.book["fills"].insert(0, {"t": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "side": side, "code": code, "name": name,
@@ -516,11 +542,10 @@ class Engine:
             return False
         if not n or n * q["price"] * 1.005 > b["cash"]:
             return False
-        self.announce("buy", code, f"📡 訊號觸發：{KIND[kind]}買進 {name}({code}) 現價 {q['price']:g}\n理由：{why}",
-                      f"📤 送出委託：買進 {name}({code}) {n:,} 股，限價 {limit:g}，停損 {stop:g} [{self.desk.label}]")
+        self.announce("buy", code, f"{KIND[kind]}買進 {name}({code}) {n:,} 股，限價 {limit:g}", why)
         judge.ledger(self.state, self.key, b, self.today, self.rule())
         sent = self.clock()
-        n, px = self.desk.execute("buy", code, n, q, limit)
+        want, (n, px) = n, self.desk.execute("buy", code, n, q, limit)
         if not n:
             return False
         amt = n * px
@@ -531,18 +556,17 @@ class Engine:
                                 "initial_stop": stop, "held": 0, "exit": None, "atr": atr, "target": target,
                                 "opened": self.today, "opened_at": self.clock().strftime("%H:%M:%S"), "why": why}
         self._fill("buy", code, n, px, kind, why, name, sent)
-        self.log("買進", f"🔴 {KIND[kind]}買進 {name}({code})\n{n:,} 股 @ {px:g}，成本 NT${cost:,.0f}\n停損 {stop:g}"
-                 + (f"｜目標 {target:.2f}" if target else "") + f"\n理由：{why}\n[{self.desk.label}｜{q['source']}]", True)
+        self.log("買進", f"🔴 {KIND[kind]}買進 {name}({code})\n{self.lots(n, want)} @ {px:g}，成本 {cost:,.0f} 元\n停損 {stop:g}"
+                 + (f"　停利 {target:g}" if target else "") + f"\n理由：{why}\n[{self.desk.label}]", True)
         return True
 
     def sell(self, code: str, why: str) -> bool:
         p, q = self.book["positions"][code], self.q[code]
         if p.get("side", 1) < 0:
             return self.cover(code, why)
-        self.announce("sell", code, f"📡 訊號觸發：{KIND[p['kind']]}賣出 {p['name']}({code}) 現價 {q['price']:g}\n原因：{why}",
-                      f"📤 送出委託：賣出 {p['name']}({code}) {p['shares']:,} 股 [{self.desk.label}]")
+        self.announce("sell", code, f"{KIND[p['kind']]}賣出 {p['name']}({code}) {p['shares']:,} 股", why)
         sent = self.clock()
-        n, px = self.desk.execute("sell", code, p["shares"], q)
+        want, (n, px) = p["shares"], self.desk.execute("sell", code, p["shares"], q)
         if not n:
             return False
         b, amt = self.book, n * px
@@ -563,18 +587,34 @@ class Engine:
                                "in": f"{p['opened']} {p['opened_at']}", "out": self.clock().strftime("%Y-%m-%d %H:%M:%S"),
                                "pnl": round(pnl), "ret": round(pnl / cost, 4), "held": p["held"], "why": why})
         self._fill("sell", code, n, px, p["kind"], why, p["name"], sent)
-        self.log("賣出", f"{'🎉' if pnl > 0 else '🟢'} {KIND[p['kind']]}賣出 {p['name']}({code})\n{n:,} 股 @ {px:g}（進價 {p['entry']:g}）\n"
-                 f"淨損益 NT${pnl:+,.0f}（{pnl / cost:+.2%}，已扣稅費）\n原因：{why}\n[{self.desk.label}｜{q['source']}]", True)
+        self.log("賣出", f"{self.verdict(pnl, cost)}\n{KIND[p['kind']]}賣出 {p['name']}({code})\n{self.lots(n, want)} @ {px:g}（買進 {p['entry']:g}）\n原因：{why}\n[{self.desk.label}]", True)
         return True
 
-    def announce(self, side: str, code: str, signal: str, order: str) -> None:
-        """Push signal and order once per side/code/day; retries of an unfilled order stay silent."""
-        sent, key = self.book["day"].setdefault("sent", []), f"{side}{code}"
-        if key not in sent:
+    @staticmethod
+    def lots(n: int, want: int) -> str:
+        return f"{n:,} 股" + (f"（委託 {want:,}，部分成交）" if n < want else "")
+
+    @staticmethod
+    def verdict(pnl: float, cost: float) -> str:
+        return f"{'✅ 賺' if pnl > 0 else '❌ 賠'} {abs(pnl):,.0f} 元（{pnl / cost:+.2%}，已扣稅費）"
+
+    def announce(self, side: str, code: str, order: str, why: str) -> None:
+        """Journal an order once per side/code/day. The owner hears about the fill, or about an order that stays unfilled."""
+        day, key = self.book["day"], f"{side}{code}"
+        if key not in (sent := day.setdefault("sent", [])):
             sent.append(key)
-            loud = self.sleeve not in PAPER     # experiments only report fills, to keep the chat readable
-            self.log("訊號", signal, loud)
-            self.log("委託", order, loud)
+            self.log("委託", f"{order}\n理由：{why} [{self.desk.label}]")
+            if self.sleeve not in PAPER or side in ("sell", "cover"):      # an experiment's missed entry is not worth a message
+                day.setdefault("waiting", {})[key] = [self.clock().timestamp(), order]
+
+    def unfilled(self) -> None:
+        """One message for each order that has not filled within a minute, whether or not it is still being retried."""
+        wait = self.book["day"].get("waiting") or {}
+        for key, (at, order) in list(wait.items()):
+            if self.clock().timestamp() - at >= 60:
+                del wait[key]
+                out = key.startswith(("sell", "cover"))
+                self.log("委託", f"⏳ 還沒成交：{order}\n" + ("可能跌停、漲停鎖住或沒有報價，系統會繼續重試" if out else "價格不在限價內，符合條件時才會再試"), True)
 
     def blocked(self) -> str | None:
         d = self.book["day"]
@@ -606,6 +646,9 @@ class Engine:
         t = hm(self.clock())
         if not any(q["date"] == self.today for q in self.q.values()):
             return
+        for sleeve in KIND:
+            with self.using(sleeve), self.shield():
+                self.unfilled()
         fresh_day = self.book["day"].get("date") != self.today
         for sleeve in KIND:
             with self.using(sleeve), self.shield():
@@ -1179,7 +1222,7 @@ class Engine:
         q, b = self.fresh(code, "daytrade"), self.book
         if not q or self.desk.live or not isinstance(self.desk, BK.PaperBroker) or n * q["price"] * 1.005 > b["cash"]:
             return False
-        self.announce("short", code, f"📡 訊號觸發：當沖放空 {name}({code}) 現價 {q['price']:g}\n理由：{why}", f"📤 送出委託：先賣 {name}({code}) {n:,} 股，最低 {limit:g}，停損 {stop:g} [{self.desk.label}]")
+        self.announce("short", code, f"當沖放空 {name}({code}) {n:,} 股，最低 {limit:g}", why)
         judge.ledger(self.state, self.key, b, self.today, self.rule())
         sent = self.clock()
         n, px = self.desk.execute("sell", code, n, q, limit)
@@ -1191,13 +1234,13 @@ class Engine:
         b["positions"][code] = {"code": code, "name": f"{name}（空）", "kind": "daytrade", "shares": n, "entry": round(px, 3), "cost": cost, "stop": stop, "initial_stop": stop, "held": 0,
                                 "exit": None, "atr": atr, "target": target, "opened": self.today, "opened_at": self.clock().strftime("%H:%M:%S"), "why": why, "side": -1}
         self._fill("sell", code, n, px, "daytrade", why, f"{name}（空）", sent)
-        self.log("放空", f"🟣 當沖放空 {name}({code})\n{n:,} 股 @ {px:g}，占用 NT${cost:,.0f}\n停損 {stop:g}｜目標 {target:.2f}\n理由：{why}\n[{self.desk.label}｜{q['source']}]", True)
+        self.log("放空", f"🟢 當沖放空 {name}({code})\n{n:,} 股 @ {px:g}，占用 {cost:,.0f} 元\n停損 {stop:g}　停利 {target:g}\n理由：{why}\n[{self.desk.label}]", True)
         return True
 
     def cover(self, code: str, why: str) -> bool:
         b, q = self.book, self.q[code]
         p = b["positions"][code]
-        self.announce("cover", code, f"📡 訊號觸發：當沖回補 {p['name']}({code}) 現價 {q['price']:g}\n原因：{why}", f"📤 送出委託：買回 {p['name']}({code}) {p['shares']:,} 股 [{self.desk.label}]")
+        self.announce("cover", code, f"當沖回補 {p['name']}({code}) {p['shares']:,} 股", why)
         sent = self.clock()
         n, px = self.desk.execute("buy", code, p["shares"], q)
         if n != p["shares"]:
@@ -1212,7 +1255,7 @@ class Engine:
         b["trades"].insert(0, {"code": code, "name": p["name"], "kind": "daytrade", "shares": n, "entry": p["entry"], "exit": round(px, 2), "in": f"{p['opened']} {p['opened_at']}",
                                "out": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "pnl": round(pnl), "ret": round(pnl / p["cost"], 4), "held": p["held"], "why": why, "side": -1})
         self._fill("buy", code, n, px, "daytrade", why, p["name"], sent)
-        self.log("回補", f"{'🎉' if pnl > 0 else '🟢'} 當沖回補 {p['name']}({code})\n{n:,} 股 @ {px:g}（放空價 {p['entry']:g}）\n淨損益 NT${pnl:+,.0f}（{pnl / p['cost']:+.2%}，已扣稅費）\n原因：{why}\n[{self.desk.label}｜{q['source']}]", True)
+        self.log("回補", f"{self.verdict(pnl, p['cost'])}\n當沖回補 {p['name']}({code})\n{n:,} 股 @ {px:g}（放空 {p['entry']:g}）\n原因：{why}\n[{self.desk.label}]", True)
         return True
 
     # ---- Claude as the paper day trader ----
@@ -1339,19 +1382,23 @@ class Engine:
             rec["nav"].append([day, round(eq, 2), round(b["cash"], 2)])
 
     def summary(self) -> str:
-        lines = []
+        """One short paragraph per account, one line per holding."""
+        out = []
         for sleeve in KIND:
             with self.using(sleeve):
-                b, st = self.book, self.stats()
-                prev = self.prev_equity()
-                eq = self.equity()
-                lines.append(f"【{KIND[sleeve]}{'觀察' if sleeve != 'swing' else ''}帳戶】NT${eq:,.0f}｜今日 {eq - prev:+,.0f}（{eq / prev - 1:+.2%}）｜累計 {eq / b['initial'] - 1:+.2%}")
+                b, st, eq = self.book, self.stats(), self.equity()
                 today = [t["pnl"] for t in b["trades"] if t["out"].startswith(self.today)]
-                lines.append(f"　已平倉 {st['n']} 筆｜勝率 {st['win_rate']:.0%}｜獲利因子 {st['pf'] or '—'}" + (f"｜今日 {len(today)} 筆 {sum(today):+,}" if today else ""))
+                lines = [f"【{KIND[sleeve]}】{eq:,.0f} 元　今日 {eq - self.prev_equity():+,.0f}",
+                         f"累計 {eq / b['initial'] - 1:+.2%}" + (f"　平倉 {st['n']} 筆　勝率 {st['win_rate']:.0%}" if st["n"] else "　還沒有平倉") + (f"　今日 {len(today)} 筆 {sum(today):+,}" if today else "")]
                 for c, p in b["positions"].items():
                     px = self.price(c)
-                    lines.append(f"　・{p['name']}({c}) {p['shares']:,}股 {p['entry']:g}→{px:g}（{p.get('side', 1) * (px / p['entry'] - 1):+.1%}）停損 {p['stop']:g}" + (f"｜待出場：{p['exit']}" if p["exit"] else ""))
-        return "\n".join(lines)
+                    lines.append(f"・{p['name']} {c}　{p['shares']:,}股　{p['entry']:g}→{px:g}（{p.get('side', 1) * (px / p['entry'] - 1):+.1%}）　停損 {p['stop']:g}" + ("　待出場" if p["exit"] else ""))
+                out.append("\n".join(lines))
+        return "\n\n".join(out)
+
+    def status_text(self) -> str:
+        head = "🛑 已停機，停損也不會執行" if self.state["stopped"] else "⏸ 暫停買進，停損照常" if self.state["paused"] else "🤖 運作中"
+        return Rich(f"{head}（{self.broker.label}）\n報價：{escape(self.quotes.status)}\n\n" + re.sub(r"【(.+?)】", r"<b>【\1】</b>", escape(self.summary())))
 
     def advice(self) -> str:
         p = self.state["plan"]
@@ -1449,7 +1496,14 @@ class Engine:
         if self.state.get("tg_bot", bot) != bot or ("tg_bot" not in self.state and self.state["tg_offset"]):
             self.state["tg_offset"] = 0
         self.state["tg_bot"] = bot
+        if self.state.get("menu") != (want := f"{bot}:{','.join(MENU)}") and not self._menu:
+            self._menu = True               # one try per run
+            if self.bot.menu():
+                self.state["menu"] = want
         cmds, self.state["tg_offset"] = self.bot.commands(self.state["tg_offset"])
+        late = [a for c in cmds if (a := getattr(c, "at", None)) and self.clock().timestamp() - a > LATE]
+        if late:                            # nobody was listening when it was sent (see README, "Telegram")
+            self.bot.send(f"📨 收到你 {datetime.fromtimestamp(min(late), self.clock().tzinfo):%m-%d %H:%M} 傳的指令。剛才引擎沒在線上或正在忙，現在處理。")
         if cmds and self.quiet:             # the owner asked, so answer even on a holiday
             self.quiet = False
             try:
@@ -1464,6 +1518,19 @@ class Engine:
             c, *args = line.split()
             if c == "/start" and args and args[0].partition("_")[0] in ("watch", "unwatch"):      # button in the app: t.me/<bot>?start=watch_2330
                 c, *args = ["/" + args[0].partition("_")[0], *args[0].split("_")[1:]]
+            if c in ASK:
+                n = sum(len(self.state["books"][self.book_key(s)]["positions"]) for s in KIND)
+                self.state["confirm"] = {"cmd": c, "until": self.clock().timestamp() + CONFIRM}
+                self.bot.send(f"{ASK[c]}\n目前持股 {n} 檔。\n\n確定要執行請在 10 分鐘內點 /confirm\n不要就不用理會")
+                continue
+            if c == "/confirm":
+                ask = self.state.pop("confirm", None)
+                if not ask or (getattr(line, "at", None) or self.clock().timestamp()) > ask["until"]:
+                    self.bot.send("沒有等待確認的指令，或已超過 10 分鐘，沒有執行任何動作。")
+                    continue
+                c = ask["cmd"]
+            if c in ("/pause", "/resume"):
+                self.state.pop("confirm", None)
             if c == "/pause":
                 self.state["paused"] = True
                 self.log("指令", "⏸ 已暫停開新倉（停損與平倉照常）。/resume 恢復", True)
@@ -1488,7 +1555,7 @@ class Engine:
                                 p["exit"] = p["exit"] or "緊急煞車"
                 self.log("指令", "🛑 緊急煞車：已平倉或排入下次開盤平倉，並暫停開新倉", True)
             elif c in ("/status", "/start"):
-                self.bot.send(f"🤖 {self.broker.label}{'（暫停中）' if self.state['paused'] else ''}｜{self.quotes.status}\n{self.summary()}")
+                self.bot.send(self.status_text())
             elif c == "/risk":
                 a = (args or ["?"])[0].replace(",", "")
                 if a in ("auto", "自動") or re.fullmatch(r"\d{1,7}", a):
@@ -1512,7 +1579,7 @@ class Engine:
                 ts = self.both("trades", KIND)[:10]
                 self.bot.send("🧾 最近交易\n" + ("\n".join(f"{t['out'][5:16]} {t['name']} {KIND[t['kind']]} {t['pnl']:+,}（{t['ret']:+.2%}）" for t in ts) or "尚無已平倉交易"))
             else:
-                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/scan 全市場與熱門分類\n/watch 代號… 加入追蹤　/unwatch 代號… 移除　/review AI 覆盤\n/day 當沖名單與價位\n/multi 長短線候選與價位\n/plan 追蹤清單價位（/plan 2330 500 用 500 股換算）\n/risk 金額 設定當沖單日最多虧多少\n/pause 暫停買進（停損照常）\n/stop 完全停機（不送任何單）\n/flat 全部平倉並暫停\n/resume 恢復")
+                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/scan 全市場與熱門分類\n/watch 代號… 加入追蹤　/unwatch 代號… 移除　/review AI 覆盤\n/day 當沖名單與價位\n/multi 長短線候選與價位\n/plan 追蹤清單價位（/plan 2330 500 用 500 股換算）\n/risk 金額 設定當沖單日最多虧多少\n/pause 暫停買進（停損照常）\n/stop 完全停機，連停損都停（要確認）\n/flat 全部平倉並暫停（要確認）\n/resume 恢復")
 
     def session(self, publish, deadline: float) -> str:
         """Run until the close. Returns 'handoff' when the host's time limit is near."""
@@ -1589,7 +1656,7 @@ class Engine:
             self.settle(self.today, {c: x["price"] for c, x in q.items()})
             self.mark(self.today, "close")
             self.score_choices()
-            self.log("收盤", f"🔔 {self.today} 收盤結算\n{self.summary()}", True)
+            self.log("收盤", f"🔔 {self.today} 收盤結算\n\n{self.summary()}\n\n到晚上 9 點前引擎會休息，這段時間傳的指令可能要等半小時以上才會回。", True)
 
     def settle(self, day: str, closes: dict[str, float]) -> None:
         for sleeve in KIND:
@@ -1701,7 +1768,7 @@ class Engine:
             "chips": {c: {"institutional": x, "margin": self.info.get("margin", {}).get(c), "whale": self.info.get("whale", {}).get(c), "top_buy": [], "top_sell": []} for c, x in self.info.get("chips", {}).items() if c in need},
             "fundamentals": {c: x for c, x in self.info.get("fundamentals", {}).items() if c in need}, "info_at": self.info.get("at"),
             "daytrade_watch": self.day_watch(), "day_pick": {k: v for k, v in ((self.state.get("apex") or {}).get("pick") or {}).items() if k != "ts"}, "watchlist": watch, "graph": I.graph(self.state.get("watch_rows", [])),
-            "updated": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "mode": self.mode, "broker": self.broker.label, "feed": self.quotes.status,
+            "updated": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "mode": self.mode, "broker": self.broker.label, "feed": self.quotes.status, "health": self.health(), "next": self.next_event(),
             "paused": self.state["paused"], "stopped": self.state["stopped"], "blocked": self.blocked(), "accounts": acc, "positions": [p for p in pos if p["kind"] not in PAPER],
             "trades": self.both("trades")[:200], "fills": self.both("fills")[:200], "gate": self.gate(), "diary": self.state["diary"][:60], "ai_usage": self.state.get("ai_usage"),
             "plan": {**{k: v for k, v in plan.items() if k != "rank"}, "picks": picks}, "rank": [{k: v for k, v in r.items() if k not in ("avg_volume", "turnover")} for r in plan.get("rank", [])],
