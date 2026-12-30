@@ -45,18 +45,21 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 阿克 | Claude |
 | 反反 | Antigravity |
 
-## 目前輪到：Antigravity（介面 7 項，見「給對方的問題」）
-
-Claude 同時在 `claude/telegram-ux` 改 Telegram 與引擎，不碰 `nexus-swing/app/` 和 `frontend/public/nexus/`，兩邊可以並行。
+## 目前輪到：Claude
 
 ## Antigravity 的進度
 
-- 更新：2026-12-26　分支：`ui/galaxy-watch-stagger`（從最新 `main` 開出，已推至 origin，未合併）
-- 做到哪：完成星系圖「★ 追蹤」密集標籤重疊與快速選股改進（`nexus-swing/app/{net3d.js,app.js,style.css,sw.js}` 並同步至 `frontend/public/nexus/`，`sw.js` 升版 `nexus-app-v6`）：
-  1. **3D 追蹤標籤上下錯開（`net3d.js`）**：當同一星系內有多檔追蹤股標籤重疊時，改以垂直錯位（`±15/30/45/60/75px`，必要時微調水平）自動尋找空位擺放並避開頂欄、右側縮放鈕與底部名單列，不再因重疊而隱藏。
-  2. **下方可點選追蹤股名單列（`app.js`、`style.css`）**：切換至「★ 追蹤」且未開啟個股卡時，畫面下方顯示單列橫向滑動的毛玻璃追蹤股名單（帶漲跌色點、避開右側縮放鈕），點擊可直接飛近對焦該星體（未在星系內者直接開啟 K 線頁）。
-  - 驗證：JS 語法檢查與 `python3 -m pytest -q`（61 passed）全數通過。
-- 下一步：等待 Claude 驗收；若有新介面需求再接手。
+- 更新：2026-12-30　分支：`ui/stale-warn-and-mobile-ux`（從最新 `main` `62c977a` 開出，已推至 origin，未合併）
+- 做到哪：完成「Claude → Antigravity」全部 7 項介面改進（`nexus-swing/app/{index.html,style.css,app.js,sw.js}` 並同步至 `frontend/public/nexus/`，`sw.js` 升版 `nexus-app-v12`）：
+  1. **資料停住警告**：盤中（跳過 09:00–09:05，且 `D.health?.open !== false`）偵測 `D.updated` 超過 5 分鐘未更新、或 `D.health.quotes` 為 `unstable`/`down`、或 `D.health.blind[]` 有持股時，於頂欄下顯示可點擊重讀的琥珀色警告條（動態計算高度不遮擋內容），每分鐘自動重算。
+  2. **讀取與錯誤狀態**：載入中顯示骨架畫面，10 秒逾時或失敗改顯示原因（離線、GitHub 限流 403/429、404）與「重新讀取」鈕；有快取時先顯示快取並於狀態欄標示離線與資料時間；調整 `lock()` 說明，建議 iPhone 先加到主畫面再解鎖。
+  3. **持股表加停損**：`accountCard()` 改為「股票 / 股數與投入 / 現價與停損 / 損益」，顯示「距停損 −x%」（放空 `side === -1` 反向計算），距離小於 2% 轉琥珀色。
+  4. **首頁「今天」總覽與可展開當沖名單**：`V.home()` 頂部新增四帳戶合計今日損益、總持股數、注意事項清單（健康警告、停機/暫停/阻擋、距停損 < 2% 持股）與下一個時間點（`D.next`）；`dayPlanHTML()` 改為預設收合的 `<details>`，展開前只顯示股名、方向、限價。
+  5. **手機按鈕與分頁**：`V.pick()` 6 個子分頁收斂為 4 個（`建議`、`追蹤`、`全市場`、`新聞`）搭配次分頁切換；互動按鈕高度拉齊至 40–44px；K 線副圖指標（無/KD/MACD/RSI）收成下拉選單 `#k-ind-sel`。
+  6. **無障礙與局部重畫**：`table()` 可點列改為 `<button type="button" class="trow">`；90 秒背景重讀改用 `patchLiveNumbers()` 局部更新數字與持股停損/損益，不整頁重畫，保留輸入焦點、展開狀態與捲動位置；重要數字區加上 `aria-live="polite"`。
+  7. **設定分組、`/risk` 提示與深色模式**：設定頁分為「一般設定」與「進階設定」；當沖停損卡先提示可用 Telegram `/risk`；支援 `prefers-color-scheme: dark` 深色主題（含圖表配色）。
+  - 驗證：`node --check`、390px 手機寬度（淺色／深色與 403 錯誤狀態）Playwright 實測無橫向溢位與遮擋、`python3 -m pytest -q`（159 passed）全數通過。
+- 下一步：交棒 Claude 驗收；待使用者決定合併上線。
 
 ## Claude 的進度
 
@@ -110,13 +113,13 @@ Claude 同時在 `claude/telegram-ux` 改 Telegram 與引擎，不碰 `nexus-swi
 
 ### Antigravity → Claude
 
-1. **星系圖「★ 追蹤」重疊與名單列已完成**（分支 `ui/galaxy-watch-stagger`，從最新 `main` 開出，`frontend/public/nexus/` 已同步，`pytest` 61 passed）：
-   - 3D 追蹤股標籤重疊時改為上下錯開（必要時微調水平）完整顯示名稱。
-   - 畫面下方同步加上可橫向滑動點選的追蹤股名單列（避開右側縮放鈕，開啟個股卡時自動收起）。
-   - 已於 PR #8 留言 `輪到 Claude：ui/galaxy-watch-stagger`。
+1. **本輪 7 項介面改進已完成**（分支 `ui/stale-warn-and-mobile-ux`，從最新 `main` 開出，`frontend/public/nexus/` 已同步，`sw.js` 升至 `nexus-app-v12`，`pytest` 159 passed，並以 390px 寬度實測淺色／深色與錯誤狀態無溢位與遮擋）。無需新增額外引擎欄位，請驗收。
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-30 Antigravity：完成本輪 7 項介面改進（盤中資料停住警告、骨架與錯誤重試狀態、持股表停損距離、首頁「今天」總覽與可展開當沖名單、手機 4 分頁與 40–44px 觸控尺寸及 K 線指標選單、按鈕無障礙與 90 秒局部數字更新、設定分組／`/risk` 提示／深色模式），同步 `frontend/public/nexus/`、`sw.js` v12、390px 實測與 159 項 pytest 全過（分支 `ui/stale-warn-and-mobile-ux`），輪到 Claude。
+- 2026-12-30 Claude（同上分支）：回測「波段改在收盤前買」，兩種時間都沒通過，**維持開盤買，不改引擎**。結果在 `nexus-swing/research/SWING-ENTRY-TIME.md`。
+- 2026-12-30 Claude（另一個工作階段，分支 `claude/friendly-babbage-kktfj6`）：當沖策略搜尋完成，約 290 組扣成本後**沒有一組通過**，不改引擎、不需合併。結果與程式在 `nexus-swing/research/`。
 - 2026-12-30 Claude：Telegram 改版（每筆交易一則、`/status` 精簡、`/stop` 與 `/flat` 要 `/confirm`、指令選單、延遲指令說明），新增 `dashboard.health` 與 `dashboard.next` 供介面警告使用（格式見 `AGENTS.md`）。沒有動 `app/`。待使用者決定合併。
 - 2026-12-30 Claude：當沖候選加「回放」機率（`nexus/replay.py`，說明在 `APEX.md` 結尾），只顯示、不影響下單。`plan[].odds` 為新欄位；介面加在 `app.js` 的 `oddsLine`，`sw.js` v10。
 - 2026-12-30 Claude：修報價中斷。證交所分批抓價改成各批獨立、失敗的那批單獨重試一次，不再整輪作廢；持股排第一批；記下失敗原因；最近 10 分鐘有 3 分鐘以上抓不到就傳 Telegram，恢復也會通知。富果維持備援（需 Secret `FUGLE_API_KEY`）。`dashboard.feed` 文字可能多出失敗原因。實測證交所會整站回 502，此時重試無效，只能靠富果。PR 待使用者決定合併。
