@@ -56,7 +56,7 @@ def eng(cfg, monkeypatch):
     rows = sorted(pl["rank"], key=lambda r: r["close"])[:5]
     e.state["apex"] = {"asof": pl["asof"], "sector": {c: U.CLUSTER_OF[c] for c in U.CODES}, "list": {
         r["code"]: dict(name=r["name"], short_ok=True, lists=["多方"], close=r["close"], prev_high=r["close"] * 1.06, prev_low=r["close"] * .97, hi5=r["close"] * 1.06, lo5=r["close"] * .97,
-                        hi20=r["close"] * 1.06, lo20=r["close"] * .97, atr=r["close"] * .04, avg_volume=1e7, rvol=2.0) for r in rows}}
+                        hi20=r["close"] * 1.06, lo20=r["close"] * .97, atr=r["close"] * .04, avg_volume=1e7, rvol=2.0, side=1, long=70.0, short=20.0, total=70.0, sector="24", corr=0.6, beta=1.0) for r in rows}, "v": 2}
     return e
 
 

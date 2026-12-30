@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import html
 import os
+import re
 
 import requests
+
+
+class Rich(str):
+    """Text with Telegram HTML tags. Everything that is not a tag must already be escaped."""
 
 
 class Bot:
@@ -44,7 +50,9 @@ class Bot:
         if not self.ready:
             print("[telegram 未設定]", flush=True)
             return False
-        ok = all(self._call("sendMessage", chat_id=self.chat, text=x, disable_web_page_preview=True).get("ok") for x in self.parts(text))
+        put = lambda x, **k: self._call("sendMessage", chat_id=self.chat, text=x, disable_web_page_preview=True, **k).get("ok")
+        rich = isinstance(text, Rich)
+        ok = all([put(x, parse_mode="HTML") or put(html.unescape(re.sub(r"</?\w+>", "", x))) if rich else put(x) for x in self.parts(text)])
         if not ok:
             print("[telegram 傳送失敗]", flush=True)
         return ok

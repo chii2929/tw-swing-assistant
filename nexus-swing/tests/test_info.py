@@ -82,7 +82,7 @@ def test_daytrade_watch_explains_each_candidate(eng):
     row = lambda: next(r for r in e.day_watch() if r["code"] == c)
     e.bars[c] = []; assert row()["status"] == "等待開盤資料"
     e.bars[c] = [bar("09:00"), bar("09:05")]; assert row()["status"] == "建立開盤區間"
-    e.bars[c] = [bar(t) for t in ("09:00", "09:05", "09:10", "09:15")]; assert row()["status"] == "觀察：多方" and row()["range_high"] == 101
+    e.bars[c] = [bar(t) for t in ("09:00", "09:05", "09:10", "09:15")]; assert row()["status"] == "觀察：做多" and row()["range_high"] == 101
     e.clock.set("13:00"); assert row()["status"] == "已過進場時間"
 
 

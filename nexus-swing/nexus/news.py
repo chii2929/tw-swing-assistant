@@ -18,28 +18,34 @@ def score_text(text: str) -> int:
     return max(-3, min(3, sum(w in text for w in GOOD) - sum(w in text for w in BAD) - 2 * sum(w in text for w in SEVERE)))
 
 
+def search(query: str) -> list[tuple]:
+    """(title, time or None, url) of one Google News query. Raises when the site does not answer."""
+    r = requests.get("https://news.google.com/rss/search", timeout=12, params={"q": query, "hl": "zh-TW", "gl": "TW", "ceid": "TW:zh-Hant"})
+    r.raise_for_status()
+    out = []
+    for n in list(ET.fromstring(r.content).iter("item"))[:20]:
+        try:
+            at = parsedate_to_datetime(n.findtext("pubDate")).astimezone(TW)
+        except Exception:
+            at = None
+        out.append((n.findtext("title") or "", at, n.findtext("link") or ""))
+    return out
+
+
 def fetch(names: list[str] | None = None, limit: int = 60) -> list[dict]:
     queries = ["台股 when:1d", "半導體 供應鏈 when:1d"] + [f"{n} 股 when:3d" for n in names or []]
     items, seen = [], set()
     for q in queries:
         try:
-            r = requests.get("https://news.google.com/rss/search", timeout=12,
-                             params={"q": q, "hl": "zh-TW", "gl": "TW", "ceid": "TW:zh-Hant"})
-            r.raise_for_status()
-            nodes = ET.fromstring(r.content).iter("item")
+            found = search(q)
         except Exception:
             continue
-        for n in list(nodes)[:20]:
-            title = n.findtext("title") or ""
+        for title, at, url in found:
             if title in seen:
                 continue
             seen.add(title)
             codes = [c for c, nm in U.NAMES.items() if nm.split("-")[0].strip("*") in title]
-            try:
-                t = parsedate_to_datetime(n.findtext("pubDate")).astimezone(TW).strftime("%m/%d %H:%M")
-            except Exception:
-                t = ""
-            items.append({"time": t, "title": title, "url": n.findtext("link") or "", "codes": codes, "score": score_text(title)})
+            items.append({"time": at.strftime("%m/%d %H:%M") if at else "", "title": title, "url": url, "codes": codes, "score": score_text(title)})
     items.sort(key=lambda x: x["time"], reverse=True)
     return items[:limit]
 

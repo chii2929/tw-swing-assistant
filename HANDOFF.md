@@ -60,7 +60,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## Claude 的進度
 
-- 更新：2026-12-29　分支：`claude/trusting-hawking-bvn4e7`（介面與引擎都已上線）
+- 更新：2026-12-30　分支：`claude/trusting-hawking-bvn4e7`（介面與引擎都已上線）
 - 舊版 10 關選股與飆股雷達回測完成，四種規則都輸給 0050，**不納入策略**，引擎不會產出 `dashboard.scan.surge`，雷達卡片維持隱藏（詳見 `ANALYSIS.md` 最後一節）。
 - 已完成：全市場掃描、分類與熱度、全市場觀察帳戶、休市日不傳 Telegram；三大法人、本益比／淨值比／EPS／月營收、興櫃行情、ETF 與興櫃 K 線、私人追蹤清單（`/watch`）、星系圖的新分類與關係。
 - 用真實資料開過新介面（手機尺寸），沒有程式錯誤，籌碼與基本面已能顯示。
@@ -71,6 +71,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 - 引擎改成交易日前一晚 21:00 起待命，08:12 換新機器開工，不再依賴 GitHub 早上的排程。
 - 當沖模擬改用使用者提供的 APEX V2（多空皆可），由 Claude 決定進出場，見 `nexus-swing/APEX.md`；`daytrade_watch.status` 文字與放空部位欄位有變，格式見 `AGENTS.md`。
 - 使用者要求能設定當日停損金額：Telegram `/risk`，以及 App「當沖觀察」頁新卡片。**我直接改了 `app/app.js`（`dayRiskHTML`、`saveDayLoss`）與 `sw.js`（v7）**，因為要和引擎一起上線；之後請以此為準，樣式可自行調整。
+- 使用者 2026-12-30 要求：當沖改為初篩 10 檔、夜間每 90 分鐘看新聞與美股、08:30 前定案最多 6 檔且每檔單一方向；Telegram 訊息縮短（`pick.py`，格式見 `AGENTS.md` 的 `day_pick`、`daytrade_watch.side/why/news`）。**我直接改了 `app/app.js`（`dayPickHTML`、`dayPlanHTML`）、`style.css` 與 `sw.js`（v11）**，之後請以此為準。
 - 下一步：PR 12 已上線。使用者決定暫不接 Claude API，當沖先用固定規則。
 
 ## 給對方的問題

@@ -246,7 +246,7 @@ def reply(enter=(), exit_=()):
 def test_claude_chooses_and_the_program_sizes(pilot, monkeypatch):
     e, s = pilot, setup(pilot)
     c = s["code"]
-    assert e.book["day"]["claude"] and e.rule() == 3
+    assert e.book["day"]["claude"] and e.rule() == 5
     monkeypatch.setattr(e, "day_setups", lambda cur: [s])
     e.trader.pool = Now(lambda d: reply([(c, "L01"), ("9999", "L01")]))
     e.clock.set("09:30"); e.poll(); e.day_step("09:30"); assert not e.book["positions"]
@@ -290,7 +290,7 @@ def test_without_a_key_the_fixed_rules_need_80(day, monkeypatch):
     e.set_day_loss(3000)
     s = setup(e, score=79)
     monkeypatch.setattr(e, "day_setups", lambda cur: [s])
-    e.clock.set("09:30"); e.poll(); e.day_step("09:30"); assert not e.book["positions"] and e.rule() == 2
+    e.clock.set("09:30"); e.poll(); e.day_step("09:30"); assert not e.book["positions"] and e.rule() == 4
     s["score"] = 80
     e.day_step("09:30"); assert not e.book["positions"]                 # once per bar
     e.clock.set("09:35"); e.poll(); e.day_step("09:35"); assert e.book["positions"]
@@ -351,16 +351,17 @@ def test_list_is_sent_and_shown(eng):  # noqa: F811
     e = eng
     e.bot.queue = ["/day"]; e.commands()
     text, rows = e.bot.sent[-1], e.dashboard()["daytrade_watch"]
-    assert all(r["name"] in text and r["plan"] and r["plan"][0]["side"] == 1 for r in rows) and "停利" in text and "不是預掛單" in text
+    assert all(r["name"] in text and r["plan"] and r["plan"][0]["side"] == 1 for r in rows) and "停利" in text and "不是預掛單" in text and "做多" in text
     c = rows[0]["code"]
-    e.state["apex"]["list"][c]["lists"] = ["空方"]; assert [r["side"] for r in e.day_plan(c)] == [-1]
-    e.state["apex"]["list"][c] |= {"lists": ["雙向"]}; assert [r["side"] for r in e.day_plan(c)] == [1, -1]
-    e.state["apex"]["list"][c]["short_ok"] = False; assert [r["side"] for r in e.day_plan(c)] == [1]
+    lv = e.state["apex"]["list"][c]
+    lv["side"] = -1; assert [r["side"] for r in e.day_plan(c)] == [-1] and "放空" in e.day_list_text()
+    assert [r["side"] for r in e.day_plan(c, both=True)] == [1, -1]
+    lv["short_ok"] = False; assert [r["side"] for r in e.day_plan(c, both=True)] == [1]
 
 
 def test_waiting_engine_retries_a_failed_list(eng, monkeypatch):  # noqa: F811
     from nexus import __main__ as M
-    e, good, tries = eng, eng.state["apex"] | {"replayed": True}, []
+    e, good, tries = eng, eng.state["apex"], []
     e.state["apex"] = None
     monkeypatch.setattr(e, "make_plan", lambda: None)
     monkeypatch.setattr(e, "make_scan", lambda: tries.append(1) or len(tries) > 1 and e.state.update(apex=good, multi={"asof": good["asof"], "picks": [], "shorts": [], "held": {}}))
@@ -370,7 +371,7 @@ def test_waiting_engine_retries_a_failed_list(eng, monkeypatch):  # noqa: F811
     monkeypatch.setattr(M.time, "sleep", lambda s: now.__setitem__(0, now[0] + 300))
     e.clock.set("23:00")
     M.wait(e, lambda: None, 1e6 + 6000)
-    assert len(tries) == 2 and sum("當沖候選與參考價位" in t for t in e.bot.sent) == 1 and any("長短線候選" in t for t in e.bot.sent)
+    assert len(tries) == 2 and sum("當沖初篩" in t for t in e.bot.sent) == 1 and any("長短線" in t for t in e.bot.sent)
 
 
 def test_list_without_odds_is_redone_and_never_resent_when_that_fails(eng, monkeypatch):  # noqa: F811
@@ -379,6 +380,7 @@ def test_list_without_odds_is_redone_and_never_resent_when_that_fails(eng, monke
     for f in ("make_plan", "make_scan", "make_info"):
         monkeypatch.setattr(e, f, lambda: None)
     e.clock.set("23:00")
+    e.state["apex"]["v"] = 1
     assert e.lists_ready() and not e.prepare_list() and not e.bot.sent                         # the new scan failed
     monkeypatch.setattr(e, "make_scan", lambda: e.replay_plans({}))
     monkeypatch.setattr(feeds, "yahoo_chart", lambda *a: None)

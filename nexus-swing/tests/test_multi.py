@@ -172,7 +172,7 @@ def test_watchlist_gets_prices_and_custom_shares(eng, monkeypatch):  # noqa: F81
     e.bot.queue = [f"/watch {c}", "/plan", f"/plan {c} 500", "/plan 2330 abc", f"/plan {U.CODES[1]}"]
     e.commands()
     allp, one, bad, other = e.bot.sent[-4:]
-    assert all(w in allp for w in ("當沖做多", "短線", "中線", "長線", "停損", "目標")) and "放空" not in allp      # this one may not be sold first
+    assert all(w in allp for w in ("當沖做多", "短線", "中線", "長線", "停損", "停利")) and "放空" not in allp      # this one may not be sold first
     assert "500 股" in one and "用法" in bad and "當沖" not in other and "中線" in other
     r = e.dashboard()["watchlist"][0]
     assert {x["kind"] for x in r["plans"]} == {"day", "short", "medium", "long"} and all(x["loss"] < x["limit"] and "shares" in x for x in r["plans"]) and "lv" not in r
