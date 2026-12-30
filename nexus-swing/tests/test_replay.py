@@ -92,7 +92,7 @@ def test_list_shows_odds_and_survives_without_them(eng, monkeypatch):  # noqa: F
     assert before == [{x: r[x] for x in ("limit", "stop", "target")} for r in after]
     assert after[0]["odds"]["n"] == 10_000 and "past" in after[0]["odds"]
     text = e.day_list_text()
-    assert text.count("平均每張") == 1 and "不划算" in text and all(e.state["apex"]["list"][x]["name"] in text for x in e.day_candidates())
+    assert text.count("🎲") == 1 and all(e.state["apex"]["list"][x]["name"] in text for x in e.day_candidates())
     assert "odds" not in e.day_plan(e.day_candidates()[1])[0]
 
 

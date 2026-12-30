@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import re
 import time
+from html import escape
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 import pandas as pd
 
-from . import ai, apex as A, backtest as B, broker as BK, feeds, judge, multi as M, news, replay as R, store, strategy as S, sync, themes, trader, universe as U
+from . import ai, apex as A, backtest as B, broker as BK, feeds, judge, multi as M, news, pick, replay as R, store, strategy as S, sync, themes, trader, universe as U
 from . import info as I
 from .market import add_business_days, ceil_tick, fee, floor_tick, hm, now, tax
-from .telegram import Bot
+from .telegram import Bot, Rich
 
 TAIEX = "t00"
 KIND = {"swing": "波段", "daytrade": "當沖", "scan": "全市場", "multi": "長短線"}     # experiments last: their failures must not delay the others
@@ -252,16 +253,17 @@ class Engine:
         s = self.state.get("scan")
         if not s:
             return "尚未完成全市場掃描"
-        out = [f"🔎 全市場掃描 {s['asof']}：{s['listed']} 檔中 {s['scored']} 檔成交量足夠", "", "🔥 近期熱門分類（依漲幅與資金流入排名）"]
-        for h in s["hot"][:6]:
-            out.append(f"・{h['name']}　近5日 {h['ret5']:+.1%}｜近20日 {h['ret20']:+.1%}｜量能 {h['flow']:.1f} 倍\n   {'、'.join(x['name'] + x['code'] for x in h['top'][:3])}")
-        out += ["", "大類：" + "｜".join(f"{g['name']} {g['ret20']:+.1%}" for g in s["groups"]), "", "👀 觀察帳戶入選（模擬，規則未通過回測，不是買進建議）"]
+        out = [f"🔎 <b>全市場掃描</b>（{s['asof'][5:]} 收盤）", "", "🔥 <b>熱門分類</b>（近 5 日）"]
+        for h in s["hot"][:5]:
+            out.append(f"{escape(h['name'])} {h['ret5']:+.1%}：{'、'.join(escape(x['name']) for x in h['top'][:3])}")
         with self.using("scan"):
             eq = self.equity()
-        card = lambda r: self.fixed_card(r, S.size(eq, eq, r["limit"], self.cfg))
-        out += [f"{'⛔' if r['veto'] else '・'} {r['name']}({r['code']}) {r['cluster']}｜分數 {r['score']:g}" + (f"｜{r['veto']}" if r["veto"] else "\n" + self.card_text(x) if (x := card(r)) else "")
-                for r in s["picks"][:self.cfg["risk"]["positions"]]] or ["沒有股票符合條件"]
-        return "\n".join(out)
+        good = [r for r in s["picks"] if not r["veto"]][:self.cfg["risk"]["positions"]]
+        out += ["", "👀 <b>觀察帳戶入選</b>（模擬，不是建議）"]
+        for i, r in enumerate(good, 1):
+            x = self.fixed_card(r, S.size(eq, eq, r["limit"], self.cfg))
+            out += ["", f"<b>{i}. {escape(r['name'])} {r['code']}</b>　{escape(r['cluster'])}", *([self.card_text(x)] if x else [])]
+        return Rich("\n".join(out + ([] if good else ["沒有股票符合條件"])))
 
     def apply_history(self, hist: dict[str, pd.DataFrame]) -> None:
         st = self.cfg["strategy"]
@@ -583,7 +585,8 @@ class Engine:
 
     def day_candidates(self) -> list[str]:
         dt = self.state.get("apex") or {}
-        return list(dt.get("list", {})) if self.cfg["daytrade"]["enabled"] and dt.get("asof") == self.state["plan"].get("asof") else []
+        final = (dt.get("pick") or {}).get("final")
+        return list(dt["pick"]["codes"] if final else dt.get("list", {})) if self.cfg["daytrade"]["enabled"] and dt.get("asof") == self.state["plan"].get("asof") else []
 
     @contextmanager
     def shield(self):
@@ -764,9 +767,13 @@ class Engine:
             ok = {c: h for c, h in hist.items() if c in may and c not in bad}
             sector = {c: listed[c]["industry"] for c in listed}
             rows = A.prescreen(ok, sector, d, top)
+            total = len(rows)
+            rows = pick.first(rows, may, d["first_pick"])
+            for c, r in rows.items():
+                r["corr"], r["beta"] = pick.link(hist[c]["close"], self.hist[U.INDEX]["close"])
             self.state["apex"] = {"asof": self.state["plan"]["asof"], "sector": {c: sector[c] for c in {*U.CODES, *rows} if c in sector},
                                   "list": {c: r | {"name": listed[c]["name"], "short_ok": may[c]} for c, r in rows.items()}}
-            self.log("當沖", f"隔日候選 {len(rows)} 檔（全市場 {len(ok)} 檔中篩選）")
+            self.log("當沖", f"隔日初篩 {len(rows)} 檔（全市場 {len(ok)} 檔、{total} 檔合格）")
             self.replay_plans(hist)
         except Exception as e:
             self.log("錯誤", f"當沖候選名單更新失敗（{type(e).__name__}），明日不開當沖倉")
@@ -824,11 +831,13 @@ class Engine:
 
     @staticmethod
     def card_text(r: dict, n: int | None = None) -> str:
+        """Two short lines that fit a phone. Telegram HTML."""
         odd = bool(n and n % 1000 and r.get("kind") == "day")
         n = n or r["shares"]
         name = ("當沖" + ("做多" if r["side"] > 0 else "放空")) if r.get("kind") == "day" else M.HORIZON.get(r.get("kind"), "")
-        return (f"　{name + '　' if name else ''}限價 {r['limit']:g}｜停損 {r['stop']:g}｜目標 {r['target']:g}\n"
-                + (f"　　{n:,} 股：賺 +{r['win'] * n:,.0f}／賠 −{r['loss'] * n:,.0f}（盈虧比 {r['rr']:g}）" if n else "　　資金太小，系統不會買") + ("　⚠️ 超過單筆上限" if r.get("over") else "") + ("　⚠️ 當沖只能買賣整張" if odd else ""))
+        verb = "空" if r["side"] < 0 else "買"
+        return (f"{name + '　' if name else ''}{verb} <b>{r['limit']:g}</b>　停損 {r['stop']:g}　停利 {r['target']:g}\n"
+                + (f"{n:,} 股　賺 {r['win'] * n:,.0f}／賠 {r['loss'] * n:,.0f}" if n else "資金太小，系統不會買") + ("\n⚠️ 超過單筆上限，系統不買" if r.get("over") else "") + ("\n⚠️ 當沖只能買賣整張" if odd else ""))
 
     def fixed_card(self, r: dict, shares: int) -> dict | None:
         """For accounts whose own rules set limit and stop. They do not sell at the target."""
@@ -841,15 +850,17 @@ class Engine:
             return "📐 長短線名單還沒做出來"
         with self.using("multi"):
             eq = self.equity()
-        out = [f"📐 長短線候選與價位（依 {s['asof']} 收盤）", ""]
-        for r in s["picks"][:10]:
-            out.append(f"{'⛔' if r['veto'] else '・'} {r['name']}({r['code']}) 收盤 {r['close']:g}｜{r['why']}｜{r['score']:g} 分" + (f"｜{r['veto']}" if r["veto"] else ""))
-            out.append(self.card_text(self.card(r, r["horizon"], eq)))
-        if not s["picks"]:
-            out.append("今天沒有股票通過條件，保留現金。")
-        if s["shorts"]:
-            out += ["", "空方觀察（只提醒，不放空）：" + "、".join(f"{r['name']}({r['code']}) {r['why']}" for r in s["shorts"][:6])]
-        return "\n".join(out + ["", "盈虧已扣手續費、稅與滑價。模擬用途；回測沒有勝過 0050。"])
+        good, bad = [r for r in s["picks"] if not r["veto"]], [r for r in s["picks"] if r["veto"]]
+        out = [f"📐 <b>長短線掛單</b>（{s['asof'][5:]} 收盤）"]
+        for i, r in enumerate(good[:6], 1):
+            out += ["", f"<b>{i}. {escape(r['name'])} {r['code']}</b>", self.card_text(self.card(r, r["horizon"], eq))]
+        if not good:
+            out += ["", "沒有股票通過條件，保留現金。"]
+        if len(good) > 6:
+            out += ["", f"另有 {len(good) - 6} 檔，請看 App「長短線」"]
+        if bad:
+            out += ["", "⛔ 不買：" + "、".join(escape(r["name"]) for r in bad[:6])]
+        return Rich("\n".join(out + ["", "模擬用，回測輸給 0050。"]))
 
     def plan_text(self, args: list[str]) -> str:
         """/plan: the whole watchlist. /plan 2330 500: one stock, for that many shares."""
@@ -870,11 +881,11 @@ class Engine:
             rows = {c: rows[c]}
         if not rows:
             return "追蹤清單是空的。用法：/watch 2330，或 /plan 2330 直接查一檔"
-        out = [f"💰 {'追蹤清單' if not args else ''}參考價位（依前一日收盤；{'自訂股數' if n else '系統預設股數'}）"]
+        out = [f"💰 <b>{'追蹤清單' if not args else ''}參考價位</b>（{'自訂股數' if n else '系統股數'}）"]
         for r in rows.values():
             cards = self.price_cards(r["code"], r.get("lv"))
-            out += ["", f"{r['name']}({r['code']})" + (f" 收盤 {r['lv']['close']:g}" if r.get("lv") else ""), *([self.card_text(x, n) for x in cards] or ["　資料不足，無法計算"])]
-        return "\n".join(out + ["", "盈虧已扣手續費、稅與滑價。這是依支撐壓力計算的參考價，不是買賣建議。"])
+            out += ["", f"<b>━ {escape(r['name'])} {r['code']}</b>" + (f"　收 {r['lv']['close']:g}" if r.get("lv") else ""), *([self.card_text(x, n) for x in cards] or ["資料不足，無法計算"])]
+        return Rich("\n".join(out + ["", "已扣稅費與滑價。依支撐壓力計算，不是買賣建議。"]))
 
     @staticmethod
     def levels(d: pd.DataFrame | None) -> dict | None:
@@ -887,14 +898,14 @@ class Engine:
     def replay_plans(self, hist: dict) -> None:
         """Odds for each reference plan. Shown only: no order depends on them, and a missing answer costs nothing."""
         rows, d, end = self.state["apex"]["list"], self.cfg["daytrade"], time.time() + 90
-        self.state["apex"]["replayed"] = True       # tried; a list made by an older version is redone once
+        self.state["apex"]["v"] = 2                 # a list made by an older version is redone once
         last = str((self.cut() - timedelta(days=1)).date())
         for c, res in feeds._pool(list(rows), lambda c: feeds.yahoo_chart(c, "60d", "5m"), deadline=end):
             try:
                 day = hist[c].dropna(subset=["raw_close"])
                 names, rel = R.sessions([b for b in feeds.intraday_bars(res, False) if b["d"] <= last], day["raw_close"])
                 out = {}
-                for r in self.day_plan(c):
+                for r in self.day_plan(c, both=True):
                     make = lambda past, s=r["side"]: (q := A.day_levels(past)) and (p := A.reference(q, s, d, self.day_costs())) and p | {"win": p["win"] / 1000}
                     if x := R.odds(rel, r | {"win": r["win"] / 1000}, rows[c]["close"]):
                         out[str(r["side"])] = x | {"days": len(names), "past": R.history(names, rel, day, make)}
@@ -902,34 +913,79 @@ class Engine:
             except Exception as e:
                 print(f"[回放] {type(e).__name__}", flush=True)
 
-    def day_plan(self, code: str) -> list[dict]:
-        """Reference limit, stop and target per direction this candidate was picked for."""
+    def day_plan(self, code: str, both: bool = False) -> list[dict]:
+        """Reference limit, stop and target for the direction chosen for this stock."""
         lv, d = self.state["apex"]["list"][code], self.cfg["daytrade"]
-        sides = [1] * ("空方" not in lv["lists"] or len(lv["lists"]) > 1) + [-1] * (lv["short_ok"] and lv["lists"] != ["多方"])
+        sides = [1, -1][:1 + lv["short_ok"]] if both else [lv.get("side", 1)]
         return [r | ({"odds": o} if (o := lv.get("odds", {}).get(str(s))) else {}) for s in sides if (r := A.reference(lv, s, d, self.day_costs()))]
+
+    def refine(self, final: bool = False) -> bool:
+        """One look at overnight markets and news. The last one, before the open, fixes the day's list and directions."""
+        apex, d = self.state.get("apex") or {}, self.cfg["daytrade"]
+        if not d["enabled"] or not apex.get("list") or apex.get("asof") != self.state["plan"].get("asof") or (apex.get("pick") or {}).get("final"):
+            return False
+        rows, asof = apex["list"], apex["asof"]
+        w, n = pick.world(asof), pick.headlines([r["name"] for r in rows.values()], asof)
+        print(f"[當沖篩選] 新聞查詢成功 {n['ok']} 次，行情 {len(w)} 項", flush=True)      # counts only: this log is public
+        got = {c: pick.judge(r, c, r["name"], w, n, d["min_watch_score"]) for c, r in rows.items()}
+        best = [c for c in sorted(got, key=lambda c: -got[c]["total"]) if got[c]["ok"]][:d["final_pick"]]
+        for c, g in got.items():
+            rows[c] |= {k: g[k] for k in ("side", "total", "why", "news")}
+        old = apex.get("pick") or {}
+        apex["pick"] = {"at": self.clock().strftime("%m-%d %H:%M"), "ts": self.clock().timestamp(), "final": final, "codes": best, "market": w, "news_ok": n["ok"] > 0,
+                        "dropped": [{"code": c, "name": rows[c]["name"], "why": got[c]["why"] if not got[c]["ok"] else "分數較低"} for c in rows if c not in best],
+                        "us_news": [t for k in ("大盤", "費半", "輝達") for t in n["us"][k] if pick.tone([t])][:4],
+                        "rounds": (old.get("rounds", []) + [{"at": self.clock().strftime("%H:%M"), "codes": best}])[-12:]}
+        self.log("當沖", f"{'定案' if final else '夜間篩選'}：{len(rows)} 檔留下 {len(best)} 檔")
+        return True
+
+    def keep_last_round(self) -> None:
+        """The closing look failed: fix what the previous one found, or the best of the evening list."""
+        apex = self.state.get("apex") or {}
+        if apex.get("list"):
+            p = apex.get("pick") or {"market": {}, "news_ok": False, "dropped": [], "us_news": [], "rounds": [], "codes": list(apex["list"])[:self.cfg["daytrade"]["final_pick"]]}
+            apex["pick"] = p | {"at": self.clock().strftime("%m-%d %H:%M"), "ts": self.clock().timestamp(), "final": True}
+
+    def refine_due(self) -> bool:
+        p = (self.state.get("apex") or {}).get("pick") or {}
+        return not p.get("final") and self.clock().timestamp() - p.get("ts", 0) >= self.cfg["daytrade"]["pick_minutes"] * 60
 
     def day_list_text(self) -> str:
         codes = self.day_candidates()
+        apex = self.state.get("apex") or {}
+        p = apex.get("pick") or {}
         if not codes:
-            return "🎯 當沖候選清單還沒做出來，系統會自動重試"
+            return "🎯 今天沒有適合當沖的股票，不交易" if p.get("final") and apex.get("asof") == self.state["plan"].get("asof") else "🎯 當沖候選清單還沒做出來，系統會自動重試"
         with self.using("daytrade"):
             most = self.day_limit() * self.cfg["daytrade"]["max_share"]
-        out = [f"🎯 當沖候選與參考價位（依 {self.state['apex']['asof']} 收盤，共 {len(codes)} 檔）", "每張盈虧已扣手續費、稅與滑價。⚠️ 代表一張停損就超過單筆上限 " + f"{most:,.0f} 元，系統不會買", ""]
-        for c in codes:
-            lv = self.state["apex"]["list"][c]
-            out.append(f"{lv['name']}({c}) 收盤 {lv['close']:g}｜{'、'.join(lv['lists'])}")
+        out = [f"🎯 <b>當沖定案 {len(codes)} 檔</b>（{p['at']}）" if p.get("final") else f"🎯 <b>當沖初篩 {len(codes)} 檔</b>（開盤前最多留 {self.cfg['daytrade']['final_pick']} 檔）"]
+        if p.get("market"):
+            out.append("　".join(f"{k} {v:+.1%}" for k, v in p["market"].items() if k in ("台指夜盤", "那指期", "費半", "台積電ADR")))
+        over = False
+        for i, c in enumerate(codes, 1):
+            lv = apex["list"][c]
+            up = lv.get("side", 1) > 0
+            out += ["", f"{'🔴' if up else '🟢'} <b>{i}. {escape(lv['name'])} {c}　{'做多' if up else '放空'}</b>"]
             for r in self.day_plan(c):
-                out.append(f"　{'🔴做多' if r['side'] > 0 else '🟢放空'} 限價 {r['limit']:g}（{r['gap']:+.1%}）停損 {r['stop']:g} 停利 {r['target']:g}\n　　賺 +{r['win']:,}／賠 −{r['loss']:,}　盈虧比 {r['rr']:g}{'　⚠️' if r['loss'] > most else ''}{'　（離收盤遠，不易成交）' if abs(r['gap']) * lv['close'] > lv['atr'] else ''}")
+                big = r["loss"] > most
+                over |= big
+                out += [f"{'買' if up else '空'} <b>{r['limit']:g}</b>　停損 {r['stop']:g}　停利 {r['target']:g}", f"一張 賺 {r['win']:,}／賠 {r['loss']:,}{'　⚠️' if big else ''}"]
                 if (o := r.get("odds")) and o["filled"]:
-                    p = o["past"]
-                    out.append(f"　　🎲 成交 {o['fill']:.0%}｜停利 {o['target']:.0%} 停損 {o['stop']:.0%}｜平均每張 {o['avg'] * 1000:+,.0f}" + (f"（實際 {p['filled']} 次 {p['avg'] * 1000:+,.0f}）" if p["filled"] else ""))
-        if any("🎲" in x for x in out):
-            out += ["", "🎲 用最近約 60 天的 5 分鐘走勢重播 1 萬次「直接掛限價」的結果，已扣成本；括號是同規則過去的真實結果。平均是負的，代表直接掛單不划算。"]
-        return "\n".join(out + ["", "這是開盤前的參考，不是預掛單。實際要等盤中型態成立才進場，並用當時的走勢重算停損與停利。模擬用途，回測扣成本後為虧損。"])
+                    out.append(f"🎲 停利 {o['target']:.0%}・停損 {o['stop']:.0%}・平均 {o['avg'] * 1000:+,.0f}")
+            if lv.get("why"):
+                out.append("└ " + escape(lv["why"]))
+        if p.get("final") and p["dropped"]:
+            out += ["", "剔除：" + "、".join(escape(x["name"]) for x in p["dropped"])]
+        if p and not p["news_ok"]:
+            out += ["", "⚠️ 新聞抓取失敗，這次只看行情"]
+        out += ["", "等" + "盤中走勢確認才進場，屆時會重算停損停利；不是預掛單。"]
+        if over:
+            out.append(f"⚠️ 停損超過單筆上限 {most:,.0f} 元，系統可能買不起。調整：/risk 3000")
+        return Rich("\n".join(out))
 
     def prepare_list(self) -> bool:
         """Evening before a trading day: redo the screens when they failed earlier. True when new lists were made."""
-        done = lambda: self.lists_ready() and (not self.cfg["daytrade"]["enabled"] or self.state["apex"].get("replayed", False))
+        done = lambda: self.lists_ready() and (not self.cfg["daytrade"]["enabled"] or self.state["apex"].get("v") == 2)
         if done():
             return False
         self.make_plan()
@@ -945,14 +1001,37 @@ class Engine:
         asof = self.state["plan"].get("asof")
         return bool(asof) and all((self.state.get(k) or {}).get("asof") == asof for k, part in (("apex", "daytrade"), ("multi", "multi")) if self.cfg[part]["enabled"])
 
+    def day_brief(self) -> str:
+        """The evening shortlist in two lines."""
+        codes, rows = self.day_candidates(), (self.state.get("apex") or {}).get("list", {})
+        if not codes:
+            return "🎯 當沖初篩還沒做出來，系統會自動重試"
+        names = lambda s: "、".join(f"{escape(rows[c]['name'])} {c}" for c in codes if rows[c].get("side", 1) == s) or "無"
+        return f"🎯 <b>當沖初篩 {len(codes)} 檔</b>\n🔴 做多：{names(1)}\n🟢 放空：{names(-1)}\n夜間持續看新聞與美股，8:30 前最多留 {self.cfg['daytrade']['final_pick']} 檔"
+
+    def other_brief(self) -> str:
+        """What the other accounts would buy, names only."""
+        p, out = self.state["plan"], []
+        if self.cfg["risk"]["exposure"][p["regime"]] and (x := [r for r in p["picks"] if not r["veto"]][:self.cfg["risk"]["positions"]]):
+            out.append("波段：" + "、".join(escape(r["name"]) for r in x))
+        else:
+            out.append(f"波段：大盤{REGIME[p['regime']]}，不買")
+        m = self.state.get("multi") or {}
+        if self.cfg["multi"]["enabled"] and m.get("asof") == p.get("asof"):
+            out.append("長短線：" + ("、".join(escape(r["name"]) for r in m["picks"] if not r["veto"]) or "不買"))
+        return "\n".join(out)
+
+    def accounts_brief(self) -> str:
+        out = []
+        for sleeve in KIND:
+            with self.using(sleeve):
+                eq = self.equity()
+                out.append(f"{KIND[sleeve]} {eq:,.0f}（今日 {eq - self.prev_equity():+,.0f}）" + (f"・持股 {len(self.book['positions'])}" if self.book["positions"] else ""))
+        return "\n".join(out)
+
     def send_lists(self) -> None:
-        """Prices for every candidate and for the owner's watchlist."""
-        if self.cfg["daytrade"]["enabled"]:
-            self.bot.send(self.day_list_text())
-        if self.cfg["multi"]["enabled"]:
-            self.bot.send(self.multi_text())
-        if n := len(self.state.get("watch_rows", [])):              # a long list would flood the chat
-            self.bot.send(self.plan_text([]) if n <= 12 else f"💰 追蹤清單有 {n} 檔，價位請看 App，或傳 /plan、/plan 代號")
+        """A list that had to be made again during the night."""
+        self.bot.send(Rich("\n\n".join([self.day_brief(), "📐 <b>其他帳戶</b>\n" + self.other_brief(), "細節：/day　/multi　/plan"])))
 
     def day_limit(self) -> float:
         """The most the day-trade account may lose today, in NT$: the owner's amount, else a share of the opening equity."""
@@ -1045,7 +1124,8 @@ class Engine:
         ctx, out, sec = self.day_context(cur), [], apex["sector"]
         costs = self.day_costs()
         busy = {sec.get(c) for c in b["positions"]}
-        for c, lv in apex["list"].items():
+        for c in self.day_candidates():
+            lv = apex["list"][c]
             q = self.fresh(c, "daytrade")
             x, k = self.day_series(c, cur)
             if not q or not x or k < 3 or c in b["positions"] or b["stopped_out"].get(c) == self.today or sec.get(c) in busy or abs(q["prev"] / lv["close"] - 1) > 0.001:
@@ -1053,7 +1133,7 @@ class Engine:
             m = [ctx["ret"][y] for y, s in sec.items() if s == sec.get(c) and y != c and y in ctx["ret"]]
             one = {"regime": ctx["regime"], "index_ret": ctx["index_ret"], "sector_ret": sum(m) / len(m) if len(m) >= 3 else None, "sector_up": sum(r > 0 for r in m) / len(m) if len(m) >= 3 else None}
             for s in A.evaluate(x, k, lv, d, costs, one, lv["short_ok"] and not self.desk.live):
-                if s["rr"] >= d["min_rr"]:
+                if s["rr"] >= d["min_rr"] and s["side"] == lv.get("side", s["side"]):      # one direction per stock, fixed before the open
                     out.append(s | {"code": c, "name": lv["name"], "bar": cur, "sector_ret": one["sector_ret"]})
                     break
         return sorted(out, key=lambda s: (-s["score"], -s["rr"]))
@@ -1141,8 +1221,8 @@ class Engine:
         return self.cfg["claude"]["enabled"] and self.mode == "paper" and isinstance(self.broker, BK.PaperBroker) and trader.ready()
 
     def rule(self) -> int:
-        """Version of the rules behind this account's record: 2 = APEX fixed rules, 3 = Claude choosing among APEX setups."""
-        return 1 if self.sleeve != "daytrade" else 3 if self.book["day"].get("claude") else 2
+        """Version of the rules behind this account's record: 4 = APEX rules on the pre-open shortlist, 5 = Claude choosing among those setups."""
+        return 1 if self.sleeve != "daytrade" else 5 if self.book["day"].get("claude") else 4
 
     def consult(self, found: list[dict], cur: str, t: str) -> None:
         a, b = self.cfg["claude"], self.book
@@ -1230,8 +1310,8 @@ class Engine:
             x, k = self.day_series(c, cur)
             s = hits.get(c)
             status = ("持有中" if c in b["positions"] else "今日已出場" if b["stopped_out"].get(c) == self.today else "等待開盤資料" if not x else "建立開盤區間" if k < 3 else
-                      "已過進場時間" if hm(slot) >= d["last_entry"] else f"型態成立：{A.NAMES[s['id']]}（{s['score']} 分）" if s else "觀察：" + "、".join(lv["lists"]))
-            row = {"code": c, "name": lv["name"], "status": status, "need_pace": 1.5, "short_ok": lv["short_ok"], "close": lv["close"], "plan": self.day_plan(c)}
+                      "已過進場時間" if hm(slot) >= d["last_entry"] else f"型態成立：{A.NAMES[s['id']]}（{s['score']} 分）" if s else "觀察：" + ("做多" if lv.get("side", 1) > 0 else "放空"))
+            row = {"code": c, "name": lv["name"], "status": status, "need_pace": 1.5, "short_ok": lv["short_ok"], "close": lv["close"], "plan": self.day_plan(c), "side": lv.get("side", 1), "why": lv.get("why", ""), "news": lv.get("news", [])}
             if x:
                 pace = x["v"].sum() / (lv["avg_volume"] * min(1.0, 0.15 + 0.85 * (k + 1) / 54))
                 row |= {"bar": x["t"][-1], "range_high": round(float(x["h"][:3].max()), 2), "range_low": round(float(x["l"][:3].min()), 2), "vwap": round(float(x["vw"][-1]), 2), "pace": round(float(pace), 2)}
@@ -1278,16 +1358,21 @@ class Engine:
         cap = self.cfg["risk"]["exposure"][p["regime"]]
         with self.using("swing"):
             eq = self.equity()
-        out = [f"大盤{REGIME[p['regime']]}（加權 {p['index']:,.0f}，{p['index_ret']:+.2%}），建議持股上限 {cap:.0%}", "換股時點：每週第一個交易日 09:01–10:30；其他日子只做出場。"]
-        if not cap:
-            out.append("大盤偏空，建議空手。以下只是轉強觀察名單，現在不買。")
-        if not p["picks"]:
-            out.append("沒有股票通過趨勢與流動性條件，建議空手觀望。")
-        for x in p["picks"][:self.cfg["risk"]["positions"]]:
-            out.append(f"{'⛔' if x['veto'] else '✅' if cap else '👀'} {x['name']}({x['code']}) 分數 {x['score']}｜{x['cluster']}\n   "
-                       + (f"否決：{x['veto']}" if x["veto"] else self.card_text(y).strip() if (y := self.fixed_card(x, S.size(eq, eq, x["limit"], self.cfg))) else f"買進上限 {x['limit']:g}｜停損 {x['stop']:g}"))
-        out.append("目標價是盈虧比 2 倍的位置，供參考；這個帳戶依週輪動、季線與停損出場，不會在目標價自動賣。")
-        return "\n".join(out)
+        out = [f"大盤{REGIME[p['regime']]}　加權 {p['index']:,.0f}（{p['index_ret']:+.2%}）"]
+        picks = p["picks"][:self.cfg["risk"]["positions"]]
+        good = [x for x in picks if not x["veto"]]
+        if not good:
+            out.append("沒有股票通過條件，空手觀望。")
+        elif not cap:
+            out += ["<b>建議空手，今天不買。</b>", "轉強觀察：" + "、".join(f"{escape(x['name'])} {x['code']}" for x in good)]
+        else:
+            out.append(f"持股上限 {cap:.0%}，每週第一個交易日 09:01–10:30 換股")
+            for i, x in enumerate(good, 1):
+                y = self.fixed_card(x, S.size(eq, eq, x["limit"], self.cfg))
+                out += ["", f"<b>{i}. {escape(x['name'])} {x['code']}</b>　{escape(x['cluster'])}", self.card_text(y) if y else f"買 <b>{x['limit']:g}</b>　停損 {x['stop']:g}"]
+        if bad := [x for x in picks if x["veto"]]:
+            out += ["", "⛔ 不買：" + "、".join(f"{escape(x['name'])}（{escape(x['veto'][:18])}）" for x in bad)]
+        return Rich("\n".join(out))
 
     def stats(self) -> dict:
         ts = self.book["trades"]
@@ -1418,7 +1503,7 @@ class Engine:
             elif c == "/multi":
                 self.bot.send(self.multi_text())
             elif c == "/advice":
-                self.bot.send("💡 投資建議\n" + self.advice() if self.state["plan"] else "尚無計畫")
+                self.bot.send(Rich("💡 <b>波段建議</b>\n" + self.advice()) if self.state["plan"] else "尚無計畫")
             elif c in ("/watch", "/unwatch"):
                 self.watch_command(args, c == "/watch")
             elif c in ("/scan", "/hot"):
@@ -1427,7 +1512,7 @@ class Engine:
                 ts = self.both("trades", KIND)[:10]
                 self.bot.send("🧾 最近交易\n" + ("\n".join(f"{t['out'][5:16]} {t['name']} {KIND[t['kind']]} {t['pnl']:+,}（{t['ret']:+.2%}）" for t in ts) or "尚無已平倉交易"))
             else:
-                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/scan 全市場與熱門分類\n/watch 代號… 加入追蹤　/unwatch 代號… 移除　/review AI 覆盤\n/day 當沖候選與參考價位\n/multi 長短線候選與價位\n/plan 追蹤清單價位（/plan 2330 500 用 500 股換算）\n/risk 金額 設定當沖單日最多虧多少\n/pause 暫停買進（停損照常）\n/stop 完全停機（不送任何單）\n/flat 全部平倉並暫停\n/resume 恢復")
+                self.bot.send("/status 帳戶　/advice 建議　/trades 紀錄　/scan 全市場與熱門分類\n/watch 代號… 加入追蹤　/unwatch 代號… 移除　/review AI 覆盤\n/day 當沖名單與價位\n/multi 長短線候選與價位\n/plan 追蹤清單價位（/plan 2330 500 用 500 股換算）\n/risk 金額 設定當沖單日最多虧多少\n/pause 暫停買進（停損照常）\n/stop 完全停機（不送任何單）\n/flat 全部平倉並暫停\n/resume 恢復")
 
     def session(self, publish, deadline: float) -> str:
         """Run until the close. Returns 'handoff' when the host's time limit is near."""
@@ -1445,11 +1530,18 @@ class Engine:
                     raise
                 self.plan_error = "今日選股計畫更新失敗"
                 self.log("錯誤", f"⚠️ {self.plan_error}（{type(e).__name__}），今日只執行停損，不買進", True)
-            self.bot.send(f"🌅 {day} 盤前計畫\n{self.advice()}\n\n以上為模型輸出，非投資顧問建議。")
             if not self.plan_error and any((self.state.get(k) or {}).get("asof") != self.state["plan"]["asof"] for k in ("scan", "apex", "multi")) and hm(self.clock()) < "08:45":
                 self.make_scan()
                 self.make_info()
-            self.send_lists()
+        if not ((self.state.get("apex") or {}).get("pick") or {}).get("final"):
+            try:
+                self.refine(final=True)
+            except Exception as e:                      # the evening list, or the last overnight round, still stands
+                self.log("錯誤", f"⚠️ 當沖定案失敗（{type(e).__name__}），沿用前一輪名單", True)
+                self.keep_last_round()
+        if not self.is_done(day, "brief"):
+            self.mark(day, "brief")
+            self.bot.send(Rich(f"🌅 <b>{day[5:]} 盤前</b>\n\n{self.day_list_text()}\n\n📐 <b>其他帳戶今天要買</b>\n{self.other_brief()}\n價位：/advice　/multi　/plan"))
         publish()
         while hm(self.clock()) < "08:59":
             if time.time() > deadline:
@@ -1480,7 +1572,7 @@ class Engine:
             for st in self.cfg["telegram"]["status_times"]:
                 if t == st and st not in sent:
                     sent.add(st)
-                    self.bot.send(f"⏱ {t} 盤中回報\n{self.summary()}")
+                    self.bot.send(Rich(f"⏱ <b>{t} 盤中</b>\n{self.accounts_brief()}\n持股明細：/status"))
             self.commands()
             if time.time() - last_pub >= self.cfg["feeds"]["publish_seconds"]:
                 publish()
@@ -1514,11 +1606,10 @@ class Engine:
             # the session host died before the close: settle from official daily bars instead
             self.settle(day, {c: float(d["raw_close"].iloc[-1]) for c, d in self.hist.items() if str(d.index[-1].date()) == day})
         self.mark(day, "report")
-        self.bot.send(f"🌙 {day} 盤後報告與次日建議\n{self.advice()}\n\n帳戶\n{self.summary()}\n\n以上為模型輸出，非投資顧問建議。")
-        if scanned:
-            self.bot.send(self.scan_text())
-            self.send_lists()
-        self.write_diary("review", day)
+        p = self.state["plan"]
+        self.bot.send(Rich("\n\n".join([f"🌙 <b>{day[5:]} 盤後</b>\n大盤{REGIME[p['regime']]}　加權 {p['index']:,.0f}（{p['index_ret']:+.2%}）", "💼 <b>帳戶</b>（模擬）\n" + self.accounts_brief(),
+                                         self.day_brief() if scanned else "⚠️ 全市場掃描失敗，晚點自動重試", "📐 <b>其他帳戶下一個交易日</b>\n" + self.other_brief(), "細節：/day　/multi　/advice　/scan　/plan　/status\n檢討日記請看 App"])))
+        self.write_diary("review", day, notify=False)
         if datetime.fromisoformat(day).weekday() == 4:
             self.weekly()
 
@@ -1534,7 +1625,7 @@ class Engine:
         except Exception as ex:
             self.log("錯誤", f"⚠️ 裁判紀錄匯出失敗：{type(ex).__name__}", True)
 
-    def write_diary(self, kind: str, day: str) -> bool:
+    def write_diary(self, kind: str, day: str, notify: bool = True) -> bool:
         """Append a diary entry: LLM text when available, otherwise the rule-based summary."""
         data = {"日期": day, "帳戶": self.summary(), "最近交易": self.both("trades")[:12], "大盤": self.state["plan"].get("regime"),
                 "候選": [{k: p[k] for k in ("name", "score", "factors", "veto")} for p in self.state["plan"].get("picks", [])[:5]], "參數": self.params}
@@ -1547,7 +1638,7 @@ class Engine:
         body = text or self.summary()
         self.state["diary"].insert(0, {"date": day, "kind": title, "ai": bool(text), "text": body})
         del self.state["diary"][120:]
-        self.log("日記", f"📔 {title}（{'AI' if text else '規則版'}）\n{body}", True)
+        self.log("日記", f"📔 {title}（{'AI' if text else '規則版'}）\n{body}", notify)
         return bool(text)
 
     def weekly(self) -> None:
@@ -1575,7 +1666,7 @@ class Engine:
         self.log("研究", f"🧪 策略檢討回測（樣本外 {wf['period'][0]}～{wf['period'][1]}）\n波段：年化 {o['cagr']:.1%}｜Sharpe {o['sharpe']}｜回撤 {o['max_drawdown']:.1%}｜勝率 {o['win_rate']:.0%}\n"
                  f"0050：年化 {b0['cagr']:.1%}｜Sharpe {b0['sharpe']}｜回撤 {b0['max_drawdown']:.1%}\n當沖（{dt['days']} 日）：{dt['trades']} 筆｜每筆淨利 {dt['avg_ret']:+.2%}｜t={dt['t_stat']}\n"
                  f"參數 {'沿用' if old == wf['params'] else '更新為'} {wf['params']}", True)
-        self.write_diary("strategy", self.today)
+        self.write_diary("strategy", self.today, notify=False)
 
     # ---- output for the app ----
     def prev_equity(self) -> float:
@@ -1609,7 +1700,7 @@ class Engine:
         return {
             "chips": {c: {"institutional": x, "margin": self.info.get("margin", {}).get(c), "whale": self.info.get("whale", {}).get(c), "top_buy": [], "top_sell": []} for c, x in self.info.get("chips", {}).items() if c in need},
             "fundamentals": {c: x for c, x in self.info.get("fundamentals", {}).items() if c in need}, "info_at": self.info.get("at"),
-            "daytrade_watch": self.day_watch(), "watchlist": watch, "graph": I.graph(self.state.get("watch_rows", [])),
+            "daytrade_watch": self.day_watch(), "day_pick": {k: v for k, v in ((self.state.get("apex") or {}).get("pick") or {}).items() if k != "ts"}, "watchlist": watch, "graph": I.graph(self.state.get("watch_rows", [])),
             "updated": self.clock().strftime("%Y-%m-%d %H:%M:%S"), "mode": self.mode, "broker": self.broker.label, "feed": self.quotes.status,
             "paused": self.state["paused"], "stopped": self.state["stopped"], "blocked": self.blocked(), "accounts": acc, "positions": [p for p in pos if p["kind"] not in PAPER],
             "trades": self.both("trades")[:200], "fills": self.both("fills")[:200], "gate": self.gate(), "diary": self.state["diary"][:60], "ai_usage": self.state.get("ai_usage"),

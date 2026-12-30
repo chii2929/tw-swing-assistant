@@ -16,7 +16,8 @@ IDS = {"paper": "nexus-swing", "paper_scan": "nexus-scan", "paper_dt": "nexus-da
 
 
 def record_id(key: str, rule: int) -> str:
-    """nexus-daytrade: breakout rule. -2: APEX fixed rules. -3: Claude choosing among APEX setups."""
+    """nexus-daytrade: breakout rule. -2: APEX fixed rules. -3: Claude choosing among them (never ran).
+    -4: APEX rules on at most six stocks, one direction each, fixed before the open. -5: Claude choosing among those."""
     return IDS[key.split("_v")[0]] + (f"-{rule}" if rule > 1 else "")
 
 

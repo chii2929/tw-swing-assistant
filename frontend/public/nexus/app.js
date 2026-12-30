@@ -599,6 +599,7 @@ function planCardsHTML(title, sub, stocks, note) {
       <div class="plan-h"><button class="plan-n" data-code="${esc(x.code)}"><b>${esc(x.name || stockName(x.code))}</b><small>${esc(x.code)}${x.close ? " · 收盤 " + px(x.close) : ""}${x.why ? " · " + esc(x.why) : ""}</small></button>
         <input type="number" inputmode="numeric" min="1" max="10000000" step="1" data-shares="${esc(x.code)}" value="${myShares[x.code] || ""}" placeholder="系統股數" aria-label="${esc(x.name || x.code)} 自訂股數"></div>
       ${x.veto ? `<p class="warn">${esc(x.veto)}，不買</p>` : ""}
+      ${(x.news || []).map((t) => `<p class="dim plan-t">📰 ${esc(t)}</p>`).join("")}
       ${x.plans.map((r, i) => `<div class="plan-r"><div class="plan-k">${r.kind ? PLAN_KIND[r.kind] + (r.kind === "day" ? (r.side > 0 ? "做多" : "放空") : "") : "計畫"}<small>${r.rr} 倍${r.over && !myShares[x.code] ? "<br>超過單筆上限" : ""}</small></div>
         <dl><div><dt>限價</dt><dd>${px(r.limit)}</dd></div><div><dt>停損</dt><dd>${px(r.stop)}</dd></div><div><dt>目標</dt><dd>${px(r.target)}</dd></div></dl>
         <p data-money="${esc(x.code)}:${i}">${planMoney(x.code, r)}</p>${oddsLine(r.odds)}</div>`).join("")}
@@ -618,9 +619,26 @@ function repriceShares(code) {
   });
 }
 
+// Overnight narrowing (engine: nexus/pick.py): what the markets did since the close, and which stocks remain.
+function dayPickHTML(p) {
+  if (!p.at) return "";
+  const name = (c) => (D.daytrade_watch || []).find((x) => x.code === c)?.name || (p.dropped || []).find((x) => x.code === c)?.name || stockName(c);
+  const mk = Object.entries(p.market || {});
+  return `<section class="card">
+    <div class="hero-label"><h2>當沖篩選</h2><span class="pill ${p.final ? "up" : "tag"}">${p.final ? "已定案" : "篩選中"} ${esc(p.at)}</span></div>
+    ${mk.length ? `<div class="mk-row">${mk.map(([k, v]) => `<span>${esc(k)} <b class="${cls(v)}">${pct(v)}</b></span>`).join("")}</div>` : `<p class="dim">收盤後的行情還沒抓到。</p>`}
+    ${p.final ? "" : `<p class="dim">目前領先：${(p.codes || []).map((c) => esc(name(c))).join("、") || "沒有股票達標"}</p>`}
+    ${p.dropped?.length && p.final ? `<p class="dim">剔除：${p.dropped.map((x) => esc(x.name)).join("、")}</p>` : ""}
+    ${p.us_news?.length ? `<details><summary>美國消息</summary>${p.us_news.map((t) => `<p class="dim">${esc(t)}</p>`).join("")}</details>` : ""}
+    ${p.news_ok === false ? `<p class="warn">新聞抓取失敗，這次只看行情。</p>` : ""}
+    <p class="dim" style="margin-bottom:0">晚上每 90 分鐘看一次新聞、台指夜盤與美股，08:30 前定案。近 120 天檢查，這樣縮減沒有提高平均報酬，用途是聚焦。</p>
+  </section>`;
+}
+
 function dayPlanHTML() {
   const l = (D?.daytrade_watch || []).map((x) => ({ ...x, plans: (x.plan || []).map((r) => (r.kind ? r : { ...r, kind: "day", win: r.win / 1000, loss: r.loss / 1000, shares: 1000 })) }));
-  return planBlock("day", "當沖候選參考價位", "依前一日收盤", l, "回放是用最近約 60 天走勢重播「直接掛限價」1 萬次，平均為負代表這樣掛不划算。這是參考，不是預掛單；實際等盤中型態成立才進場，停損停利會重算。");
+  const p = D?.day_pick || {};
+  return dayPickHTML(p) + planBlock("day", p.final ? "今日當沖名單" : "當沖初篩名單", p.final ? `定案 ${l.length} 檔` : `${l.length} 檔，開盤前最多留 6 檔`, l, "回放是用最近約 60 天走勢重播「直接掛限價」1 萬次，平均為負代表這樣掛不划算。這是參考，不是預掛單；實際等盤中型態成立才進場，停損停利會重算。");
 }
 
 function multiHTML() {

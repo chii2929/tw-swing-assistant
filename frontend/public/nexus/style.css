@@ -720,4 +720,6 @@ button.mkt-tile:hover{border-color:rgba(30,58,95,.25);background:rgba(30,58,95,.
 .plan-r dd{margin:0;text-align:left;font-variant-numeric:tabular-nums}
 .plan-r p{margin:2px 0 0;font-size:13px;font-variant-numeric:tabular-nums}
 .plan-r .odds{grid-column:2;color:var(--dim)}
+.plan-t{margin:4px 0 0}
+.mk-row{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px;margin:10px 0;font-variant-numeric:tabular-nums}
 .plan-f{padding:4px 16px 14px;margin:0}
