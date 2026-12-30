@@ -117,6 +117,7 @@ Claude 同時在 `claude/telegram-ux` 改 Telegram 與引擎，不碰 `nexus-swi
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-30 Claude（同上分支）：回測「波段改在收盤前買」，兩種時間都沒通過，**維持開盤買，不改引擎**。結果在 `nexus-swing/research/SWING-ENTRY-TIME.md`。
 - 2026-12-30 Claude（另一個工作階段，分支 `claude/friendly-babbage-kktfj6`）：當沖策略搜尋完成，約 290 組扣成本後**沒有一組通過**，不改引擎、不需合併。結果與程式在 `nexus-swing/research/`。
 - 2026-12-30 Claude：Telegram 改版（每筆交易一則、`/status` 精簡、`/stop` 與 `/flat` 要 `/confirm`、指令選單、延遲指令說明），新增 `dashboard.health` 與 `dashboard.next` 供介面警告使用（格式見 `AGENTS.md`）。沒有動 `app/`。待使用者決定合併。
 - 2026-12-30 Claude：當沖候選加「回放」機率（`nexus/replay.py`，說明在 `APEX.md` 結尾），只顯示、不影響下單。`plan[].odds` 為新欄位；介面加在 `app.js` 的 `oddsLine`，`sw.js` v10。
