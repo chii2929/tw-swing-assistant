@@ -127,6 +127,10 @@ def run_phase(phase: str, day: str, deadline: float | None = None) -> str:
         if phase != "session":
             e.judge_export()
         e.commands()
+        linger = time.time() + 240          # a short run asked for a confirmation: stay for the answer
+        while phase not in ("session", "wait") and e.state.get("confirm") and time.time() < min(linger, deadline):
+            time.sleep(5)
+            e.commands()
     except Exception as ex:
         e.log("錯誤", f"⚠️ {phase} 執行失敗：{type(ex).__name__}: {ex}", True)
         result = "error"

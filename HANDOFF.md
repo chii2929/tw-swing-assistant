@@ -117,6 +117,7 @@ Claude 同時在 `claude/telegram-ux` 改 Telegram 與引擎，不碰 `nexus-swi
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-30 Claude：Telegram 改版（每筆交易一則、`/status` 精簡、`/stop` 與 `/flat` 要 `/confirm`、指令選單、延遲指令說明），新增 `dashboard.health` 與 `dashboard.next` 供介面警告使用（格式見 `AGENTS.md`）。沒有動 `app/`。待使用者決定合併。
 - 2026-12-30 Claude：當沖候選加「回放」機率（`nexus/replay.py`，說明在 `APEX.md` 結尾），只顯示、不影響下單。`plan[].odds` 為新欄位；介面加在 `app.js` 的 `oddsLine`，`sw.js` v10。
 - 2026-12-30 Claude：修報價中斷。證交所分批抓價改成各批獨立、失敗的那批單獨重試一次，不再整輪作廢；持股排第一批；記下失敗原因；最近 10 分鐘有 3 分鐘以上抓不到就傳 Telegram，恢復也會通知。富果維持備援（需 Secret `FUGLE_API_KEY`）。`dashboard.feed` 文字可能多出失敗原因。實測證交所會整站回 502，此時重試無效，只能靠富果。PR 待使用者決定合併。
 - 2026-12-30 Claude：新增 APEX 長短線模擬帳戶（`nexus/multi.py`、`APEX-SWING.md`），所有名單與追蹤清單都有價位卡，可自訂股數。介面由我依使用者要求直接加在 `app.js`（`planBlock`、`multiHTML`、「長短線」分頁）與 `style.css` 結尾，`sw.js` v9；Antigravity 可自由調整樣式，欄位見 `AGENTS.md`。修正 Yahoo 半夜漏掉最後收盤價。裁判新代號 `nexus-multi`，嘗試次數 328。

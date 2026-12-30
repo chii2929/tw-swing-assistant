@@ -34,6 +34,7 @@ class FakeBot:
     ready = True
     def __init__(self): self.sent, self.queue = [], []
     def username(self): return "my_bot"
+    def menu(self): self.menus = getattr(self, "menus", 0) + 1; return True
     def send(self, t): self.sent.append(t); return True
     def commands(self, o): q, self.queue = self.queue, []; return q, o
 
@@ -121,7 +122,7 @@ def test_commands_close_and_dashboard(eng):
     assert e.state["paused"] and len(e.bot.sent) >= 5
     e.clock.set("13:32"); e.close(); e.close()
     assert len(e.book["equity"]) == 1 and e.is_done(DAY, "close")
-    e.bot.queue = ["/flat"]; e.commands()
+    e.bot.queue = ["/flat", "/confirm"]; e.commands()
     assert all(p["exit"] == "緊急煞車" for p in e.book["positions"].values())
     e.save()
     d = e.dashboard()
@@ -183,9 +184,8 @@ def test_stop_sends_no_orders_until_resume(eng):
     e = eng
     e.step(); e.step()
     c = next(iter(e.book["positions"]))
-    kinds = [m[0] for m in e.bot.sent]
-    assert kinds.index("📡") < kinds.index("📤") < kinds.index("🔴")      # signal, order, fill
-    e.bot.queue = ["/stop"]; e.commands()
+    assert sum(c in m for m in e.bot.sent) == 1 and not any("還沒成交" in m for m in e.bot.sent)      # one message per trade
+    e.bot.queue = ["/stop", "/confirm"]; e.commands()
     assert "不會" in e.bot.sent[-1]
     e.clock.set("09:02", "2026-12-25"); e.quotes.px[c] = e.book["positions"][c]["stop"] * 0.99
     n = len(e.book["fills"])
