@@ -99,8 +99,13 @@ function twClockParts(now = new Date()) {
   const mm = Number(parts.find((p) => p.type === "minute")?.value || 0);
   return { wd, mins: hh * 60 + mm };
 }
+// health.open is only about the day it was written: a holiday snapshot must not silence the warning on the next trading day.
+function marketClosedToday(now = new Date()) {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei" }).format(now);
+  return D?.health?.open === false && String(D.updated || "").slice(0, 10) === today;
+}
 function isTwTradingHours(now = new Date()) {
-  if (D?.health?.open === false) return false;
+  if (marketClosedToday(now)) return false;
   const { wd, mins } = twClockParts(now);
   if (wd === "Sat" || wd === "Sun") return false;
   return mins >= 540 && mins <= 815; // 09:00 ~ 13:35 Asia/Taipei
@@ -108,7 +113,7 @@ function isTwTradingHours(now = new Date()) {
 function healthWarning(now = new Date()) {
   if (!D) return null;
   const h = D.health || {};
-  const isOpenDay = h.open !== false;
+  const isOpenDay = !marketClosedToday(now);
   const { wd, mins } = twClockParts(now);
   // Skip 09:00-09:05 because engine's pre-open snapshot can be around 08:15
   const tradingAfter0905 = isOpenDay && wd !== "Sat" && wd !== "Sun" && mins >= 545 && mins <= 815;
@@ -116,11 +121,11 @@ function healthWarning(now = new Date()) {
   const staleMin = Number.isFinite(updatedMs) ? Math.max(0, Math.floor((now.getTime() - updatedMs) / 60000)) : null;
   const isStale = tradingAfter0905 && staleMin != null && staleMin >= 5;
   const hq = h.quotes;
-  const quotesBad = isOpenDay && (hq === "unstable" || hq === "down");
-  const blind = isOpenDay && Array.isArray(h.blind) ? h.blind : [];
+  const quotesBad = tradingAfter0905 && !isStale && (hq === "unstable" || hq === "down");
+  const blind = tradingAfter0905 && Array.isArray(h.blind) ? h.blind : [];
   if (!isStale && !quotesBad && !blind.length) return null;
   const parts = [];
-  if (isStale) parts.push(`資料 ${staleMin} 分鐘沒更新，停損可能沒有執行`);
+  if (isStale) parts.push(`資料 ${staleMin < 120 ? staleMin + " 分鐘" : staleMin < 2880 ? Math.floor(staleMin / 60) + " 小時" : Math.floor(staleMin / 1440) + " 天"}沒更新，停損可能沒有執行`);
   else if (hq === "down") parts.push(`報價中斷${h.reason ? `（${h.reason}）` : ""}，停損可能沒有執行`);
   else if (hq === "unstable") parts.push(`報價不穩${h.reason ? `（${h.reason}）` : ""}，停損可能延遲`);
   if (blind.length) parts.push(`無即時價持股：${blind.map((c) => stockName(c)).join("、")}`);
@@ -830,7 +835,7 @@ function todayOverviewHTML() {
   ];
   const alerts = [];
   const hw = healthWarning();
-  if (hw) alerts.push(hw.text);
+  if (hw) alerts.push({ sys: hw.text });
   if (D.stopped) alerts.push("已停機，不會送出委託（Telegram 傳 /resume 恢復）");
   else if (D.paused) alerts.push("暫停買進中，既有持股停損照常");
   if (D.blocked) alerts.push(`目前不買進：${D.blocked}`);
@@ -859,7 +864,7 @@ function todayOverviewHTML() {
         <span>${alerts.length ? `<span class="pill warn-tag">${alerts.length} 項提醒</span>` : `<span class="pill down">運作正常</span>`}</span>
       </div>
     </div>
-    ${alerts.length ? `<div class="today-alerts">${alerts.slice(0, 6).map((a) => `<div class="today-alert">⚠ ${esc(a)}</div>`).join("")}</div>` : ""}
+    ${alerts.length ? `<div class="today-alerts">${alerts.slice(0, 6).map((a) => `<div class="today-alert${a.sys ? " sys" : ""}">⚠ ${esc(a.sys || a)}</div>`).join("")}</div>` : ""}
     ${nextHTML}
   </section>`;
 }
@@ -1331,6 +1336,16 @@ function patchHeader() {
   paintStaleBar();
 }
 
+// Everything on the page that is more than a number. When it changes the page is drawn again; otherwise only numbers are patched.
+function pageShape() {
+  if (!D) return "";
+  if (tab !== "home") return D.updated;
+  const pos = [...(D.positions || []), ...(D.scan?.positions || []), ...(D.multi?.positions || [])];
+  return JSON.stringify([pos.map((x) => [x.code, x.kind, x.shares, x.exit, x.stop]), pos.filter((x) => (stopDist(x) ?? 1) < 0.02).map((x) => x.code), D.stopped, D.paused, D.blocked, D.next,
+    D.health?.quotes, D.health?.blind, D.day_pick?.at, D.day_risk, (D.daytrade_watch || []).map((x) => [x.code, x.status, x.side]), D.multi?.asof, D.plan?.asof, D.trades?.length, D.scan?.trades?.length, D.multi?.trades?.length]);
+}
+let drawnShape = "";
+
 function patchLiveNumbers() {
   patchHeader();
   if (!D || tab !== "home") return;
@@ -1383,6 +1398,7 @@ function render(preserveScroll = false) {
   }
   if ($("#bt")) { const c = BT.swing.curve; lines($("#bt"), c.dates, [c.strategy, c.benchmark, c.universe]); }
   if (tab === "pick" && seg.pick === "scan") ensureScan();
+  drawnShape = pageShape();
   if (sy != null) window.scrollTo(0, sy);
   syncDaytradePolling();
 }
@@ -2112,7 +2128,8 @@ async function refresh(force = false) {
     if (firstLoad || force) {
       render(!firstLoad);
     } else {
-      patchLiveNumbers();
+      if (tab !== "net" && !typing && pageShape() !== drawnShape) render(true);
+      else patchLiveNumbers();
       if (tab === "net" && net && !typing && !$("#stock").open) net.update(netData(), netMode);
     }
   } else if (!offline && $("#state")?.textContent.startsWith("離線")) {
@@ -2127,5 +2144,5 @@ render();
 startDashTimeout();
 refresh();
 setInterval(() => refresh(false), 90000);
-setInterval(paintStaleBar, 60000);
+setInterval(() => { paintStaleBar(); if (tab === "home" && !!healthWarning() !== !!$(".today-alert.sys")) $("#main") && !$("#pw") && D && !$("#stock").open && render(true); }, 60000);
 document.addEventListener("visibilitychange", () => refresh(false));

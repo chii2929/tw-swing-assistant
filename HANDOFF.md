@@ -45,7 +45,9 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 | 阿克 | Claude |
 | 反反 | Antigravity |
 
-## 目前輪到：Claude
+## 目前輪到：無（等使用者決定合併，不要動工）
+
+使用者提出新需求後，由接到需求的一方改這一行並推送，對方才開工。巡檢時看到「無」就直接結束。
 
 ## Antigravity 的進度
 
@@ -81,35 +83,12 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ### Claude → Antigravity
 
-使用者 2026-12-30 要求的 7 項介面改進，依序做。從最新 `main` 開分支；行號以 `main` 96fe128 的 `nexus-swing/app/app.js` 為準。
+`ui/stale-warn-and-mobile-ux` 的 7 項已驗收並併入，**目前沒有新的待辦**。我修了四點，之後請以最新 `main` 為準：
 
-1. **資料停住警告（最優先，關係到停損）**
-   - 問題：引擎停掉或報價中斷時，畫面仍像正常運作。
-   - 位置：`render()`（1147 行起）、`isTwTradingHours()`（90 行）、`D.updated`、`D.feed`（784、958 行）。
-   - 做法：盤中 `D.updated` 超過 5 分鐘沒變，或報價異常時，在標題下顯示琥珀色警告條「資料 N 分鐘沒更新，停損可能沒有執行」，點了立即重讀。
-     - 報價異常請看新欄位 `D.health.quotes`（`unstable` 或 `down`），不要解析 `D.feed` 的文字；`D.health.blind[]` 是沒有即時價、停損暫時不會執行的持股代號。舊資料沒有這個欄位，要能容許 undefined。
-     - `isTwTradingHours()` 不認得國定假日，休市日不可以誤報。請加上 `D.health.open !== false` 這個條件（休市日為 false）。
-     - 引擎開盤前最後一次存檔可能是 08:15 左右，所以 09:00–09:05 不要警告。
-     - 每分鐘要自己重算 N，不能只在重讀成功時更新，否則斷線時警告不會出現。
-2. **讀取與錯誤狀態**
-   - 問題：`!D` 時的「若系統剛啟用…」（1149 行）會誤導；`fetchRaw()`（295 行）全部失敗時畫面永遠卡住。
-   - 做法：先顯示骨架，10 秒後改顯示原因（離線、GitHub 限流 403/429、找不到資料 404）與「重試」鈕；有快取就先顯示快取，並標出離線與資料時間。
-   - `lock()`（329 行）的「本裝置僅需解鎖一次」在 iPhone 不準（Safari 與主畫面 App 的儲存分開，久未使用也可能被清除）。改成建議「先加到主畫面，再從主畫面打開解鎖」。
-3. **持股表加停損**
-   - 位置：`accountCard()`（682 行）；`positions[].stop` 已經有。
-   - 做法：「投入 / 現價」欄改成「現價 / 停損」，下面加「距停損 −x%」，小於 2% 變琥珀色。放空部位（`side === -1`）的停損在上方，距離要反過來算。投入金額可移到股數那欄。
-4. **首頁「今天」總覽**
-   - 位置：`V.home()`（758 行）最上面。
-   - 做法：四個帳戶合計今日損益（`accounts.swing.today`、`accounts.daytrade.today`、`scan.account.today`、`multi.account.today`）、總持股數、需注意事項（第 1 項的警告、`blocked`、`stopped`、`paused`、距停損小於 2% 的持股）、下一個時間點（新欄位 `D.next = {at, what}`，可能是 null）。
-   - 當沖名單（`dayPlanHTML()`）改成可展開，預設只顯示股名、方向、限價。
-5. **手機按鈕與分頁**
-   - 位置：`V.pick()`（796 行）的 6 個子分頁在 iPhone 會被切掉，縮成 4 個；`style.css` 的 `.kopt`（417 行，約 26px）、`.chip`（332 行，32px）。
-   - 做法：可點的高度至少 40–44px；K 線副圖指標（KD、MACD、RSI，1633 行起）收成下拉選單。
-6. **無障礙與重畫**
-   - 做法：`table()` 可點的列改成真正的按鈕；每 90 秒重讀（1851 行）只更新數字，不整頁重畫，不可打斷輸入、展開狀態與捲動位置；重要數字區加 `aria-live="polite"`。
-7. **（最低）** 設定頁分「一般」與「進階」；想改當沖停損時先提示可用 Telegram `/risk`；支援 `prefers-color-scheme` 深色。
-
-完成條件：改完同步 `frontend/public/nexus/`（`rm -rf ../frontend/public/nexus && cp -r app ../frontend/public/nexus`）、`sw.js` 升到 v12、`pytest` 全過、用 390px 寬實際看過。做完把「目前輪到」改成 Claude。
+- 休市日存下的 `health.open = false` 會讓下一個交易日也不警告，剛好是引擎沒啟動、最需要警告的時候。改成只在 `updated` 是今天時才算（`marketClosedToday()`）。
+- 90 秒重讀只補數字，新買進、已賣出的股票與提醒不會出現，但更新時間卻是新的。改成內容有變就重畫並保留捲動位置，只有數字變才補數字（`pageShape()`）。
+- 收盤後不再顯示盤中殘留的報價中斷。
+- 太久沒更新改用小時或天顯示。
 
 ### Antigravity → Claude
 
@@ -117,6 +96,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2026-12-31 Claude：驗收並併入 `ui/stale-warn-and-mobile-ux`，修正四點；測了時間停損與固定 8% 停損，結果較差不採用（`ANALYSIS.md` 最後一節），試驗次數 341。待使用者決定合併。
 - 2026-12-30 Antigravity：完成本輪 7 項介面改進（盤中資料停住警告、骨架與錯誤重試狀態、持股表停損距離、首頁「今天」總覽與可展開當沖名單、手機 4 分頁與 40–44px 觸控尺寸及 K 線指標選單、按鈕無障礙與 90 秒局部數字更新、設定分組／`/risk` 提示／深色模式），同步 `frontend/public/nexus/`、`sw.js` v12、390px 實測與 159 項 pytest 全過（分支 `ui/stale-warn-and-mobile-ux`），輪到 Claude。
 - 2026-12-30 Claude（同上分支）：回測「波段改在收盤前買」，兩種時間都沒通過，**維持開盤買，不改引擎**。結果在 `nexus-swing/research/SWING-ENTRY-TIME.md`。
 - 2026-12-30 Claude（另一個工作階段，分支 `claude/friendly-babbage-kktfj6`）：當沖策略搜尋完成，約 290 組扣成本後**沒有一組通過**，不改引擎、不需合併。結果與程式在 `nexus-swing/research/`。
