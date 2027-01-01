@@ -48,6 +48,7 @@ EDGES = [(a, b, w) for a, bs, w in _LINKS for b in bs.split()]
 NAMES = {c: n for m in CLUSTERS.values() for c, n in m.items()} | {BENCHMARK: "元大台灣50"}
 CLUSTER_OF = {c: k for k, m in CLUSTERS.items() for c in m}
 CODES = list(CLUSTER_OF)
+SHOWN_AS = {"6446": "生技醫療"}       # label only: the concentration limit keeps using CLUSTER_OF, as in every backtest
 
 
 def propagate(impact: dict[str, float], decay: float = 0.5, hops: int = 2) -> dict[str, float]:

@@ -96,6 +96,7 @@ git show "$(git log --remotes=origin -1 --format=%H -- HANDOFF.md):HANDOFF.md"
 
 ## 紀錄（新的寫在上面，一行一筆）
 
+- 2027-01-01 Claude：App 檢查的修正（分支 `claude/app-data-fixes`，未合併）：新聞不再把長榮鋼當長榮、永豐金證券當永豐金；新聞依時間排序（跨年會排錯）；Gemini 失敗時記錄原因。動到 `app/app.js`：成交與已平倉加上長短線、「上游／下游」改為「會帶動它／會跟著它動」、損益差額說明、`rank` 新增 `industry` 顯示用分類。
 - 2027-01-01 Claude：修正 12-31 整天誤判報價中斷（`feeds.book_price`：沒有成交價時用即時買賣價；過期的持股改問富果；警告列出停損沒在運作的持股、同一次中斷只通知一次）。`health` 格式不變，`blind` 現在包含價格過期的持股。使用者同意連同 PR 17 合併。
 - 2026-12-31 Claude：驗收並併入 `ui/stale-warn-and-mobile-ux`，修正四點；測了時間停損與固定 8% 停損，結果較差不採用（`ANALYSIS.md` 最後一節），試驗次數 341。待使用者決定合併。
 - 2026-12-30 Antigravity：完成本輪 7 項介面改進（盤中資料停住警告、骨架與錯誤重試狀態、持股表停損距離、首頁「今天」總覽與可展開當沖名單、手機 4 分頁與 40–44px 觸控尺寸及 K 線指標選單、按鈕無障礙與 90 秒局部數字更新、設定分組／`/risk` 提示／深色模式），同步 `frontend/public/nexus/`、`sw.js` v12、390px 實測與 159 項 pytest 全過（分支 `ui/stale-warn-and-mobile-ux`），輪到 Claude。

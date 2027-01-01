@@ -26,6 +26,7 @@ def _call(prompt: str, state: dict, cfg: dict, today: str, **gen) -> str | None:
     if not key or use["calls"] >= a["max_calls_per_day"]:
         return None
     use["calls"] += 1
+    why = []
     body = {"systemInstruction": {"parts": [{"text": SYSTEM}]}, "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"maxOutputTokens": a["max_output_tokens"], **gen}}
     for model in a["models"]:
@@ -33,14 +34,22 @@ def _call(prompt: str, state: dict, cfg: dict, today: str, **gen) -> str | None:
             r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                               headers={"x-goog-api-key": key}, json=body, timeout=60)
             if r.status_code != 200:
+                try:
+                    why.append(f"{model} HTTP {r.status_code} {r.json()['error'].get('status', '')}".strip())
+                except Exception:
+                    why.append(f"{model} HTTP {r.status_code}")
                 continue
             j = r.json()
             use["tokens_total"] += int((j.get("usageMetadata") or {}).get("totalTokenCount", 0))
             text = "".join(p.get("text", "") for p in j["candidates"][0]["content"]["parts"]).strip()
             if text:
+                use.pop("error", None)
                 return text
-        except Exception:
-            continue
+            why.append(f"{model} 空白回覆")
+        except Exception as e:
+            why.append(f"{model} {type(e).__name__}")
+    use["error"] = "；".join(why)
+    print(f"[AI] 呼叫失敗：{use['error']}", flush=True)       # model names and status codes only
     return None
 
 

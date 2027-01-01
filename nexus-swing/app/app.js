@@ -819,6 +819,7 @@ function accountCard(label, a, pos, noteText, extraMeta = "") {
         ];
       }),
         ["合計", n0(cost), "", `<span class="${cls(pnl)}">${sg(pnl)}</span>`]) : empty("目前沒有持股。")}
+      ${pos.length && Math.round(val - cost - pnl) > 0 ? `<p class="dim" style="padding:0 18px 14px;margin:0">持股損益已先扣掉賣出時的手續費與稅（約 ${n0(val - cost - pnl)} 元），上方的累計還沒扣，所以兩個數字會不同。</p>` : ""}
     </section>
     ${a.curve?.length > 1 ? `<section class="card"><div class="hero-label"><h2>淨值曲線 vs 0050</h2></div>${legend([label, "0050"])}<div id="eq" class="eq"></div></section>` : ""}`;
 }
@@ -965,16 +966,16 @@ const V = {
       advice() {
         const sub = `<div class="subtabs" role="tablist"><button type="button" role="tab" data-psub="advice:picks" aria-selected="${pickSub.advice === "picks"}">波段建議</button><button type="button" role="tab" data-psub="advice:rank" aria-selected="${pickSub.advice === "rank"}">核心排名</button></div>`;
         if (pickSub.advice === "rank") {
-          const filters = ["全部", "電子半導體", "AI伺服器", "機器人軍工", "金融", "傳產內需"];
+          const filters = ["全部", "電子半導體", "AI伺服器", "機器人軍工", "金融", "生技醫療", "傳產內需"];
           const listData = (D.rank || []).filter((x) => {
             if (rankFilter === "全部") return true;
             if (rankFilter === "電子半導體") return ELEC_CLUSTERS.has(x.cluster);
-            return x.cluster === rankFilter;
+            return (x.industry || x.cluster) === rankFilter;
           });
           return `${sub}<div class="chips">${filters.map((f) => `<button type="button" class="chip" data-rf="${f}" aria-pressed="${f === rankFilter}">${f}</button>`).join("")}</div>
           <section class="card flush">
             <div class="card-h"><h2>核心池量化排名</h2><span class="sub">${listData.length} 檔</span></div>
-            ${listData.length ? table(["股票", "產業", "漲跌", "評分"], listData.map((x) => { const c = chg(x.code); return [x.code, stockCell(x.code, x.name, x.code), `<span class="pill tag">${esc(x.cluster)}</span>`, c == null ? "—" : pill(c, pct(c)), `<b>${Math.round(x.score)}</b>`]; })) : empty("此分類尚無排名資料。")}
+            ${listData.length ? table(["股票", "產業", "漲跌", "評分"], listData.map((x) => { const c = chg(x.code); return [x.code, stockCell(x.code, x.name, x.code), `<span class="pill tag">${esc(x.industry || x.cluster)}</span>`, c == null ? "—" : pill(c, pct(c)), `<b>${Math.round(x.score)}</b>`]; })) : empty("此分類尚無排名資料。")}
           </section>`;
         }
         const l = (p.picks || []).slice(0, D.risk.positions);
@@ -1067,8 +1068,8 @@ const V = {
     return searchBar + tabs({ advice: "建議", watch: "追蹤", scan: "全市場", news: "新聞" }) + body[seg.pick]();
   },
   log() {
-    const allTrades = [...(D.trades || []), ...(D.scan?.trades || [])].sort((a, b) => (a.out < b.out ? 1 : -1));
-    const allFills = [...(D.fills || []), ...(D.scan?.fills || [])].sort((a, b) => (a.t < b.t ? 1 : -1));
+    const allTrades = [...(D.trades || []), ...(D.scan?.trades || []), ...(D.multi?.trades || [])].sort((a, b) => (a.out < b.out ? 1 : -1));
+    const allFills = [...(D.fills || []), ...(D.scan?.fills || []), ...(D.multi?.fills || [])].sort((a, b) => (a.t < b.t ? 1 : -1));
     const body = {
       trades: () => allTrades.length && `<section class="card flush">${table(["股票", "股數 / 投入", "買 → 賣", "損益"], allTrades.map((t) => [t.code, stockCell(t.code, t.name, `${esc(t.out.slice(5, 10))} · ${KIND[t.kind] || t.kind}`), two(n0(t.shares) + " 股", "投入 " + n0(t.shares * t.entry)), two(`${px(t.entry)} → ${px(t.exit)}`, esc(t.why)), two(pill(t.pnl, sg(t.pnl)), pct(t.ret), cls(t.ret))]))}</section>`,
       fills: () => allFills.length && `<section class="card flush">${table(["股票", "買賣", "股數 / 價格", "金額"], allFills.map((f) => [f.code, stockCell(f.code, f.name, `${esc(f.t.slice(5, 16))} · ${KIND[f.kind] || f.kind}`), f.side === "buy" ? `<span class="pill up">買進</span>` : `<span class="pill down">賣出</span>`, two(n0(f.shares) + " 股", "@ " + px(f.price)), n0(f.shares * f.price)]))}</section>`,
@@ -1131,7 +1132,7 @@ const V = {
               <input id="wk" type="url" aria-label="Worker 網址" placeholder="https://….workers.dev" value="${esc(getWorkerUrl())}">
               <div class="row-actions"><button class="btn sm" id="wk-save">儲存網址</button><span id="wk-msg" class="dim" style="font-size:12.5px"></span></div>
             </section>
-            <section class="card"><h2>引擎與模型統計</h2>${list([["星系圖節點", `${Object.keys(g.clusters).length} 類 · ${Object.keys(g.clusterOf).length} 檔`], ["全市場掃描", D.scan?.asof ? `${esc(D.scan.asof)}（${D.scan.scored || 0} 檔）` : "尚未啟用"], ["AI 今日呼叫", (u?.calls || 0) + " 次"], ["AI 累計 Token", n0(u?.tokens_total)]])}</section>
+            <section class="card"><h2>引擎與模型統計</h2>${list([["星系圖節點", `${Object.keys(g.clusters).length} 類 · ${Object.keys(g.clusterOf).length} 檔`], ["全市場掃描", D.scan?.asof ? `${esc(D.scan.asof)}（${D.scan.scored || 0} 檔）` : "尚未啟用"], ["AI 今日呼叫", (u?.calls || 0) + " 次"], ...(u?.error ? [["AI 上次失敗原因", esc(u.error)]] : []), ["AI 累計 Token", n0(u?.tokens_total)]])}</section>
             <section class="card"><h2>完整 Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/day", "當沖候選與參考價位"], ["/multi", "長短線候選與價位"], ["/plan 2330 500", "用自己的股數換算價位"], ["/risk 3000", "當沖單日最多虧多少"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>`;
         return `${sub}${bodySet}<p class="dim foot">圖表使用 <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts。</p>`;
       },
@@ -1220,7 +1221,7 @@ async function enterNet(focusCode = null) {
     </div>
     <div id="ntoast" class="ntoast" hidden></div>
     <div id="nwatch" class="nwatch-bar" hidden></div>
-    <div class="nlegend"><span><i style="background:#93c5fd"></i>系統持股</span><span><i style="background:#fde68a"></i>追蹤</span><span><i style="background:#38bdf8"></i>上游領先</span><span><i style="background:#f59e0b"></i>下游連動</span></div>
+    <div class="nlegend"><span><i style="background:#93c5fd"></i>系統持股</span><span><i style="background:#fde68a"></i>追蹤</span><span><i style="background:#38bdf8"></i>帶動股</span><span><i style="background:#f59e0b"></i>連動股</span></div>
     <div class="nctl">${[["in", "放大", '<path d="M12 5v14M5 12h14"/>'], ["out", "縮小", '<path d="M5 12h14"/>'], ["reset", "回到全景", '<path d="M4 11l8-7 8 7M6 10v9h12v-9"/>'], ["full", "全螢幕", '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>']].map(([k, l, d]) => `<button class="ic" data-z="${k}" aria-label="${l}">${I(d)}</button>`).join("")}</div>
     <div id="ncard"></div>`;
   paintMode(); paintFilter();
@@ -1242,7 +1243,7 @@ async function enterNet(focusCode = null) {
       const cnt = net.filter(netFilter);
       if (cnt === 0) { netFilter = "all"; paintFilter(); showNetToast("目前尚無此分類資料"); }
     }
-  } catch (e) { console.warn(e); if ($("#view")) $("#view").innerHTML = `<p class="lock">這台裝置無法顯示 3D 星系畫面，可用上方搜尋查看個股上下游關聯。</p>`; }
+  } catch (e) { console.warn(e); if ($("#view")) $("#view").innerHTML = `<p class="lock">這台裝置無法顯示 3D 星系畫面，可用上方搜尋查看個股的連動關係。</p>`; }
 }
 
 function card(c) {
@@ -1264,8 +1265,8 @@ function card(c) {
       <span class="nquote ${cls(r)}">${q ? px(q.price) + " " : ""}${r == null ? "" : pct(r)}</span>
       <button class="ic" data-z="clear" aria-label="關閉">${I('<path d="M6 6l12 12M18 6L6 18"/>')}</button>
     </div>
-    ${up.length ? `<div class="rel"><small>上游／母公司</small><p class="links">${relBtns(up, 0)}</p></div>` : ""}
-    ${dn.length ? `<div class="rel"><small>下游／關聯</small><p class="links">${relBtns(dn, 1)}</p></div>` : ""}
+    ${up.length ? `<div class="rel"><small>會帶動它的公司</small><p class="links">${relBtns(up, 0)}</p></div>` : ""}
+    ${dn.length ? `<div class="rel"><small>會跟著它動的公司</small><p class="links">${relBtns(dn, 1)}</p></div>` : ""}
     ${NET.anchors[c] ? "" : `<button class="btn main" data-code="${esc(c)}">查看完整 K 線、籌碼與報告</button>`}
   </div>`;
 }
@@ -1598,7 +1599,7 @@ function drawK(code, view, overlay, subInd) {
     k.createPriceLine({ price: p.stop, color: "#94a3b8", lineStyle: 2, lineWidth: 1, title: "停損" });
   }
   const slot = (f) => { const [d, t] = f.t.split(" "); return view === "min" ? Math.floor(Date.parse(`${d}T${t}Z`) / 3e5) * 300 : bars.filter((b) => b.time <= d).at(-1)?.time; };
-  const allFills = [...(D.fills || []), ...(D.scan?.fills || [])];
+  const allFills = [...(D.fills || []), ...(D.scan?.fills || []), ...(D.multi?.fills || [])];
   const mark = allFills.filter((f) => f.code === code).map((f) => ({ time: slot(f), position: f.side === "buy" ? "belowBar" : "aboveBar", color: "#0f172a", shape: f.side === "buy" ? "arrowUp" : "arrowDown", text: `${f.side === "buy" ? "買" : "賣"} ${n0(f.shares)} 股` }))
     .filter((m) => m.time && m.time >= bars[0].time).reverse();
   if (mark.length > 4) mark.forEach((m) => (m.text = m.text[0]));
@@ -1760,7 +1761,7 @@ function chipsTabHTML(code, loadingInfo = false) {
 function reportsTabHTML(code, loadingInfo = false) {
   const name = stockName(code);
   const fund = getFund(code);
-  const news = (D?.news || []).filter((x) => x.codes?.includes(code) || x.title?.includes(name));
+  const news = (D?.news || []).filter((x) => x.codes?.includes(code) || !(D.rank || []).some((r) => r.code === code) && x.title?.includes(name));
   const diary = (D?.diary || []).filter((d) => d.text?.includes(code) || d.text?.includes(name));
   const fundRows = fund ? [
     ["本益比 (PE)", px(fund.pe)],
@@ -1791,7 +1792,7 @@ function scoreTabHTML(code, scanRow) {
   const g = mergedGraph();
   const r = (D.rank || []).find((x) => x.code === code);
   const pos = [...(D.positions || []), ...(D.scan?.positions || [])].filter((x) => x.code === code);
-  const fills = [...(D.fills || []), ...(D.scan?.fills || [])].filter((f) => f.code === code);
+  const fills = [...(D.fills || []), ...(D.scan?.fills || []), ...(D.multi?.fills || [])].filter((f) => f.code === code);
   const up = g.edges.filter((e) => e[1] === code);
   const dn = g.edges.filter((e) => e[0] === code);
   const inGraph = Boolean(g.clusterOf[code] || NET.anchors[code]);
@@ -1814,10 +1815,10 @@ function scoreTabHTML(code, scanRow) {
       : scanRow ? `<section class="card"><div class="hero-label"><h3>全市場掃描評分</h3><span class="pill tag">總分 ${Math.round(scanRow.score)}</span></div>${list([["大類", esc(scanRow.group || "—")], ["所屬分類", esc((scanRow.cats || []).join("、") || scanRow.cluster || "—")], ["5日 / 20日報酬", `${pct(scanRow.ret5, 1)} / ${pct(scanRow.ret20, 1)}`], ["買進上限", px(scanRow.limit)], ["停損參考", px(scanRow.stop)]])}</section>`
       : `<section class="card">${empty("此標的目前無量化因子評分。")}</section>`}
     <section class="card">
-      <div class="hero-label"><h3>上下游產業鏈關聯</h3>${inGraph ? `<button class="btn sm" data-galaxy="${esc(code)}">在 3D 星系中定位</button>` : ""}</div>
-      ${up.length ? `<p class="dim" style="margin-top:10px">上游／母公司</p>${renderRels(up, 0)}` : ""}
-      ${dn.length ? `<p class="dim" style="margin-top:12px">下游／關聯</p>${renderRels(dn, 1)}` : ""}
-      ${!up.length && !dn.length ? empty("此標的尚未建立上下游關聯資料。") : ""}
+      <div class="hero-label"><h3>產業連動關係</h3>${inGraph ? `<button class="btn sm" data-galaxy="${esc(code)}">在 3D 星系中定位</button>` : ""}</div>
+      ${up.length ? `<p class="dim" style="margin-top:10px">會帶動它的公司（龍頭、客戶、供應商或母公司）</p>${renderRels(up, 0)}` : ""}
+      ${dn.length ? `<p class="dim" style="margin-top:12px">會跟著它動的公司</p>${renderRels(dn, 1)}` : ""}
+      ${!up.length && !dn.length ? empty("此標的尚未建立連動關係資料。") : ""}
     </section>
     ${fills.length ? `<section class="card flush"><div class="card-h"><h2>歷史成交明細</h2></div>${table(["時間", "買賣", "股數", "金額"], fills.map((f) => [null, two(esc(f.t.slice(5, 10)), esc(f.t.slice(11, 16))), f.side === "buy" ? `<span class="pill up">買進</span>` : `<span class="pill down">賣出</span>`, two(n0(f.shares) + " 股", "@ " + px(f.price)), n0(f.shares * f.price)]))}</section>` : ""}`;
 }
