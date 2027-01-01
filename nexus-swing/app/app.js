@@ -17,8 +17,11 @@ const RED = "#d63939", GREEN = "#0e8a5f", LINE = ["#1e3a5f", "#94a3b8", "#c08a5a
 let D = null, daily = null, intra = null, BT = null, SCAN = null, scanTried = false, INFO = null, infoPromise = null, tab = "home", charts = [];
 let NAMES_ALL = null, namesPromise = null, namesTried = false, marketQuery = "";
 const seg = { home: "swing", pick: "advice", log: "trades", more: "test" };
+let pickSub = { advice: "picks", scan: "list" }, setSub = "general";
 let scanGroup = "全部", scanCat = "全部", scanQuery = "", rankFilter = "全部";
 let daytradeTimer = null, daytradeLiveAt = "", netToastTimer = null;
+const openFolds = new Set();
+let dashLoad = { state: "loading", reason: "" }, dashTimeout = null;
 
 /* ---------- encrypted loading & cross-device sync ---------- */
 const GH_OWNER = "chii2929", SYNC_FILE = "nexus-sync.enc", SYNC_KIND = "nexus-sync", GH_API = "https://api.github.com";
@@ -87,16 +90,63 @@ function getWorkerUrl() {
   const w = syncLocal?.settings?.worker;
   return typeof w === "string" && /^https:\/\/[^\s]+$/.test(w) ? w : "";
 }
-function isTwTradingHours(now = new Date()) {
+function twClockParts(now = new Date()) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "Asia/Taipei", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false,
   }).formatToParts(now);
   const wd = parts.find((p) => p.type === "weekday")?.value || "";
-  if (wd === "Sat" || wd === "Sun") return false;
   const hh = Number(parts.find((p) => p.type === "hour")?.value || 0);
   const mm = Number(parts.find((p) => p.type === "minute")?.value || 0);
-  const mins = hh * 60 + mm;
+  return { wd, mins: hh * 60 + mm };
+}
+// health.open is only about the day it was written: a holiday snapshot must not silence the warning on the next trading day.
+function marketClosedToday(now = new Date()) {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Taipei" }).format(now);
+  return D?.health?.open === false && String(D.updated || "").slice(0, 10) === today;
+}
+function isTwTradingHours(now = new Date()) {
+  if (marketClosedToday(now)) return false;
+  const { wd, mins } = twClockParts(now);
+  if (wd === "Sat" || wd === "Sun") return false;
   return mins >= 540 && mins <= 815; // 09:00 ~ 13:35 Asia/Taipei
+}
+function healthWarning(now = new Date()) {
+  if (!D) return null;
+  const h = D.health || {};
+  const isOpenDay = !marketClosedToday(now);
+  const { wd, mins } = twClockParts(now);
+  // Skip 09:00-09:05 because engine's pre-open snapshot can be around 08:15
+  const tradingAfter0905 = isOpenDay && wd !== "Sat" && wd !== "Sun" && mins >= 545 && mins <= 815;
+  const updatedMs = Date.parse(String(D.updated || "").replace(" ", "T") + "+08:00");
+  const staleMin = Number.isFinite(updatedMs) ? Math.max(0, Math.floor((now.getTime() - updatedMs) / 60000)) : null;
+  const isStale = tradingAfter0905 && staleMin != null && staleMin >= 5;
+  const hq = h.quotes;
+  const quotesBad = tradingAfter0905 && !isStale && (hq === "unstable" || hq === "down");
+  const blind = tradingAfter0905 && Array.isArray(h.blind) ? h.blind : [];
+  if (!isStale && !quotesBad && !blind.length) return null;
+  const parts = [];
+  if (isStale) parts.push(`資料 ${staleMin < 120 ? staleMin + " 分鐘" : staleMin < 2880 ? Math.floor(staleMin / 60) + " 小時" : Math.floor(staleMin / 1440) + " 天"}沒更新，停損可能沒有執行`);
+  else if (hq === "down") parts.push(`報價中斷${h.reason ? `（${h.reason}）` : ""}，停損可能沒有執行`);
+  else if (hq === "unstable") parts.push(`報價不穩${h.reason ? `（${h.reason}）` : ""}，停損可能延遲`);
+  if (blind.length) parts.push(`無即時價持股：${blind.map((c) => stockName(c)).join("、")}`);
+  return { text: parts.join(" · "), severe: isStale || hq === "down" || blind.length > 0, staleMin, blind };
+}
+function paintStaleBar() {
+  const bar = $("#stale-bar");
+  if (!bar) return;
+  const w = healthWarning();
+  if (!w) {
+    bar.hidden = true;
+    bar.textContent = "";
+    document.body.classList.remove("has-stale");
+    document.documentElement.style.removeProperty("--stale-h");
+    return;
+  }
+  bar.textContent = `⚠ ${w.text} · 點此重讀`;
+  bar.classList.toggle("severe", w.severe);
+  bar.hidden = false;
+  document.body.classList.add("has-stale");
+  document.documentElement.style.setProperty("--stale-h", `${Math.max(44, bar.offsetHeight)}px`);
 }
 function mergeSyncObj(a, b, patchSettings = null) {
   const wa = a?.watch || {}, wb = b?.watch || {}, watch = {};
@@ -290,7 +340,7 @@ async function ghLogout() {
   render();
 }
 
-let offline = false;
+let offline = false, lastDashErr = "";
 const store = () => (self.caches ? caches.open("nexus-app-data").catch(() => null) : null);
 async function fetchRaw(name) {
   const urls = gh ? [
@@ -298,16 +348,31 @@ async function fetchRaw(name) {
     [`https://raw.githubusercontent.com/${gh.owner}/${gh.repo}/nexus-state/${name}.enc`, {}],
   ] : [[`data/${name}.enc`, {}], [`data/${name}.json`, {}]];
   if (gh && name !== "dashboard") urls.reverse();
+  let errReason = "";
   for (const [u, o] of urls) {
-    try { const r = await fetch(u, { cache: "no-store", ...o }); if (r.ok) {
-      const enc = u.includes(".enc"), buf = await r.arrayBuffer();
-      if (name === "dashboard") offline = false;
-      if (enc) (await store())?.put(`data-${name}`, new Response(buf.slice(0))).catch(() => {});
-      return { enc, buf };
-    } } catch {}
+    try {
+      const r = await fetch(u, { cache: "no-store", ...o });
+      if (r.ok) {
+        const enc = u.includes(".enc"), buf = await r.arrayBuffer();
+        if (name === "dashboard") { offline = false; lastDashErr = ""; }
+        if (enc) (await store())?.put(`data-${name}`, new Response(buf.slice(0))).catch(() => {});
+        return { enc, buf };
+      }
+      if (r.status === 403 || r.status === 429) errReason = `GitHub 限流（${r.status}），請稍後再試`;
+      else if (r.status === 404) errReason = errReason || "找不到資料檔（404），請確認雲端引擎已完成第一次執行";
+      else errReason = errReason || `伺服器回應錯誤（HTTP ${r.status}）`;
+    } catch {
+      errReason = errReason || (navigator.onLine === false ? "目前離線，無法連線取得資料" : "網路連線失敗，請檢查連線後重試");
+    }
   }
   const old = await (await store())?.match(`data-${name}`);
-  if (old && name === "dashboard") { offline = true; if (D) $("#state").textContent = "離線　" + D.updated.slice(5, 16); }
+  if (name === "dashboard") {
+    lastDashErr = errReason || "無法取得最新資料";
+    if (old) {
+      offline = true;
+      if (D && $("#state")) $("#state").textContent = `離線 · 資料 ${D.updated.slice(5, 16)}`;
+    }
+  }
   return old ? { enc: true, buf: await old.arrayBuffer() } : null;
 }
 async function load(name) {
@@ -328,13 +393,15 @@ async function load(name) {
 }
 function lock(buf, salt) {
   if ($("#pw")) return;
+  clearTimeout(dashTimeout);
   leaveNet(); document.body.classList.add("full");
-  $("#main").innerHTML = `<form class="lock"><h1>解鎖 NEXUS</h1><p class="dim">請輸入與 GitHub 上設定相同的 NEXUS_PASSPHRASE，本裝置僅需解鎖一次。</p><input id="pw" type="password" autocomplete="current-password" aria-label="密碼" placeholder="輸入密碼" required><button class="btn main">解鎖進入</button><span id="pwe" class="warn" role="alert"></span></form>`;
+  $("#main").innerHTML = `<form class="lock"><h1>解鎖 NEXUS</h1><p class="dim">請輸入與 GitHub 上設定相同的 NEXUS_PASSPHRASE。建議先加到主畫面，再從主畫面打開解鎖（iPhone 的 Safari 與主畫面儲存分開，久未使用也可能需重新解鎖）。</p><input id="pw" type="password" autocomplete="current-password" aria-label="密碼" placeholder="輸入密碼" required><button class="btn main">解鎖進入</button><span id="pwe" class="warn" role="alert"></span></form>`;
   $(".lock").onsubmit = async (e) => {
     e.preventDefault(); $("#pwe").textContent = "解密中…";
     try {
       const k = await derive($("#pw").value, salt); D = await open(buf, k);
       key = k; keySalt = hex(salt); await idb("readwrite", (t) => t.put({ key: k, salt: keySalt }, "key"));
+      dashLoad = { state: "ready", reason: "" };
       syncLoaded = false;
       await initSyncState();
       document.body.classList.remove("full"); $("#main").innerHTML = ""; render();
@@ -407,17 +474,31 @@ const list = (o) => `<dl>${o.map(([k, v, c]) => `<div><dt>${k}</dt><dd class="${
 const two = (a, b = "", c = "") => `${a}<small class="${c}">${b}</small>`;
 const pill = (v, text) => `<span class="pill ${v > 0 ? "up" : v < 0 ? "down" : "flat"}">${text}</span>`;
 const stockCell = (code, name, sub) => `<span class="cell-top">${esc(name)}</span><small>${esc(sub)}</small>`;
-const table = (head, rows, foot) => `<table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map(([code, ...td]) =>
-  `<tr${code ? ` data-code="${esc(code)}"` : ""}>${td.map((t, i) => `<td>${i === 0 && code ? `<button class="cell">${t}</button>` : t}</td>`).join("")}</tr>`).join("")}</tbody>${foot ? `<tfoot><tr>${foot.map((t) => `<td>${t}</td>`).join("")}</tr></tfoot>` : ""}</table>`;
+const table = (head, rows, foot) => {
+  const hasClickable = rows.some((r) => r[0]);
+  if (!hasClickable) {
+    return `<table><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.map(([, ...td]) =>
+      `<tr>${td.map((t) => `<td>${t}</td>`).join("")}</tr>`).join("")}</tbody>${foot ? `<tfoot><tr>${foot.map((t) => `<td>${t}</td>`).join("")}</tr></tfoot>` : ""}</table>`;
+  }
+  const cols = head.length === 3 ? "minmax(0,1.4fr) repeat(2,minmax(0,1fr))" : `minmax(0,1.35fr) repeat(${Math.max(1, head.length - 1)},minmax(0,1fr))`;
+  return `<div class="tbl" style="--cols:${cols}" role="table">
+    <div class="tbl-h" role="row">${head.map((h) => `<span role="columnheader">${h}</span>`).join("")}</div>
+    ${rows.map(([code, ...td]) => code
+      ? `<button type="button" class="trow" data-code="${esc(code)}">${td.map((t) => `<span>${t}</span>`).join("")}</button>`
+      : `<div class="trow" role="row">${td.map((t) => `<span role="cell">${t}</span>`).join("")}</div>`).join("")}
+    ${foot ? `<div class="tbl-f" role="row">${foot.map((t) => `<span>${t}</span>`).join("")}</div>` : ""}
+  </div>`;
+};
 
 const mk = (el, o = {}) => {
+  const dark = Boolean(self.matchMedia?.("(prefers-color-scheme: dark)").matches);
   const c = LightweightCharts.createChart(el, {
     autoSize: true,
-    layout: { background: { color: "transparent" }, textColor: "#64748b", fontSize: 11.5, fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Noto Sans TC", sans-serif', attributionLogo: false },
-    grid: { vertLines: { color: "rgba(15,23,42,0.045)" }, horzLines: { color: "rgba(15,23,42,0.045)" } },
-    crosshair: { mode: 0, vertLine: { color: "rgba(30,58,95,0.35)", labelBackgroundColor: "#1e3a5f" }, horzLine: { color: "rgba(30,58,95,0.35)", labelBackgroundColor: "#1e3a5f" } },
-    rightPriceScale: { borderColor: "rgba(15,23,42,0.08)" },
-    timeScale: { borderColor: "rgba(15,23,42,0.08)", ...o },
+    layout: { background: { color: "transparent" }, textColor: dark ? "#94a3b8" : "#64748b", fontSize: 11.5, fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Noto Sans TC", sans-serif', attributionLogo: false },
+    grid: { vertLines: { color: dark ? "rgba(148,163,184,0.09)" : "rgba(15,23,42,0.045)" }, horzLines: { color: dark ? "rgba(148,163,184,0.09)" : "rgba(15,23,42,0.045)" } },
+    crosshair: { mode: 0, vertLine: { color: dark ? "rgba(147,197,253,0.45)" : "rgba(30,58,95,0.35)", labelBackgroundColor: dark ? "#1e3a5f" : "#1e3a5f" }, horzLine: { color: dark ? "rgba(147,197,253,0.45)" : "rgba(30,58,95,0.35)", labelBackgroundColor: dark ? "#1e3a5f" : "#1e3a5f" } },
+    rightPriceScale: { borderColor: dark ? "rgba(148,163,184,0.16)" : "rgba(15,23,42,0.08)" },
+    timeScale: { borderColor: dark ? "rgba(148,163,184,0.16)" : "rgba(15,23,42,0.08)", ...o },
     localization: { locale: "zh-TW", dateFormat: "yyyy-MM-dd" },
   });
   charts.push(c); return c;
@@ -576,9 +657,10 @@ function dayRiskHTML() {
   return `<section class="card">
     <div class="hero-label"><h2>單日停損上限</h2><span class="pill ${r.halted ? "down" : "tag"}">${r.halted ? "今日已停止" : r.auto ? "自動" : "自訂"}</span></div>
     ${list([["今天最多虧", n0(r.limit) + " 元"], ["每筆約冒", n0(r.per_trade) + " 元"], ["今日損益（含出場成本）", sg(r.today), cls(r.today)], ["進場決策", esc(r.decider)]])}
-    ${ghTok ? `<input id="dl" style="margin-top:12px" type="number" inputmode="numeric" min="${r.min}" max="${r.max}" step="100" aria-label="單日停損上限金額" placeholder="${n0(r.min)}–${n0(r.max)} 元">
+    <p class="dim" style="margin:10px 0 4px">小提醒：也可直接在 Telegram 傳送 <code>/risk 3000</code> 快速調整。</p>
+    ${ghTok ? `<input id="dl" style="margin-top:6px" type="number" inputmode="numeric" min="${r.min}" max="${r.max}" step="100" aria-label="單日停損上限金額" placeholder="${n0(r.min)}–${n0(r.max)} 元">
     <div class="row-actions"><button class="btn main sm" id="dl-save">儲存金額</button><button class="btn sm" id="dl-auto">恢復自動</button></div>
-    <p id="dl-msg" class="sync-msg">${waiting ? "已送出，等待引擎套用（約 1–2 分鐘）" : ""}</p>` : `<p class="dim">到「更多 → 設定」登入 GitHub 後可在這裡修改，或在 Telegram 傳 <code>/risk 3000</code>。</p>`}
+    <p id="dl-msg" class="sync-msg">${waiting ? "已送出，等待引擎套用（約 1–2 分鐘）" : ""}</p>` : `<p class="dim">或到「更多 → 設定」登入 GitHub 後在這裡修改。</p>`}
     <p class="dim" style="margin-bottom:0">達上限就全部平倉並停止。跳空或無法成交時，實際虧損仍可能超過。</p>
   </section>`;
 }
@@ -590,20 +672,33 @@ const planMoney = (code, r) => {
   const n = myShares[code] || r.shares;
   return n ? `<b>${n0(n)} 股</b> · 約 ${n0(n * r.limit)} 元<br><span class="up">賺 +${n0(r.win * n)}</span> <span class="down">賠 −${n0(r.loss * n)}</span>${r.kind === "day" && n % 1000 ? `<br><span class="warn">當沖只能買賣整張</span>` : ""}` : "資金太小，系統不會買";
 };
-function planCardsHTML(title, sub, stocks, note) {
+function planCardsHTML(title, sub, stocks, note, collapsible = false, foldPrefix = "") {
   const l = stocks.filter((x) => x.plans?.length);
   if (!l.length) return "";
-  return `<section class="card flush">
-    <div class="card-h"><h2>${title}</h2><span class="sub">${esc(sub)}</span></div>
-    ${l.map((x) => `<div class="plan">
-      <div class="plan-h"><button class="plan-n" data-code="${esc(x.code)}"><b>${esc(x.name || stockName(x.code))}</b><small>${esc(x.code)}${x.close ? " · 收盤 " + px(x.close) : ""}${x.why ? " · " + esc(x.why) : ""}</small></button>
+  const inner = (x) => `<div class="plan">
+      <div class="plan-h"><button type="button" class="plan-n" data-code="${esc(x.code)}"><b>${esc(x.name || stockName(x.code))}</b><small>${esc(x.code)}${x.close ? " · 收盤 " + px(x.close) : ""}${x.why ? " · " + esc(x.why) : ""}</small></button>
         <input type="number" inputmode="numeric" min="1" max="10000000" step="1" data-shares="${esc(x.code)}" value="${myShares[x.code] || ""}" placeholder="系統股數" aria-label="${esc(x.name || x.code)} 自訂股數"></div>
       ${x.veto ? `<p class="warn">${esc(x.veto)}，不買</p>` : ""}
       ${(x.news || []).map((t) => `<p class="dim plan-t">📰 ${esc(t)}</p>`).join("")}
       ${x.plans.map((r, i) => `<div class="plan-r"><div class="plan-k">${r.kind ? PLAN_KIND[r.kind] + (r.kind === "day" ? (r.side > 0 ? "做多" : "放空") : "") : "計畫"}<small>${r.rr} 倍${r.over && !myShares[x.code] ? "<br>超過單筆上限" : ""}</small></div>
         <dl><div><dt>限價</dt><dd>${px(r.limit)}</dd></div><div><dt>停損</dt><dd>${px(r.stop)}</dd></div><div><dt>目標</dt><dd>${px(r.target)}</dd></div></dl>
         <p data-money="${esc(x.code)}:${i}">${planMoney(x.code, r)}</p>${oddsLine(r.odds)}</div>`).join("")}
-    </div>`).join("")}
+    </div>`;
+  const body = collapsible
+    ? l.map((x) => {
+        const r0 = x.plans[0], dir = r0.side < 0 ? "放空" : "做多", fk = `${foldPrefix}:${x.code}`;
+        return `<details class="plan-fold" data-fold="${esc(fk)}"${openFolds.has(fk) ? " open" : ""}>
+          <summary class="plan-sum">
+            <span class="plan-sum-l"><b>${esc(x.name || stockName(x.code))}</b><span class="dim">${esc(x.code)}</span><span class="pill ${r0.side < 0 ? "down" : "up"}">${dir}</span></span>
+            <span class="plan-sum-r"><span>限價 <b>${px(r0.limit)}</b></span><span class="plan-chev" aria-hidden="true">▾</span></span>
+          </summary>
+          ${inner(x)}
+        </details>`;
+      }).join("")
+    : l.map(inner).join("");
+  return `<section class="card flush">
+    <div class="card-h"><h2>${title}</h2><span class="sub">${esc(sub)}</span></div>
+    ${body}
     <p class="dim plan-f">右上角可填自己的股數，清空就用系統股數。盈虧已扣手續費、稅與滑價。${note}</p>
   </section>`;
 }
@@ -611,7 +706,7 @@ function planCardsHTML(title, sub, stocks, note) {
 const oddsLine = (o) => !o?.filled ? "" : `<p class="odds"><b>回放</b> 成交 ${pct0(o.fill)} · 停利 ${pct0(o.target)} · 停損 ${pct0(o.stop)}<br>平均每張 <span class="${cls(o.avg)}">${sg(Math.round(o.avg * 1000))}</span> 元${o.past?.filled ? `，過去實際 ${o.past.filled} 次平均 <span class="${cls(o.past.avg)}">${sg(Math.round(o.past.avg * 1000))}</span>` : ""}</p>`;
 const pct0 = (v) => Math.round(v * 100) + "%";
 const planSource = {};
-function planBlock(id, title, sub, stocks, note = "") { for (const x of stocks) planSource[x.code + "@" + id] = x; return planCardsHTML(title, sub, stocks, note).replaceAll('data-money="', `data-money="${id}|`); }
+function planBlock(id, title, sub, stocks, note = "", collapsible = false) { for (const x of stocks) planSource[x.code + "@" + id] = x; return planCardsHTML(title, sub, stocks, note, collapsible, id).replaceAll('data-money="', `data-money="${id}|`); }
 function repriceShares(code) {
   document.querySelectorAll("[data-money]").forEach((el) => {
     const [id, rest] = el.dataset.money.split("|"), [c, i] = rest.split(":");
@@ -629,7 +724,7 @@ function dayPickHTML(p) {
     ${mk.length ? `<div class="mk-row">${mk.map(([k, v]) => `<span>${esc(k)} <b class="${cls(v)}">${pct(v)}</b></span>`).join("")}</div>` : `<p class="dim">收盤後的行情還沒抓到。</p>`}
     ${p.final ? "" : `<p class="dim">目前領先：${(p.codes || []).map((c) => esc(name(c))).join("、") || "沒有股票達標"}</p>`}
     ${p.dropped?.length && p.final ? `<p class="dim">剔除：${p.dropped.map((x) => esc(x.name)).join("、")}</p>` : ""}
-    ${p.us_news?.length ? `<details><summary>美國消息</summary>${p.us_news.map((t) => `<p class="dim">${esc(t)}</p>`).join("")}</details>` : ""}
+    ${p.us_news?.length ? `<details data-fold="us-news"${openFolds.has("us-news") ? " open" : ""}><summary>美國消息</summary>${p.us_news.map((t) => `<p class="dim">${esc(t)}</p>`).join("")}</details>` : ""}
     ${p.news_ok === false ? `<p class="warn">新聞抓取失敗，這次只看行情。</p>` : ""}
     <p class="dim" style="margin-bottom:0">晚上每 90 分鐘看一次新聞、台指夜盤與美股，08:30 前定案。近 120 天檢查，這樣縮減沒有提高平均報酬，用途是聚焦。</p>
   </section>`;
@@ -638,7 +733,7 @@ function dayPickHTML(p) {
 function dayPlanHTML() {
   const l = (D?.daytrade_watch || []).map((x) => ({ ...x, plans: (x.plan || []).map((r) => (r.kind ? r : { ...r, kind: "day", win: r.win / 1000, loss: r.loss / 1000, shares: 1000 })) }));
   const p = D?.day_pick || {};
-  return dayPickHTML(p) + planBlock("day", p.final ? "今日當沖名單" : "當沖初篩名單", p.final ? `定案 ${l.length} 檔` : `${l.length} 檔，開盤前最多留 6 檔`, l, "回放是用最近約 60 天走勢重播「直接掛限價」1 萬次，平均為負代表這樣掛不划算。這是參考，不是預掛單；實際等盤中型態成立才進場，停損停利會重算。");
+  return dayPickHTML(p) + planBlock("day", p.final ? "今日當沖名單" : "當沖初篩名單", p.final ? `定案 ${l.length} 檔 · 點列展開` : `${l.length} 檔，開盤前最多留 6 檔 · 點列展開`, l, "回放是用最近約 60 天走勢重播「直接掛限價」1 萬次，平均為負代表這樣掛不划算。這是參考，不是預掛單；實際等盤中型態成立才進場，停損停利會重算。", true);
 }
 
 function multiHTML() {
@@ -679,17 +774,23 @@ function daytradeWatchHTML() {
   </section>`;
 }
 
+function stopDist(x) {
+  if (!x || !x.price || !x.stop) return null;
+  return x.side === -1 ? (x.stop - x.price) / x.price : (x.price - x.stop) / x.price;
+}
+
 function accountCard(label, a, pos, noteText, extraMeta = "") {
   const s = a.stats, gain = a.equity - a.initial;
-  const val = pos.reduce((t, x) => t + x.shares * x.price, 0), cost = pos.reduce((t, x) => t + x.cost, 0), pnl = pos.reduce((t, x) => t + x.pnl, 0);
+  const val = pos.reduce((t, x) => t + x.shares * (x.side === -1 ? 2 * x.entry - x.price : x.price), 0);
+  const cost = pos.reduce((t, x) => t + x.cost, 0), pnl = pos.reduce((t, x) => t + x.pnl, 0);
   const pctStock = a.equity > 0 ? Math.min(100, (val / a.equity) * 100) : 0;
   return `${noteText ? `<p class="note">${noteText}</p>` : ""}
-    <section class="card">
+    <section class="card" aria-live="polite">
       <div class="hero-label"><span>${esc(label)}</span><span>本金 NT$ ${n0(a.initial)}${extraMeta ? " · " + esc(extraMeta) : ""}</span></div>
-      <div class="hero-val"><span>NT$</span>${n0(a.equity)}</div>
+      <div class="hero-val" data-live="acct-eq"><span>NT$</span>${n0(a.equity)}</div>
       <div class="hero-row">
-        <span>累計 ${pill(gain, `${sg(gain)} (${pct(gain / a.initial)})`)}</span>
-        <span>今日 ${pill(a.today, sg(a.today))}</span>
+        <span>累計 <span data-live="acct-gain">${pill(gain, `${sg(gain)} (${pct(gain / a.initial)})`)}</span></span>
+        <span>今日 <span data-live="acct-today">${pill(a.today, sg(a.today))}</span></span>
       </div>
       <div class="split" aria-hidden="true"><i style="width:${pctStock}%"></i></div>
       <p class="ends"><span>持股水位 <b>${n0(val)}</b>（${pctStock.toFixed(0)}%）</span><span>可用現金 <b>${n0(a.cash)}</b></span></p>
@@ -702,10 +803,70 @@ function accountCard(label, a, pos, noteText, extraMeta = "") {
     </section>
     <section class="card flush">
       <div class="card-h"><h2>目前持股</h2><span class="sub">${pos.length} 檔 · T+2 未交割 ${sg(a.unsettled)}</span></div>
-      ${pos.length ? table(["股票", "股數 / 均價", "投入 / 現價", "損益"], pos.map((x) => [x.code, stockCell(x.code, x.name, x.exit ? "等待賣出" : x.code), two(n0(x.shares) + " 股", "均 " + px(x.entry)), two(n0(x.cost), "現 " + px(x.price)), two(pill(x.pnl, sg(x.pnl)), pct(x.pnl / x.cost), cls(x.pnl))]),
-        ["合計", "", n0(cost), `<span class="${cls(pnl)}">${sg(pnl)}</span>`]) : empty("目前沒有持股。")}
+      ${pos.length ? table(["股票", "股數 / 投入", "現價 / 停損", "損益"], pos.map((x) => {
+        const d = stopDist(x);
+        const near = d != null && d < 0.02;
+        const stopSub = x.stop
+          ? `停損 ${px(x.stop)}${d != null ? ` · 距停損 ${d >= 0 ? "−" : "已破 "}${(Math.abs(d) * 100).toFixed(1)}%` : ""}`
+          : "無停損價";
+        const nm = x.side === -1 && !String(x.name || "").includes("（空）") ? `${x.name}（空）` : x.name;
+        return [
+          x.code,
+          stockCell(x.code, nm, x.exit ? "等待賣出" : `${x.code} · 均 ${px(x.entry)}`),
+          two(n0(x.shares) + " 股", "投入 " + n0(x.cost)),
+          `<span data-pos-price="${esc(x.code)}">${two(px(x.price), stopSub, near ? "stop-near" : "")}</span>`,
+          `<span data-pos-pnl="${esc(x.code)}">${two(pill(x.pnl, sg(x.pnl)), pct(x.pnl / x.cost), cls(x.pnl))}</span>`,
+        ];
+      }),
+        ["合計", n0(cost), "", `<span class="${cls(pnl)}">${sg(pnl)}</span>`]) : empty("目前沒有持股。")}
     </section>
     ${a.curve?.length > 1 ? `<section class="card"><div class="hero-label"><h2>淨值曲線 vs 0050</h2></div>${legend([label, "0050"])}<div id="eq" class="eq"></div></section>` : ""}`;
+}
+
+function todayOverviewHTML() {
+  const sumToday = (D.accounts?.swing?.today || 0)
+    + (D.accounts?.daytrade?.today || 0)
+    + (D.scan?.account?.today || 0)
+    + (D.multi?.account?.today || 0);
+  const allPos = [
+    ...(D.positions || []),
+    ...(D.scan?.positions || []),
+    ...(D.multi?.positions || []),
+  ];
+  const alerts = [];
+  const hw = healthWarning();
+  if (hw) alerts.push({ sys: hw.text });
+  if (D.stopped) alerts.push("已停機，不會送出委託（Telegram 傳 /resume 恢復）");
+  else if (D.paused) alerts.push("暫停買進中，既有持股停損照常");
+  if (D.blocked) alerts.push(`目前不買進：${D.blocked}`);
+  for (const x of allPos) {
+    const d = stopDist(x);
+    if (d != null && d < 0.02) {
+      const nm = x.side === -1 && !String(x.name || "").includes("（空）") ? `${x.name}（空）` : x.name;
+      alerts.push(`${nm}（${x.code}）距停損 ${d >= 0 ? "−" : "已破 "}${(Math.abs(d) * 100).toFixed(1)}%`);
+    }
+  }
+  let nextHTML = "";
+  if (D.next?.at && D.next?.what) {
+    const nextMs = Date.parse(String(D.next.at).replace(" ", "T") + "+08:00");
+    if (Number.isFinite(nextMs) && nextMs > Date.now()) {
+      nextHTML = `<div class="today-next"><span>下一個時間點</span><b>${esc(D.next.at.slice(5, 16))} · ${esc(D.next.what)}</b></div>`;
+    }
+  }
+  return `<section class="card today-card" aria-live="polite">
+    <div class="today-top">
+      <div>
+        <small>今天（四帳戶合計）</small>
+        <div class="today-pnl ${cls(sumToday)}" data-live="today-sum">${sg(sumToday)} 元</div>
+      </div>
+      <div class="today-meta">
+        <span>總持股 <b data-live="today-pos">${allPos.length} 檔</b></span>
+        <span>${alerts.length ? `<span class="pill warn-tag">${alerts.length} 項提醒</span>` : `<span class="pill down">運作正常</span>`}</span>
+      </div>
+    </div>
+    ${alerts.length ? `<div class="today-alerts">${alerts.slice(0, 6).map((a) => `<div class="today-alert${a.sys ? " sys" : ""}">⚠ ${esc(a.sys || a)}</div>`).join("")}</div>` : ""}
+    ${nextHTML}
+  </section>`;
 }
 
 function hotCardsHTML(items, clickableCat = false) {
@@ -757,16 +918,17 @@ function surgeCardHTML(items) {
 const V = {
   home() {
     const k = seg.home;
+    const today = todayOverviewHTML();
     const mkt = marketBarHTML();
     const headTabs = tabs({ swing: "波段帳戶", daytrade: "當沖觀察", scan: "全市場觀察", multi: "長短線" });
-    if (k === "multi") return mkt + headTabs + (D.multi?.account ? multiHTML() + accountCard("長短線帳戶（模擬）", D.multi.account, D.multi.positions || [], "", "永遠模擬") : `<section class="card">${empty("長短線帳戶尚未啟用，引擎更新後會自動出現。")}</section>`);
+    if (k === "multi") return today + mkt + headTabs + (D.multi?.account ? multiHTML() + accountCard("長短線帳戶（模擬）", D.multi.account, D.multi.positions || [], "", "永遠模擬") : `<section class="card">${empty("長短線帳戶尚未啟用，引擎更新後會自動出現。")}</section>`);
     if (k === "scan") {
       const sc = D.scan;
       if (!sc?.account) {
-        return mkt + headTabs + `<section class="card"><p class="lead">全市場掃描觀察帳戶（模擬）</p>${empty("目前線上尚未產生全市場掃描資料，待掃描引擎上線並完成首次盤後掃描後將自動顯示。")}</section>`;
+        return today + mkt + headTabs + `<section class="card"><p class="lead">全市場掃描觀察帳戶（模擬）</p>${empty("目前線上尚未產生全市場掃描資料，待掃描引擎上線並完成首次盤後掃描後將自動顯示。")}</section>`;
       }
       const meta = sc.asof ? `${sc.asof} · ${sc.scored || 0}/${sc.listed || 0} 檔` : "永遠模擬";
-      return mkt + headTabs + accountCard("全市場觀察帳戶（模擬）", sc.account, sc.positions || [], "", meta);
+      return today + mkt + headTabs + accountCard("全市場觀察帳戶（模擬）", sc.account, sc.positions || [], "", meta);
     }
     const a = D.accounts[k], p = D.plan, pos = D.positions.filter((x) => x.kind === k);
     const wait = p.regime && !D.risk.exposure[p.regime];
@@ -791,7 +953,7 @@ const V = {
       </div>`;
       dtWatch = dayRiskHTML() + dayPlanHTML() + daytradeWatchHTML();
     }
-    return mkt + headTabs + liveStrip + dtWatch + accountCard(KIND[k] + "總資產", a, pos, alert);
+    return today + mkt + headTabs + liveStrip + dtWatch + accountCard(KIND[k] + "總資產", a, pos, alert);
   },
   pick() {
     const p = D.plan, wait = p.regime && !D.risk.exposure[p.regime];
@@ -801,8 +963,22 @@ const V = {
     </div>`;
     const body = {
       advice() {
+        const sub = `<div class="subtabs" role="tablist"><button type="button" role="tab" data-psub="advice:picks" aria-selected="${pickSub.advice === "picks"}">波段建議</button><button type="button" role="tab" data-psub="advice:rank" aria-selected="${pickSub.advice === "rank"}">核心排名</button></div>`;
+        if (pickSub.advice === "rank") {
+          const filters = ["全部", "電子半導體", "AI伺服器", "機器人軍工", "金融", "傳產內需"];
+          const listData = (D.rank || []).filter((x) => {
+            if (rankFilter === "全部") return true;
+            if (rankFilter === "電子半導體") return ELEC_CLUSTERS.has(x.cluster);
+            return x.cluster === rankFilter;
+          });
+          return `${sub}<div class="chips">${filters.map((f) => `<button type="button" class="chip" data-rf="${f}" aria-pressed="${f === rankFilter}">${f}</button>`).join("")}</div>
+          <section class="card flush">
+            <div class="card-h"><h2>核心池量化排名</h2><span class="sub">${listData.length} 檔</span></div>
+            ${listData.length ? table(["股票", "產業", "漲跌", "評分"], listData.map((x) => { const c = chg(x.code); return [x.code, stockCell(x.code, x.name, x.code), `<span class="pill tag">${esc(x.cluster)}</span>`, c == null ? "—" : pill(c, pct(c)), `<b>${Math.round(x.score)}</b>`]; })) : empty("此分類尚無排名資料。")}
+          </section>`;
+        }
         const l = (p.picks || []).slice(0, D.risk.positions);
-        return `${p.regime ? `<section class="card"><p class="lead">${wait ? `大盤${REG[p.regime]}，建議先觀望不買進。` : `大盤${REG[p.regime]}，可依以下上限分批建倉。`}</p><p class="dim" style="margin-bottom:0">依 ${esc(p.asof)} 收盤計算 · 加權指數 ${n0(p.index)}（<span class="${cls(p.index_ret)}">${pct(p.index_ret)}</span>）· 股數依模擬帳戶等權計算。</p></section>` : ""}
+        return `${sub}${p.regime ? `<section class="card"><p class="lead">${wait ? `大盤${REG[p.regime]}，建議先觀望不買進。` : `大盤${REG[p.regime]}，可依以下上限分批建倉。`}</p><p class="dim" style="margin-bottom:0">依 ${esc(p.asof)} 收盤計算 · 加權指數 ${n0(p.index)}（<span class="${cls(p.index_ret)}">${pct(p.index_ret)}</span>）· 股數依模擬帳戶等權計算。</p></section>` : ""}
         <section class="card flush">
           <div class="card-h"><h2>本週選股建議</h2><span class="sub">最多 ${D.risk.positions} 檔</span></div>
           ${l.length ? table(["股票", "買進上限 / 停損", "股數", "約需金額"], l.map((x) => [x.code, stockCell(x.code, x.name, `${x.code} · ${CLUSTER_OF[x.code] || ""}`), two(px(x.limit), "停損 " + px(x.stop)), x.veto ? "不買" : wait ? "—" : n0(x.shares) + " 股", x.veto ? `<small class="wraps warn">${esc(x.veto)}</small>` : wait ? "—" : two(n0(x.amount), "評分 " + Math.round(x.score))])) : empty("目前沒有股票通過篩選條件。")}
@@ -839,10 +1015,18 @@ const V = {
         </section>${planBlock("watch", "追蹤清單價位", "依前一日收盤", wl, "依支撐壓力計算的參考價，不是買賣建議，也不會自動下單。")}`;
       },
       scan() {
+        const sub = `<div class="subtabs" role="tablist"><button type="button" role="tab" data-psub="scan:list" aria-selected="${pickSub.scan === "list"}">全市場篩選</button><button type="button" role="tab" data-psub="scan:hot" aria-selected="${pickSub.scan === "hot"}">熱門分類</button></div>`;
         const sc = D.scan;
+        if (pickSub.scan === "hot") {
+          if (!sc?.hot?.length && !sc?.groups?.length) {
+            return `${sub}<section class="card"><p class="lead">熱門分類與大類資金流向</p>${empty("目前線上尚未有全市場掃描的熱門分類資料（電子大類、資安與強勢題材將於掃描引擎上線後自動更新）。")}</section>`;
+          }
+          return `${sub}${sc.groups?.length ? `<h2>五大類熱度（電子／軟體資訊／生技／金融／傳產）</h2>${hotCardsHTML(sc.groups, false)}` : ""}
+            ${sc.hot?.length ? `<h2>熱門細分題材排行（點名稱篩選個股）</h2>${hotCardsHTML(sc.hot, true)}` : ""}`;
+        }
         const rows = SCAN?.rows || sc?.picks || [];
         if (!sc && !rows.length) {
-          return `<section class="card"><p class="lead">全市場掃描（電子大類・資安・熱門題材）</p>${empty("目前線上尚未有全市場 scan 資料。待掃描分支合併並完成盤後掃描後，此處將自動載入約 600 檔全市場標的，支援依電子、資安等分類篩選。")}</section>`;
+          return `${sub}<section class="card"><p class="lead">全市場掃描（電子大類・資安・熱門題材）</p>${empty("目前線上尚未有全市場 scan 資料。待掃描分支合併並完成盤後掃描後，此處將自動載入約 600 檔全市場標的，支援依電子、資安等分類篩選。")}</section>`;
         }
         const groups = ["全部", "電子", "軟體資訊", "生技醫療", "金融", "傳產其他"];
         const dynCats = (sc?.hot || []).map((h) => h.name);
@@ -854,7 +1038,7 @@ const V = {
           if (q && !r.code.toLowerCase().includes(q) && !(r.name || "").toLowerCase().includes(q)) return false;
           return true;
         });
-        return `${sc?.surge?.length ? surgeCardHTML(sc.surge) : ""}
+        return `${sub}${sc?.surge?.length ? surgeCardHTML(sc.surge) : ""}
           ${sc?.picks?.length ? `<section class="card flush">
             <div class="card-h"><h2>全市場入選標的</h2><span class="sub">${esc(sc.asof || "")} · 共評分 ${sc.scored || rows.length} 檔</span></div>
             ${table(["股票", "分類", "20日報酬", "評分 / 買進上限"], sc.picks.map((x) => [x.code, stockCell(x.code, x.name, x.code), `<span class="pill tag">${esc((x.cats && x.cats[0]) || x.cluster || x.group || "")}</span>`, pill(x.ret20, pct(x.ret20, 1)), two(`<b>${Math.round(x.score)}</b>`, x.veto ? esc(x.veto) : "上限 " + px(x.limit), x.veto ? "warn" : "")]))}
@@ -862,36 +1046,15 @@ const V = {
           <section class="card">
             <div class="hero-label"><h3>全市場篩選</h3><span class="dim">${SCAN ? `${filtered.length} / ${rows.length} 檔` : "讀取完整清單中…"}</span></div>
             <div style="margin:10px 0 8px"><input id="scan-q" type="search" placeholder="搜尋代號或股名（如 2330、資安、台積電）" value="${esc(scanQuery)}"></div>
-            <div class="chips">${groups.map((g) => `<button class="chip" data-sg="${g}" aria-pressed="${g === scanGroup}">${g}</button>`).join("")}</div>
-            <div class="chips" style="margin-bottom:0">${cats.slice(0, 12).map((c) => `<button class="chip" data-sc="${esc(c)}" aria-pressed="${c === scanCat}">${esc(c)}</button>`).join("")}</div>
+            <div class="chips">${groups.map((g) => `<button type="button" class="chip" data-sg="${g}" aria-pressed="${g === scanGroup}">${g}</button>`).join("")}</div>
+            <div class="chips" style="margin-bottom:0">${cats.slice(0, 12).map((c) => `<button type="button" class="chip" data-sc="${esc(c)}" aria-pressed="${c === scanCat}">${esc(c)}</button>`).join("")}</div>
           </section>
           <section class="card flush">
             ${filtered.length ? table(["股票", "主分類 / 大類", "5日 / 20日", "收盤 / 評分"], filtered.slice(0, 120).map((x) => [x.code, stockCell(x.code, x.name, x.code), two(`<span class="pill tag">${esc((x.cats && x.cats[0]) || x.cluster || "—")}</span>`, esc(x.group || "")), two(`<span class="${cls(x.ret5)}">${pct(x.ret5, 1)}</span>`, pct(x.ret20, 1), cls(x.ret20)), two(px(x.close), "評分 " + Math.round(x.score))])) : empty("沒有符合篩選條件的標的。")}
           </section>`;
       },
-      hot() {
-        const sc = D.scan;
-        if (!sc?.hot?.length && !sc?.groups?.length) {
-          return `<section class="card"><p class="lead">熱門分類與大類資金流向</p>${empty("目前線上尚未有全市場掃描的熱門分類資料（電子大類、資安與強勢題材將於掃描引擎上線後自動更新）。")}</section>`;
-        }
-        return `${sc.groups?.length ? `<h2>五大類熱度（電子／軟體資訊／生技／金融／傳產）</h2>${hotCardsHTML(sc.groups, false)}` : ""}
-          ${sc.hot?.length ? `<h2>熱門細分題材排行（點名稱篩選個股）</h2>${hotCardsHTML(sc.hot, true)}` : ""}`;
-      },
-      rank() {
-        const filters = ["全部", "電子半導體", "AI伺服器", "機器人軍工", "金融", "傳產內需"];
-        const listData = (D.rank || []).filter((x) => {
-          if (rankFilter === "全部") return true;
-          if (rankFilter === "電子半導體") return ELEC_CLUSTERS.has(x.cluster);
-          return x.cluster === rankFilter;
-        });
-        return `<div class="chips">${filters.map((f) => `<button class="chip" data-rf="${f}" aria-pressed="${f === rankFilter}">${f}</button>`).join("")}</div>
-        <section class="card flush">
-          <div class="card-h"><h2>核心池量化排名</h2><span class="sub">${listData.length} 檔</span></div>
-          ${listData.length ? table(["股票", "產業", "漲跌", "評分"], listData.map((x) => { const c = chg(x.code); return [x.code, stockCell(x.code, x.name, x.code), `<span class="pill tag">${esc(x.cluster)}</span>`, c == null ? "—" : pill(c, pct(c)), `<b>${Math.round(x.score)}</b>`]; })) : empty("此分類尚無排名資料。")}
-        </section>`;
-      },
       news() {
-        const im = Object.entries(p.impacts || {}), g = (f) => im.filter(([, v]) => f(v)).slice(0, 8).map(([c, v]) => `<button class="link" data-code="${c}">${esc(stockName(c))} <span class="${cls(v)}">${v > 0 ? "+" : ""}${v}</span></button>`).join("");
+        const im = Object.entries(p.impacts || {}), g = (f) => im.filter(([, v]) => f(v)).slice(0, 8).map(([c, v]) => `<button type="button" class="link" data-code="${c}">${esc(stockName(c))} <span class="${cls(v)}">${v > 0 ? "+" : ""}${v}</span></button>`).join("");
         const good = g((v) => v > 0), bad = g((v) => v < 0);
         return `${good || bad ? `<section class="card">${good ? `<h3>可能受惠</h3><div class="links" style="margin-bottom:12px">${good}</div>` : ""}${bad ? `<h3>可能受害</h3><div class="links">${bad}</div>` : ""}</section>` : ""}
         <section class="card flush">
@@ -899,8 +1062,9 @@ const V = {
           ${D.news.slice(0, 50).map((x) => `<a class="item" href="${/^https:\/\//.test(x.url) ? esc(x.url) : "#"}" target="_blank" rel="noopener"><div class="item-title">${esc(x.title)}</div><div class="item-meta"><span>${esc(x.time)}</span><span>${x.codes.map((c) => esc(stockName(c))).join("、")}</span>${x.score ? pill(x.score, x.score > 0 ? "偏多" : "偏空") : ""}</div></a>`).join("") || empty("尚無新聞。")}
         </section>`;
       },
-    }[seg.pick]();
-    return searchBar + tabs({ advice: "建議", watch: "追蹤", scan: "全市場", hot: "熱門分類", rank: "排名", news: "新聞" }) + body;
+    };
+    if (!body[seg.pick]) seg.pick = "advice";
+    return searchBar + tabs({ advice: "建議", watch: "追蹤", scan: "全市場", news: "新聞" }) + body[seg.pick]();
   },
   log() {
     const allTrades = [...(D.trades || []), ...(D.scan?.trades || [])].sort((a, b) => (a.out < b.out ? 1 : -1));
@@ -955,17 +1119,21 @@ const V = {
               <div class="row-actions"><button class="btn main sm" id="gh-login">驗證並登入</button></div>
               <p id="gh-msg" class="sync-msg">${engSync?.error ? esc(engSync.error) : ""}</p>
             </section>`;
-        return `<section class="card"><h2>系統狀態</h2>${list([["交易模式", esc(D.broker)], ["報價來源", esc(D.feed)], ["星系圖節點", `${Object.keys(g.clusters).length} 類 · ${Object.keys(g.clusterOf).length} 檔`], ["全市場掃描", D.scan?.asof ? `${esc(D.scan.asof)}（${D.scan.scored || 0} 檔）` : "尚未啟用"], ["AI 今日呼叫", (u?.calls || 0) + " 次"], ["AI 累計 Token", n0(u?.tokens_total)]])}</section>
-        <section class="card"><h2>Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/day", "當沖候選與參考價位"], ["/multi", "長短線候選與價位"], ["/plan 2330 500", "用自己的股數換算價位"], ["/risk 3000", "當沖單日最多虧多少"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>
-        ${ghCard}
-        <section class="card">
-          <h3>Cloudflare Worker 網址（選用）</h3>
-          <p class="dim">填入後將於台股盤中（週一至五 09:00–13:35）更新個股 5 秒報價、當沖 20 秒報價，並補抓冷門股日線。網址會加密同步於 <code>${SYNC_FILE}</code>。</p>
-          <input id="wk" type="url" aria-label="Worker 網址" placeholder="https://….workers.dev" value="${esc(getWorkerUrl())}">
-          <div class="row-actions"><button class="btn sm" id="wk-save">儲存網址</button><span id="wk-msg" class="dim" style="font-size:12.5px"></span></div>
-        </section>
-        ${key ? `<section class="card"><h3>裝置隱私</h3><p class="dim">金鑰、GitHub Token 與離線快取僅保存在這台裝置。登出後將清除所有本機加密資料。</p><button class="btn" id="forget">登出並清除</button></section>` : ""}
-        <p class="dim foot">圖表使用 <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts。</p>`;
+        const sub = `<div class="subtabs" role="tablist"><button type="button" role="tab" data-ssub="general" aria-selected="${setSub === "general"}">一般設定</button><button type="button" role="tab" data-ssub="advanced" aria-selected="${setSub === "advanced"}">進階設定</button></div>`;
+        const bodySet = setSub === "general"
+          ? `${ghCard}
+            <section class="card"><h2>系統概況</h2>${list([["交易模式", esc(D.broker)], ["報價來源", esc(D.feed)], ["資料更新", esc(D.updated || "—")]])}</section>
+            <section class="card"><h2>常用 Telegram 指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/day", "當沖候選與參考價位"], ["/risk 3000", "設定當沖單日停損金額"]])}</section>
+            ${key ? `<section class="card"><h3>裝置隱私</h3><p class="dim">金鑰、GitHub Token 與離線快取僅保存在這台裝置。登出後將清除所有本機加密資料。</p><button class="btn" id="forget">登出並清除</button></section>` : ""}`
+          : `<section class="card">
+              <h3>Cloudflare Worker 網址（選用）</h3>
+              <p class="dim">填入後將於台股盤中（週一至五 09:00–13:35）更新個股 5 秒報價、當沖 20 秒報價，並補抓冷門股日線。網址會加密同步於 <code>${SYNC_FILE}</code>。</p>
+              <input id="wk" type="url" aria-label="Worker 網址" placeholder="https://….workers.dev" value="${esc(getWorkerUrl())}">
+              <div class="row-actions"><button class="btn sm" id="wk-save">儲存網址</button><span id="wk-msg" class="dim" style="font-size:12.5px"></span></div>
+            </section>
+            <section class="card"><h2>引擎與模型統計</h2>${list([["星系圖節點", `${Object.keys(g.clusters).length} 類 · ${Object.keys(g.clusterOf).length} 檔`], ["全市場掃描", D.scan?.asof ? `${esc(D.scan.asof)}（${D.scan.scored || 0} 檔）` : "尚未啟用"], ["AI 今日呼叫", (u?.calls || 0) + " 次"], ["AI 累計 Token", n0(u?.tokens_total)]])}</section>
+            <section class="card"><h2>完整 Telegram 遙控指令</h2>${list([["/status", "帳戶現況"], ["/advice", "投資建議"], ["/watch", "管理個人追蹤清單"], ["/trades", "最近交易"], ["/review", "請 AI 覆盤"], ["/day", "當沖候選與參考價位"], ["/multi", "長短線候選與價位"], ["/plan 2330 500", "用自己的股數換算價位"], ["/risk 3000", "當沖單日最多虧多少"], ["/pause", "暫停買進，停損照常"], ["/stop", "完全停機，停損也會停"], ["/flat", "全部平倉並暫停"], ["/resume", "恢復運作"]])}</section>`;
+        return `${sub}${bodySet}<p class="dim foot">圖表使用 <a href="https://www.tradingview.com/" target="_blank" rel="noopener">TradingView</a> Lightweight Charts。</p>`;
       },
     }[seg.more]();
     return tabs({ test: "回測", live: "實盤門檻", set: "設定" }) + body;
@@ -1142,18 +1310,83 @@ function syncDaytradePolling() {
   daytradeTimer = setInterval(tick, 20000);
 }
 
-function render() {
-  if ($("#pw") || (document.activeElement?.dataset?.shares || ["wk", "gh-pat", "dl"].includes(document.activeElement?.id))) return;
-  $("#nav").innerHTML = Object.entries(NAV).map(([k, [t, i]]) => `<button data-tab="${k}" ${k === tab ? 'aria-current="page"' : ""}>${i}${t}</button>`).join("");
-  $("#title").textContent = NAV[tab][0];
-  if (!D) { $("#main").innerHTML = `<section class="card">${empty("正在讀取資料。若系統剛啟用，第一次執行完成後會自動出現。")}</section>`; return; }
+function loadingHTML() {
+  if (dashLoad.state === "error") {
+    return `<section class="card err-card" role="alert">
+      <h3>無法讀取資料</h3>
+      <p>${esc(dashLoad.reason || "連線逾時，請檢查網路後重試。")}</p>
+      <button type="button" class="btn main" id="retry-load">重新讀取</button>
+    </section>`;
+  }
+  return `<section class="card skel-card" aria-busy="true" aria-label="載入中">
+    <div class="skel sm"></div><div class="skel lg"></div><div class="skel"></div>
+  </section>
+  <section class="card skel-card" aria-hidden="true">
+    <div class="skel row"></div><div class="skel row"></div><div class="skel row"></div>
+  </section>`;
+}
+
+function patchHeader() {
+  if (!D) return;
   const isSim = D.mode !== "live" || (tab === "home" && ["scan", "multi"].includes(seg.home));
   $("#sim-badge").hidden = !isSim;
   const stEl = $("#state");
-  stEl.textContent = `${offline ? "離線" : D.stopped ? "已停機" : D.paused ? "暫停買進" : D.broker} · ${D.updated.slice(5, 16)}`;
+  stEl.textContent = `${offline ? "離線 · 資料" : D.stopped ? "已停機" : D.paused ? "暫停買進" : D.broker} · ${(D.updated || "").slice(5, 16)}`;
   stEl.className = `state-pill${offline ? " off" : D.stopped ? " stop" : D.paused ? " warn-dot" : ""}`;
+  paintStaleBar();
+}
+
+// Everything on the page that is more than a number. When it changes the page is drawn again; otherwise only numbers are patched.
+function pageShape() {
+  if (!D) return "";
+  if (tab !== "home") return D.updated;
+  const pos = [...(D.positions || []), ...(D.scan?.positions || []), ...(D.multi?.positions || [])];
+  return JSON.stringify([pos.map((x) => [x.code, x.kind, x.shares, x.exit, x.stop]), pos.filter((x) => (stopDist(x) ?? 1) < 0.02).map((x) => x.code), D.stopped, D.paused, D.blocked, D.next,
+    D.health?.quotes, D.health?.blind, D.day_pick?.at, D.day_risk, (D.daytrade_watch || []).map((x) => [x.code, x.status, x.side]), D.multi?.asof, D.plan?.asof, D.trades?.length, D.scan?.trades?.length, D.multi?.trades?.length]);
+}
+let drawnShape = "";
+
+function patchLiveNumbers() {
+  patchHeader();
+  if (!D || tab !== "home") return;
+  const sumToday = (D.accounts?.swing?.today || 0) + (D.accounts?.daytrade?.today || 0) + (D.scan?.account?.today || 0) + (D.multi?.account?.today || 0);
+  const allPosCount = (D.positions?.length || 0) + (D.scan?.positions?.length || 0) + (D.multi?.positions?.length || 0);
+  const tSum = document.querySelector('[data-live="today-sum"]');
+  if (tSum) { tSum.textContent = `${sg(sumToday)} 元`; tSum.className = `today-pnl ${cls(sumToday)}`; }
+  const tPos = document.querySelector('[data-live="today-pos"]');
+  if (tPos) tPos.textContent = `${allPosCount} 檔`;
+  const a = ["scan", "multi"].includes(seg.home) ? D[seg.home]?.account : D.accounts?.[seg.home];
+  if (a) {
+    const gain = a.equity - a.initial;
+    const eqEl = document.querySelector('[data-live="acct-eq"]');
+    if (eqEl) eqEl.innerHTML = `<span>NT$</span>${n0(a.equity)}`;
+    const gEl = document.querySelector('[data-live="acct-gain"]');
+    if (gEl) gEl.innerHTML = pill(gain, `${sg(gain)} (${pct(gain / a.initial)})`);
+    const tdEl = document.querySelector('[data-live="acct-today"]');
+    if (tdEl) tdEl.innerHTML = pill(a.today, sg(a.today));
+  }
+  const posList = seg.home === "scan" ? (D.scan?.positions || []) : seg.home === "multi" ? (D.multi?.positions || []) : (D.positions || []).filter((x) => x.kind === seg.home);
+  for (const x of posList) {
+    const pEl = document.querySelector(`[data-pos-price="${CSS.escape(x.code)}"]`);
+    if (pEl) {
+      const d = stopDist(x), near = d != null && d < 0.02;
+      const stopSub = x.stop ? `停損 ${px(x.stop)}${d != null ? ` · 距停損 ${d >= 0 ? "−" : "已破 "}${(Math.abs(d) * 100).toFixed(1)}%` : ""}` : "無停損價";
+      pEl.innerHTML = two(px(x.price), stopSub, near ? "stop-near" : "");
+    }
+    const pnlEl = document.querySelector(`[data-pos-pnl="${CSS.escape(x.code)}"]`);
+    if (pnlEl) pnlEl.innerHTML = two(pill(x.pnl, sg(x.pnl)), pct(x.pnl / x.cost), cls(x.pnl));
+  }
+}
+
+function render(preserveScroll = false) {
+  if ($("#pw") || (document.activeElement?.dataset?.shares || ["wk", "gh-pat", "dl"].includes(document.activeElement?.id))) return;
+  $("#nav").innerHTML = Object.entries(NAV).map(([k, [t, i]]) => `<button type="button" data-tab="${k}" ${k === tab ? 'aria-current="page"' : ""}>${i}${t}</button>`).join("");
+  $("#title").textContent = NAV[tab][0];
+  if (!D) { paintStaleBar(); $("#main").innerHTML = loadingHTML(); return; }
+  patchHeader();
   if (tab === "net") { stopDaytradePolling(); if (net) net.update(netData(), netMode); else if ($("#stage").hidden) { $("#main").innerHTML = ""; enterNet(); } return; }
   if ($("#stock").open) { stopDaytradePolling(); return; }
+  const sy = preserveScroll ? window.scrollY : null;
   charts.forEach((c) => c.remove()); charts = [];
   $("#main").innerHTML = V[tab]();
   if ($("#eq")) {
@@ -1165,6 +1398,8 @@ function render() {
   }
   if ($("#bt")) { const c = BT.swing.curve; lines($("#bt"), c.dates, [c.strategy, c.benchmark, c.universe]); }
   if (tab === "pick" && seg.pick === "scan") ensureScan();
+  drawnShape = pageShape();
+  if (sy != null) window.scrollTo(0, sy);
   syncDaytradePolling();
 }
 
@@ -1554,7 +1789,7 @@ function reportsTabHTML(code, loadingInfo = false) {
 
 function scoreTabHTML(code, scanRow) {
   const g = mergedGraph();
-  const r = D.rank.find((x) => x.code === code);
+  const r = (D.rank || []).find((x) => x.code === code);
   const pos = [...(D.positions || []), ...(D.scan?.positions || [])].filter((x) => x.code === code);
   const fills = [...(D.fills || []), ...(D.scan?.fills || [])].filter((f) => f.code === code);
   const up = g.edges.filter((e) => e[1] === code);
@@ -1619,24 +1854,26 @@ async function openStock(code) {
           <small class="badges"><span>${esc(code)}</span>${headBadges}</small>
         </div>
         ${!isIndex ? `<button class="watch-btn${watched ? " on" : ""}" data-watch="${esc(code)}">${watched ? "已追蹤" : "+ 追蹤"}</button>` : ""}
-        <div class="q" id="qh">${quoteHead(q, scanRow)}</div>
+        <div class="q" id="qh" aria-live="polite">${quoteHead(q, scanRow)}</div>
       </div>
       <div class="qstrip" id="qs">${quoteStrip(q, code)}</div>
     </div>
-    <div class="stabs-wrap"><div class="tabs" role="tablist">${stockTabs.map(([k, t]) => `<button role="tab" data-st="${k}" aria-selected="${k === stab}">${t}</button>`).join("")}</div></div>
+    <div class="stabs-wrap"><div class="tabs" role="tablist">${stockTabs.map(([k, t]) => `<button type="button" role="tab" data-st="${k}" aria-selected="${k === stab}">${t}</button>`).join("")}</div></div>
     <div class="sbody">
       <div id="sp-kline">
         <div class="kcard">
           <div class="kbar">
-            <div class="kbar-left" role="tablist">${[["min", "5分"], ["day", "日K"], ["week", "週K"], ["month", "月K"]].map(([k, t]) => `<button class="ktab" role="tab" data-v="${k}">${t}</button>`).join("")}</div>
+            <div class="kbar-left" role="tablist">${[["min", "5分"], ["day", "日K"], ["week", "週K"], ["month", "月K"]].map(([k, t]) => `<button type="button" class="ktab" role="tab" data-v="${k}">${t}</button>`).join("")}</div>
             <div class="kbar-right">
-              <button class="kopt" data-ov="ma" aria-pressed="true">均線</button>
-              <button class="kopt" data-ov="boll" aria-pressed="false">布林</button>
-              <button class="kopt" data-ind="none" aria-pressed="false">無</button>
-              <button class="kopt" data-ind="kd" aria-pressed="true">KD</button>
-              <button class="kopt" data-ind="macd" aria-pressed="false">MACD</button>
-              <button class="kopt" data-ind="rsi" aria-pressed="false">RSI</button>
-              <button class="ic" data-wide aria-label="全螢幕圖表">${I('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>')}</button>
+              <button type="button" class="kopt" data-ov="ma" aria-pressed="true">均線</button>
+              <button type="button" class="kopt" data-ov="boll" aria-pressed="false">布林</button>
+              <select id="k-ind-sel" class="kselect" aria-label="副圖指標">
+                <option value="none">副圖：無</option>
+                <option value="kd" selected>副圖：KD</option>
+                <option value="macd">副圖：MACD</option>
+                <option value="rsi">副圖：RSI</option>
+              </select>
+              <button type="button" class="ic" data-wide aria-label="全螢幕圖表">${I('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>')}</button>
             </div>
           </div>
           <div id="ohlc" class="read"></div><div id="mas" class="read"></div><div id="k"></div>
@@ -1656,7 +1893,8 @@ async function openStock(code) {
   const draw = () => {
     s.querySelectorAll("[data-v]").forEach((b) => b.setAttribute("aria-selected", b.dataset.v === view));
     s.querySelectorAll("[data-ov]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.ov === overlay));
-    s.querySelectorAll("[data-ind]").forEach((b) => b.setAttribute("aria-pressed", b.dataset.ind === subInd));
+    const sel = $("#k-ind-sel");
+    if (sel) sel.value = subInd;
     if ($("#ind-t")) $("#ind-t").textContent = IND_TITLE[subInd] || "";
     drawK(code, view, overlay, subInd);
   };
@@ -1670,13 +1908,15 @@ async function openStock(code) {
     if (stab === "kline") draw();
   };
 
+  s.onchange = (e) => {
+    if (e.target.id === "k-ind-sel") { subInd = e.target.value; draw(); }
+  };
   s.onclick = (e) => {
     if (e.target.closest("[data-close]")) return s.classList.contains("wide") ? s.classList.remove("wide") : s.close();
     if (e.target.closest("[data-wide]")) return s.classList.toggle("wide");
     const st = e.target.closest("[data-st]"); if (st) return setTab(st.dataset.st);
     const vBtn = e.target.closest("[data-v]"); if (vBtn) { view = vBtn.dataset.v; return draw(); }
     const ovBtn = e.target.closest("[data-ov]"); if (ovBtn) { overlay = ovBtn.dataset.ov; return draw(); }
-    const indBtn = e.target.closest("[data-ind]"); if (indBtn) { subInd = indBtn.dataset.ind; return draw(); }
     const jmp = e.target.closest("[data-jump]"); if (jmp && !NET.anchors[jmp.dataset.jump]) return openStock(jmp.dataset.jump);
     const gal = e.target.closest("[data-galaxy]");
     if (gal) {
@@ -1756,9 +1996,11 @@ document.addEventListener("click", async (e) => {
     await toggleWatch(watchBtn.dataset.watch);
     return;
   }
-  const t = e.target.closest("[data-tab],[data-seg],[data-rf],[data-sg],[data-sc],[data-goc],[data-nf],[data-n],[data-z],[data-mode],#forget,#gh-login,#gh-logout,#sync-now,#wk-save,#dl-save,#dl-auto,#main [data-code],#stage [data-code]");
+  const t = e.target.closest("[data-tab],[data-seg],[data-psub],[data-ssub],[data-rf],[data-sg],[data-sc],[data-goc],[data-nf],[data-n],[data-z],[data-mode],#stale-bar,#retry-load,#forget,#gh-login,#gh-logout,#sync-now,#wk-save,#dl-save,#dl-auto,#main [data-code],#stage [data-code]");
   if (!t) return;
   const d = t.dataset;
+  if (t.id === "stale-bar") { t.textContent = "重讀最新資料中…"; await refresh(true); return; }
+  if (t.id === "retry-load") { dashLoad = { state: "loading", reason: "" }; render(); startDashTimeout(); await refresh(true); return; }
   if (d.tab) {
     if (d.tab !== tab) {
       if (tab === "net") leaveNet();
@@ -1766,10 +2008,12 @@ document.addEventListener("click", async (e) => {
       if (tab === "more" && !BT) { BT = await load("backtest"); render(); }
     }
   } else if (d.seg) { seg[tab] = d.seg; render(); }
+  else if (d.psub) { const [k, v] = d.psub.split(":"); pickSub[k] = v; render(); }
+  else if (d.ssub) { setSub = d.ssub; render(); }
   else if (d.rf) { rankFilter = d.rf; render(); }
   else if (d.sg) { scanGroup = d.sg; render(); }
   else if (d.sc) { scanCat = d.sc; render(); }
-  else if (d.goc) { scanGroup = "全部"; scanCat = d.goc; seg.pick = "scan"; render(); scrollTo(0, 0); }
+  else if (d.goc) { scanGroup = "全部"; scanCat = d.goc; seg.pick = "scan"; pickSub.scan = "list"; render(); scrollTo(0, 0); }
   else if (d.nf) {
     const prevFilter = netFilter;
     const cnt = net?.filter(d.nf);
@@ -1803,6 +2047,14 @@ document.addEventListener("click", async (e) => {
   else openStock(d.code);
 });
 
+document.addEventListener("toggle", (e) => {
+  const el = e.target;
+  if (el?.dataset?.fold) {
+    if (el.open) openFolds.add(el.dataset.fold);
+    else openFolds.delete(el.dataset.fold);
+  }
+}, true);
+
 document.addEventListener("input", (e) => {
   if (e.target.dataset?.shares) {
     const c = e.target.dataset.shares, n = Math.floor(Number(e.target.value));
@@ -1822,7 +2074,7 @@ document.addEventListener("input", (e) => {
   if (e.target.id === "scan-q") {
     scanQuery = e.target.value;
     const pos = e.target.selectionStart;
-    render();
+    render(true);
     const inp = $("#scan-q");
     if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
     return;
@@ -1838,15 +2090,59 @@ document.addEventListener("change", (e) => {
   saveWorkerUrl(e.target.value);
 });
 
-async function refresh() {
+function startDashTimeout() {
+  clearTimeout(dashTimeout);
+  dashTimeout = setTimeout(() => {
+    if (!D && !$("#pw")) {
+      dashLoad = { state: "error", reason: lastDashErr || "連線逾時（超過 10 秒），請檢查網路或稍後重試。" };
+      render();
+    }
+  }, 10000);
+}
+
+async function refresh(force = false) {
   if (document.hidden || $("#pw")) { stopDaytradePolling(); return; }
   const d = await load("dashboard");
   if (syncDirty && ghTok?.token && !syncBusy) syncGist().catch(() => {});
-  if (d && d.updated !== D?.updated) { D = d; daily = intra = SCAN = INFO = null; scanTried = false; infoPromise = null; if (tab === "more") BT = (await load("backtest")) || BT; render(); }
-  else if (d && !offline && $("#state").textContent.startsWith("離線")) render();
-  else syncDaytradePolling();
+  if (!d) {
+    if (!D && !$("#pw")) {
+      clearTimeout(dashTimeout);
+      dashLoad = { state: "error", reason: lastDashErr || "無法取得資料，請檢查網路後重試。" };
+      render();
+    } else {
+      paintStaleBar();
+    }
+    return;
+  }
+  clearTimeout(dashTimeout);
+  dashLoad = { state: "ready", reason: "" };
+  const firstLoad = !D;
+  const changed = d.updated !== D?.updated;
+  if (changed) {
+    D = d;
+    daily = intra = SCAN = INFO = null;
+    scanTried = false;
+    infoPromise = null;
+    if (tab === "more") BT = (await load("backtest")) || BT;
+    const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
+    if (firstLoad || force) {
+      render(!firstLoad);
+    } else {
+      if (tab !== "net" && !typing && pageShape() !== drawnShape) render(true);
+      else patchLiveNumbers();
+      if (tab === "net" && net && !typing && !$("#stock").open) net.update(netData(), netMode);
+    }
+  } else if (!offline && $("#state")?.textContent.startsWith("離線")) {
+    patchHeader();
+  } else {
+    paintStaleBar();
+    syncDaytradePolling();
+  }
 }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
-render(); refresh();
-setInterval(refresh, 90000);
-document.addEventListener("visibilitychange", refresh);
+render();
+startDashTimeout();
+refresh();
+setInterval(() => refresh(false), 90000);
+setInterval(() => { paintStaleBar(); if (tab === "home" && !!healthWarning() !== !!$(".today-alert.sys")) $("#main") && !$("#pw") && D && !$("#stock").open && render(true); }, 60000);
+document.addEventListener("visibilitychange", () => refresh(false));

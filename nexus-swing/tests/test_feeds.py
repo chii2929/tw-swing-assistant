@@ -177,8 +177,74 @@ def test_long_outage_reaches_telegram_once_and_so_does_the_recovery(eng, monkeyp
     run_feed(e, 12, broken, monkeypatch, 600)
     warn = [m for m in e.bot.sent if "報價不穩" in m]
     assert len(warn) == 1 and "停損暫時不會執行" in warn[0] and "富果備援未設定" in warn[0]
-    run_feed(e, 5, lambda i: False, monkeypatch, 613)
+    run_feed(e, 9, lambda i: False, monkeypatch, 612)
+    assert not any("已恢復" in m for m in e.bot.sent)                   # not before ten clean minutes
+    run_feed(e, 3, lambda i: False, monkeypatch, 621)
     assert sum("已恢復" in m for m in e.bot.sent) == 1
+
+
+def test_an_outage_all_day_is_reported_once_and_logged_once(eng, monkeypatch):  # noqa: F811
+    e = eng
+    e.poll(); hold(e, e.day_candidates()[0], 1); e.bot.sent.clear()
+    run_feed(e, 90, lambda i: True, monkeypatch, 600)
+    assert sum("報價不穩" in m for m in e.bot.sent) == 1
+    assert sum(j["text"].startswith("即時報價中斷") for j in e.state["journal"]) == 1
+
+
+def test_a_second_holding_that_goes_blind_is_named(eng, monkeypatch):  # noqa: F811
+    e, real = eng, eng.quotes.get
+    e.poll()
+    a, b = e.day_candidates()[:2]
+    hold(e, a, 1); hold(e, b, 1)
+    e.bot.sent.clear()
+    def minutes(start, n, dark):
+        monkeypatch.setattr(e.quotes, "get", lambda *x: {c: v | ({"delayed": True, "ts": v["ts"] + 1} if c in dark else {}) for c, v in real(*x).items()})
+        for i in range(n * 3):
+            s = start * 60 + i * 20
+            e.clock.t = e.clock.t.replace(hour=s // 3600, minute=s // 60 % 60, second=s % 60)
+            e.poll()
+    minutes(600, 10, {a})
+    warn = lambda: [m for m in e.bot.sent if "報價不穩" in m]
+    assert len(warn()) == 1 and e.q[a]["name"] in warn()[0] and "停損照常" not in warn()[0] and e.health()["blind"] == [a]
+    minutes(610, 10, {a, b})
+    assert len(warn()) == 2 and e.q[b]["name"] in warn()[1]
+
+
+def book(bid, ask, **k):
+    return dict(bids=[[bid, 5]] if bid else [], asks=[[ask, 5]] if ask else []) | k
+
+
+def test_the_order_book_ends_an_outage_without_waiting_for_a_print(quotes):
+    """2026-12-31: one gap left most stocks marked old for the whole session, because the exchange rarely shows a last trade."""
+    ask = lambda now: (setattr(quotes, "now", now), quotes.get(["1"])["1"])[1]
+    ask(q(21.2, 9_000, 100)); ask(None)
+    for i, (b, a, px) in enumerate([(21.15, 21.25, 21.2), (21.0, 21.05, 21.05), (21.3, 21.35, 21.3)]):
+        r = ask(q(0, 9_900 + i, 400 + i * 200, False, **book(b, a)))
+        assert r["price"] == px and not r.get("delayed")
+    ask(None)
+    assert ask(q(21.9, 11_000, 1200, False, **book(20.5, 23)))["delayed"]                                  # too wide to trust
+    assert ask(q(21.9, 11_000, 1220, False, **book(20.5, 0), limit_up=23))["delayed"]
+    assert ask(q(19, 11_500, 1240, False, **book(0, 19), limit_down=19))["price"] == 19                    # locked limit-down
+
+
+def test_a_falling_stock_without_prints_still_reaches_its_stop(quotes):
+    ask = lambda now: (setattr(quotes, "now", now), quotes.get(["1"])["1"])[1]
+    ask(q(21.2, 9_000, 100))
+    for i in range(1, 6):
+        r = ask(q(0, 9_000 + i * 10, 100 + i * 20, False, **book(21.2 - i * .2, 21.25 - i * .2)))
+    assert r["price"] == pytest.approx(20.25)                           # used to stay at 21.2 for as long as no print was shown
+
+
+def test_fugle_is_asked_for_holdings_whose_price_is_old(quotes, monkeypatch):
+    quotes.fugle_key, asked = "k", []
+    monkeypatch.setattr(quotes, "fugle", lambda cs: asked.extend(cs) or {"1": q(20.9, 9_900, 395, source="Fugle")})
+    quotes.now = q(21.2, 9_000, 100); quotes.get(["1"], ["1"])
+    assert not asked
+    quotes.now = q(21.05, 9_900, 400, False)
+    r = quotes.get(["1"], ["1"])["1"]
+    assert asked == ["1"] and r["price"] == 20.9 and not r.get("delayed")
+    quotes.now = q(21.05, 10_900, 900, False)
+    assert quotes.get(["1"], ["1"])["1"]["delayed"]                     # Fugle's own answer is older than that: refused
 
 
 def test_a_short_gap_stays_quiet(eng, monkeypatch):  # noqa: F811

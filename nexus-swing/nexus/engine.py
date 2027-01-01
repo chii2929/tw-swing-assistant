@@ -46,6 +46,8 @@ class Engine:
         self._polled = self._warned = 0.0
         self._down = False
         self._blind: list[str] = []
+        self._since: dict[str, float] = {}              # holding -> since when it has had no live price
+        self._told: set[str] = set()                    # holdings already named in this outage's warnings
         self._menu = False
         self.trader = trader.Desk()
         self._bar_done = ""
@@ -432,28 +434,32 @@ class Engine:
                       + (f"\n看不懂的代號：{'、'.join(bad)}" if bad else ""))
 
     def feed_reason(self) -> str:
-        why = "；".join(getattr(self.quotes, "errors", [])) or "來源沒有回應"
+        codes = self.watch()
+        late = sum(bool(self.q.get(c, {"delayed": True}).get("delayed")) for c in codes)
+        why = "；".join(getattr(self.quotes, "errors", [])) or f"{late}/{len(codes)} 檔沒有可用的即時價"
         return why + ("" if getattr(self.quotes, "fugle_key", "") else "；富果備援未設定")
 
-    def watch_feed(self, bad: bool, new: dict) -> None:
-        """Tell the owner when live quotes were missing for three of the last ten minutes, also when it comes and goes."""
+    def watch_feed(self, bad: bool) -> None:
+        """Tell the owner once when live quotes were missing for three of the last ten minutes, and again only if more holdings lose theirs."""
         now, t = self.clock().timestamp(), hm(self.clock())
         held = list(dict.fromkeys(c for s in KIND for c in self.state["books"][self.book_key(s)]["positions"]))
-        blind = [c for c in held if c not in new or str(new[c].get("source", "")).startswith("Yahoo")]
+        blind = [c for c in held if self.q.get(c, {"delayed": True}).get("delayed")]      # exactly the prices manage_exits refuses
         self._blind = blind
+        self._since = {c: self._since.get(c, now) for c in blind}
         gap, self._polled = min(now - self._polled, 60) if self._polled else 0, now
         if not "09:00" <= t <= "13:30":
             return
         self._gaps = [g for g in self._gaps if now - g[0] <= 600] + ([(now, gap)] if bad or blind else [])
-        if sum(g[1] for g in self._gaps) >= 180 and (bad or blind) and now - self._warned > 1800:
-            self._warned, self._down = now, True
+        lost = [c for c in blind if now - self._since[c] >= 180 and c not in self._told]
+        if lost or not self._down and sum(g[1] for g in self._gaps) >= 180 and (bad or blind) and now - self._warned > 1800:
+            self._warned, self._down, self._told = now, True, self._told | set(blind)
             names = "、".join(self.q[c]["name"] if c in self.q else c for c in blind[:5]) + (f" 等 {len(blind)} 檔" if len(blind) > 5 else "")
             print(f"[報價中斷] {self.feed_reason()}", flush=True)       # sources and error codes only, nothing about trades
             self.log("風控", f"⚠️ 即時報價不穩，最近 10 分鐘有 {sum(g[1] for g in self._gaps) / 60:.0f} 分鐘抓不到\n原因：{self.feed_reason()}\n"
-                     + (f"持股 {names} 沒有即時價，停損暫時不會執行\n" if blind else "持股仍有即時價，停損照常\n" if held else "")
-                     + "恢復前不會用舊價格買賣", True)
-        elif self._down and not (bad or blind) and (not self._gaps or now - self._gaps[-1][0] >= 180):
-            self._down = False
+                     + (f"持股 {names} 沒有即時價，停損暫時不會執行\n" if blind else "持股都有即時價，停損照常\n" if held else "")
+                     + "不會用舊價格買賣；恢復時再通知", True)
+        elif self._down and not (bad or blind) and not self._gaps:       # ten clean minutes, so a feed that comes and goes stays one event
+            self._down, self._told = False, set()
             self.log("風控", "✅ 即時報價已恢復，停損與買賣照常", True)
 
     def health(self) -> dict:
@@ -485,10 +491,11 @@ class Engine:
             if q:
                 self.q[c] = q
         late = sum(bool(self.q[c].get("delayed")) for c in codes if c in self.q)
-        if late > len(codes) // 2 and self.clock().timestamp() - self._outage > 600:
+        if late > len(codes) // 2:
+            if self.clock().timestamp() - self._outage > 600:       # once per outage, not once every ten minutes
+                self.log("風控", f"即時報價中斷，恢復前不依價格買賣（{self.feed_reason()}）")
             self._outage = self.clock().timestamp()
-            self.log("風控", f"即時報價中斷，恢復前不依價格買賣（{self.feed_reason()}）")
-        self.watch_feed(late > len(codes) // 2, new)
+        self.watch_feed(late > len(codes) // 2)
         for c, q in self.q.items():
             if q["date"] != self.today or q["volume"] <= 0 or q.get("delayed"):
                 continue

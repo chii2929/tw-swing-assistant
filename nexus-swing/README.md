@@ -94,5 +94,6 @@ pip install -r requirements.txt pytest && python -m pytest -q
 - 模擬單的買進與賣出不會落在同一分鐘；實盤停損不受這條限制。
 - 當沖規則在 2026-12-29 更改，舊紀錄 `nexus-daytrade` 停在更改前並照常附上，新紀錄從更改後的現金起算：`nexus-daytrade-2` 是 APEX 固定規則，`nexus-daytrade-3` 是 Claude 操盤（沒有啟用過）。
 - 2026-12-31 起當沖改為開盤前定案最多 6 檔、每檔單一方向，紀錄改用 `nexus-daytrade-4`（Claude 操盤則是 `-5`），`prior_trials` 由 328 改為 334。
+- 2026-12-31 用歷史資料比較時間停損與固定 8% 停損（7 組，沒有採用），`prior_trials` 改為 341。
 - 紀錄只能往後加，不得修改。改了策略規則就要換新的 id，並增加 `config.yaml` 的 `judge.prior_trials`。
 - 每次策略檢討會自動把看過績效的組數加進 `trials`。
