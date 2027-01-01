@@ -168,3 +168,38 @@ def test_published_app_matches_source():
     if pub.exists():
         files = lambda d: {str(f.relative_to(d)): f.read_bytes() for f in d.rglob("*") if f.is_file()}
         assert files(src) == files(pub)
+
+
+def test_a_headline_about_a_longer_name_is_not_this_company(monkeypatch):
+    from nexus import news
+    monkeypatch.setattr(news, "KNOWN", set(news.KNOWN))
+    news.know(["長榮鋼", "中鋼構", "台塑化"])
+    for name, title, yes in (("長榮", "長榮鋼遭搜索 涉內線交易 - 經濟日報", False), ("長榮", "長榮與長榮鋼同步公告 - 經濟日報", True), ("長榮", "長榮航營收創高", False),
+                             ("長榮", "貨櫃三雄 (2603) 走強", False), ("永豐金", "永豐金證券：看好台積電 - 鉅亨網", False), ("永豐金", "永豐金獲利創高", True),
+                             ("世界", "世界盃開打", False), ("世界", "世界先進擴產", True), ("中鋼", "中鋼構得標", False), ("中天", "醫院大火 - 中天新聞網", False), ("世芯-KY", "世芯接單旺", True)):
+        assert news.about(name, title) is yes, (name, title)
+    assert news.about("長榮", "貨櫃三雄 (2603) 走強", "2603")
+    bad = [{"title": "長榮鋼遭搜索 涉內線交易", "codes": []}]
+    assert news.severe_name(bad, "長榮") is None and news.severe_name(bad, "長榮鋼")
+
+
+def test_news_is_newest_first_across_new_year(monkeypatch):
+    from datetime import datetime
+    from nexus import news
+    from nexus.market import TW
+    at = [datetime(2026, 12, 31, 9, tzinfo=TW), datetime(2027, 1, 1, 9, tzinfo=TW), None]
+    monkeypatch.setattr(news, "search", lambda q: [(f"t{i}", t, "") for i, t in enumerate(at)])
+    assert [x["title"] for x in news.fetch()] == ["t1", "t0", "t2"]
+
+
+def test_a_failed_model_call_says_why(monkeypatch, capsys):
+    from nexus import ai
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-key")
+    cfg, st = {"ai": {"models": ["m1"], "max_calls_per_day": 5, "max_output_tokens": 9, "max_input_chars": 99}}, {}
+    R = lambda code, j: type("R", (), {"status_code": code, "json": lambda s: j})()
+    monkeypatch.setattr(ai.requests, "post", lambda *a, **k: R(403, {"error": {"status": "PERMISSION_DENIED", "message": "private"}}))
+    assert ai.write("review", {}, st, cfg, "2027-01-01") is None and st["ai_usage"]["error"] == "m1 HTTP 403 PERMISSION_DENIED"
+    out = capsys.readouterr().out
+    assert "403" in out and "secret-key" not in out and "private" not in out
+    monkeypatch.setattr(ai.requests, "post", lambda *a, **k: R(200, {"usageMetadata": {"totalTokenCount": 7}, "candidates": [{"content": {"parts": [{"text": "好"}]}}]}))
+    assert ai.write("review", {}, st, cfg, "2027-01-01") == "好" and "error" not in st["ai_usage"] and st["ai_usage"]["tokens_total"] == 7

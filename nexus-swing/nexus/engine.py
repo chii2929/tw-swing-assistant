@@ -175,13 +175,16 @@ class Engine:
     def make_plan(self, premarket: bool = False) -> None:
         hist = feeds.history([U.INDEX, U.BENCHMARK, *U.CODES, *U.ANCHORS], "5y")
         self.apply_history(hist)
+        news.know(x[0] for x in self.info.get("listed", {}).values())
         self._news = news.fetch()
         imp = news.impacts(self._news)
         inst = feeds.institutional()
         for p in self.state["plan"]["rank"]:
             p["news"], p["inst"] = imp.get(p["code"], 0), inst.get(p["code"])
         picks = [p for p in self.state["plan"]["rank"] if p["setup"]][:self.cfg["risk"]["positions"] * 2]
-        self._news = (self._news + [n for n in news.fetch([p["name"] for p in picks]) if n["title"] not in {x["title"] for x in self._news}])[:80] if picks else self._news
+        if picks:
+            seen = {x["title"] for x in self._news}
+            self._news = sorted((self._news + [n for n in news.fetch([p["name"] for p in picks]) if n["title"] not in seen])[:80], key=lambda n: -n["ts"])
         for p in picks:
             why = "負面新聞擴散分數過低" if p["news"] <= -2 else None
             if s := news.severe(self._news, p["code"]):
@@ -217,6 +220,7 @@ class Engine:
     def _scan(self, sc: dict, deadline: float) -> None:
         held, own = self.state["books"]["paper_scan"]["positions"], self.state["books"]["paper_ms"]["positions"]
         listed, bad = feeds.listing(), feeds.restricted(self.today)
+        news.know(x["name"] for x in listed.values())
         codes = [c for c, x in listed.items() if x["value"] >= sc["min_turnover"] * sc["prefilter"] or c in held or c in own]
         hist = feeds.history(codes, "1y", deadline)
         if len(hist) < len(codes) * 0.9:
@@ -287,7 +291,7 @@ class Engine:
                 continue
             px, atr = float(p.close[c].iloc[-1]), float(f["atr"][c].iloc[-1])
             stop = S.initial_stop(px, atr, self.params)
-            rank.append({"code": c, "name": U.NAMES[c], "cluster": U.CLUSTER_OF[c], "close": round(px, 2), "atr": round(atr, 3), "ma60": round(float(f["ma60"][c].iloc[-1]), 2),
+            rank.append({"code": c, "name": U.NAMES[c], "cluster": U.CLUSTER_OF[c], "industry": U.SHOWN_AS.get(c, U.CLUSTER_OF[c]), "close": round(px, 2), "atr": round(atr, 3), "ma60": round(float(f["ma60"][c].iloc[-1]), 2),
                          "score": round(float(f["score"][c].iloc[-1]), 1), "setup": bool(setup[c].iloc[-1]),
                          "factors": {k: round(float(f[k][c].iloc[-1])) for k in st["weights"]},
                          "avg_volume": float(p.volume[c].iloc[-20:].mean()), "turnover": float(f["turnover"][c].iloc[-1]),

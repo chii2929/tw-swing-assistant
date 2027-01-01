@@ -75,7 +75,7 @@ def headlines(names: list[str], asof: str) -> dict:
             continue
         out["ok"] += 1
         for title, at, _url in got:
-            if at and at >= ref and title not in out[kind][key] and (kind == "us" or key.split("-")[0].strip("*") in title):
+            if at and at >= ref and title not in out[kind][key] and (kind == "us" or news.about(key, title)):
                 out[kind][key].append(title)
     return out
 
