@@ -55,6 +55,19 @@ class FeedError(Exception):
 GAP = 90        # seconds without a real-time quote after which the last trade price is no longer trusted
 
 
+WIDE = 0.03     # a wider bid-ask spread says too little about the price
+
+
+def book_price(q: dict, last: float) -> float | None:
+    """The last trade moved only as far as the live best bid and ask prove it has moved; None when the book cannot tell."""
+    bid, ask = (q[k][0][0] if q[k] else 0 for k in ("bids", "asks"))
+    if bid and ask:
+        return min(max(last, bid), ask) if 0 <= ask - bid <= bid * WIDE else None
+    if bid and q.get("limit_up") and bid >= q["limit_up"] or ask and q.get("limit_down") and ask <= q["limit_down"]:
+        return bid or ask       # locked at the daily limit
+    return None
+
+
 class Quotes:
     """`delayed` marks a price that must never open or close a position: Yahoo's (about 20 minutes old), or unknown after an outage."""
     def __init__(self) -> None:
@@ -78,10 +91,13 @@ class Quotes:
                 self.market[q["code"]] = row.get("ex") or "tse"
                 old = self.last.get(q["code"])
                 if not q["traded"] and old and old["date"] == q["date"] and old["volume"]:
-                    if q["ts"] - old["ts"] <= GAP or q["volume"] == old["volume"]:
+                    now = book_price(q, old["price"])
+                    if q["volume"] == old["volume"] or now is None and q["ts"] - old["ts"] <= GAP:
                         q["price"] = old["price"]   # no print in this snapshot: keep last trade
+                    elif now is not None:
+                        q["price"] = now            # traded since, print not shown: the live order book says where it is
                     else:
-                        q["delayed"] = True         # trades were missed during an outage: wait for the next print
+                        q["delayed"] = True         # trades were missed and the book says nothing: wait for the next print
                 out[q["code"]] = q
         return out
 
@@ -157,10 +173,10 @@ class Quotes:
         known = set(codes)
         out = self.mis(list(dict.fromkeys([*[c for c in priority if c in known], *codes])))     # holdings go first
         # The Fugle key is shared with the owner's other app (60 requests a minute in all), so it is only a backup here.
-        lack = [c for c in priority if c not in out]
+        lack = [c for c in priority if c not in out or out[c].get("delayed")]
         if self.fugle_key and lack:
             try:
-                out |= self.fugle(lack)
+                out |= {c: q for c, q in self.fugle(lack).items() if c not in out or q["ts"] >= out[c]["ts"] - GAP}
             except Exception as e:
                 self.errors.append(f"富果：{type(e).__name__}")
         rest = [c for c in codes if c not in out]
